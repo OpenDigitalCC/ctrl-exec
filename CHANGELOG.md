@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.8 — (unreleased)
+## 0.14.8 — run results say which address the dispatcher connected to
+
+Upgrading from 0.14.7: nothing to do. The new result field is additive.
 
 - **Added** `addr` on every per-host run result (POST /run sync and async, the stored record read by GET /status, `ced run --json`): the address the dispatcher connected to, host part only, so a caller that opens its own connection to an agent paired with `--lookup-by ip` does not have to resolve the registry name. (T-096)
 
