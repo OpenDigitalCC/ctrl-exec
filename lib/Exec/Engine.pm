@@ -37,13 +37,13 @@ my $DEFAULT_PORT = 7443;
 #                               logged or recorded)
 #
 # Returns arrayref of result hashrefs. Synchronous (default):
-#   { host, script, exit, stdout, stderr, reqid, rtt }
-#   { host, script, exit => -1, error, reqid, rtt }
+#   { host, addr, script, exit, stdout, stderr, reqid, rtt }
+#   { host, addr, script, exit => -1, error, reqid, rtt }
 # Asynchronous (async => 1) - the agent runs the script detached and the
 # result is fetched later via result_all():
-#   { host, script, status => 'accepted', reqid, rtt }
-#   { host, script, status => 'busy',  error, reqid, rtt }
-#   { host, script, status => 'error', error, reqid, rtt }
+#   { host, addr, script, status => 'accepted', reqid, rtt }
+#   { host, addr, script, status => 'busy',  error, reqid, rtt }
+#   { host, addr, script, status => 'error', error, reqid, rtt }
 sub dispatch_all (%opts) {
     my $hosts    = $opts{hosts}    or croak "hosts required";
     my $script   = $opts{script}   or croak "script required";
@@ -97,6 +97,7 @@ sub dispatch_all (%opts) {
             // { script => $script, exit => -1,
                  error => 'no response from child' . _lost($f), reqid => $reqid };
         _canonicalise($result, $f->{name});
+        $result->{addr} = _connect_addr($f->{target}, $port);
         push @results, $result;
     }
 
@@ -328,6 +329,16 @@ sub _canonicalise ($result, $name) {
         delete $result->{reported_hostname};
     }
     return $result;
+}
+
+# The address a run connected to: the host part of the connect target, no
+# port, an IPv6 literal bare (no brackets). Under lookup_by=hostname it is the
+# registry name itself. Callers that open their own connection to the agent
+# (ce-push-blob) use it where the registry name may not resolve. (T-096)
+sub _connect_addr ($target, $default_port = undef) {
+    my ($host) = parse_host($target, $default_port);
+    $host =~ s/^\[(.*)\]\z/$1/;
+    return $host;
 }
 
 # Parse a host string into (host, port).

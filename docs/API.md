@@ -208,11 +208,19 @@ Response (success):
   "ok": true,
   "reqid": "a1b2c3d4",
   "results": [
-    { "host": "db-01", "exit": 0, "stdout": "Backup complete\n", "stderr": "", "rtt": "4210ms", "reqid": "a1b2c3d4" },
-    { "host": "db-02", "exit": -1, "error": "read timeout after 60s", "rtt": "60001ms", "reqid": "a1b2c3d5" }
+    { "host": "db-01", "addr": "10.0.0.21", "exit": 0, "stdout": "Backup complete\n", "stderr": "", "rtt": "4210ms", "reqid": "a1b2c3d4" },
+    { "host": "db-02", "addr": "10.0.0.22", "exit": -1, "error": "read timeout after 60s", "rtt": "60001ms", "reqid": "a1b2c3d5" }
   ]
 }
 ```
+
+`addr` is the address the dispatcher connected to for that host: the host part
+of the connect target, without the port, an IPv6 literal without brackets. It
+is the registry's IP for an agent paired with `--lookup-by ip` and the name
+itself under `--lookup-by hostname`. It is on every per-host result, errors
+included, and in the stored record read by `GET /status/{reqid}`. A caller that
+opens its own connection to an agent should use it rather than resolving the
+registry name.
 
 `reqid`
 : Request ID at the top level of the response. Matches `REQID` in syslog on
@@ -249,8 +257,8 @@ Response (async submission, `"async": true`): **202 Accepted**
   "async": true,
   "reqid": "a1b2c3d4e5f60718",
   "results": [
-    { "host": "db-01", "status": "accepted", "reqid": "a1b2c3d4e5f60718", "rtt": "12ms" },
-    { "host": "db-02", "status": "busy", "error": "script already running", "rtt": "9ms" }
+    { "host": "db-01", "addr": "10.0.0.21", "status": "accepted", "reqid": "a1b2c3d4e5f60718", "rtt": "12ms" },
+    { "host": "db-02", "addr": "10.0.0.22", "status": "busy", "error": "script already running", "rtt": "9ms" }
   ]
 }
 ```

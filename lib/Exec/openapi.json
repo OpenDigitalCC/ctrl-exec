@@ -390,6 +390,7 @@
         "required": ["host", "exit"],
         "properties": {
           "host":   { "type": "string" },
+          "addr":   { "type": "string", "description": "The address the dispatcher connected to for this host: the host part of the connect target, no port, an IPv6 literal without brackets. The registry's IP for an agent paired with lookup-by ip; the name itself under lookup-by hostname. Present on every per-host result, including errors.", "example": "10.0.0.21" },
           "exit": {
             "type": "integer",
             "description": "Script exit code. 0 indicates success. -1 indicates a ctrl-exec-side failure (connection error, timeout). 126 indicates the script was killed by a signal or exec failed."
@@ -417,6 +418,7 @@
         "required": ["host", "status"],
         "properties": {
           "host":   { "type": "string" },
+          "addr":   { "type": "string", "description": "The address the dispatcher connected to for this host (host part only, IPv6 without brackets). Present on every per-host result.", "example": "10.0.0.21" },
           "status": {
             "type": "string",
             "enum": ["accepted", "busy", "error"],
@@ -446,6 +448,7 @@
             "enum": ["accepted", "running", "done", "expired", "busy", "error"],
             "description": "accepted/running: still in progress. done: finished (exit/stdout/stderr present). expired: the agent purged its result before it was fetched. busy/error: the job never ran on this host."
           },
+          "addr":        { "type": "string", "description": "The address the dispatcher connected to when the run was submitted." },
           "exit":        { "type": "integer", "description": "Present when status is done." },
           "stdout":      { "type": "string" },
           "stderr":      { "type": "string" },

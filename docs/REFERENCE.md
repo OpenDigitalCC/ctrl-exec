@@ -2334,7 +2334,10 @@ Full endpoint documentation is in API.md. Summary:
 `POST /run`
 : Body: `{ hosts, script, args?, username?, token? }`. Runs an allowlisted
   script on all specified hosts. Returns results including a top-level
-  `reqid` for status polling and syslog correlation.
+  `reqid` for status polling and syslog correlation. Each per-host result
+  carries `addr`, the address the dispatcher connected to (host part only,
+  IPv6 without brackets): the registry's IP for an agent paired by IP, the
+  name under hostname lookup. `ced run --json` carries it too.
 
 `GET /discovery` or `POST /discovery`
 : Returns registered agents and their allowlisted scripts. Optional body:

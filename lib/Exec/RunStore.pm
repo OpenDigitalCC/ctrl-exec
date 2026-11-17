@@ -81,6 +81,8 @@ sub record_async (%opts) {
         my $host = $r->{host} // next;
         $hosts{$host} = { status => $r->{status} // 'error' };
         $hosts{$host}{error} = $r->{error} if defined $r->{error};
+        # The address the dispatcher connected to (T-096): metadata, kept.
+        $hosts{$host}{addr}  = $r->{addr}  if defined $r->{addr};
     }
 
     my $record = {
@@ -158,6 +160,7 @@ sub aggregate (%opts) {
             if ($st eq 'done') {
                 %$entry = (
                     status => 'done',
+                    (defined $entry->{addr} ? (addr => $entry->{addr}) : ()),
                     exit   => $f->{exit},
                     stdout => $f->{stdout},
                     stderr => $f->{stderr},

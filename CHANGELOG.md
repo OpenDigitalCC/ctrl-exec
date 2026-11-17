@@ -7,6 +7,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.8 — (unreleased)
 
+- **Added** `addr` on every per-host run result (POST /run sync and async, the stored record read by GET /status, `ced run --json`): the address the dispatcher connected to, host part only, so a caller that opens its own connection to an agent paired with `--lookup-by ip` does not have to resolve the registry name. (T-096)
+
 ## 0.14.7 — an agent listens on one address; per-agent timeouts; the hook knows its caller
 
 Upgrading from 0.14.6: nothing to do. Every new setting is off by default.
