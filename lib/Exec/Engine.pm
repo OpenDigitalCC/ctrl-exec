@@ -35,6 +35,9 @@ my $DEFAULT_PORT = 7443;
 #                               validated by Exec::Input; sent unchanged to
 #                               every host as the request body's 'input'; never
 #                               logged or recorded)
+#   caller_name => $name       (T-101: the caller the dispatcher's auth hook
+#                               named, from Exec::Auth::check's result only;
+#                               sent as the body's own 'caller_name' field)
 #
 # Returns arrayref of result hashrefs. Synchronous (default):
 #   { host, addr, script, exit, stdout, stderr, reqid, rtt }
@@ -55,6 +58,7 @@ sub dispatch_all (%opts) {
     my $token    = $opts{token}    // '';
     my $async    = $opts{async}    // 0;
     my $input    = $opts{input};
+    my $caller_name = $opts{caller_name};
 
     croak "hosts must be an arrayref" unless ref $hosts eq 'ARRAY';
     croak "args must be an arrayref"  unless ref $args  eq 'ARRAY';
@@ -88,6 +92,7 @@ sub dispatch_all (%opts) {
             token    => $token,
             async    => $async,
             (defined $input ? (input => $input) : ()),
+            (defined $caller_name ? (caller_name => $caller_name) : ()),
         );
     });
 
@@ -544,6 +549,7 @@ sub _dispatch_one (%opts) {
     );
     $body{async} = JSON::true if $async;
     $body{input} = $opts{input} if defined $opts{input};
+    $body{caller_name} = $opts{caller_name} if defined $opts{caller_name};
     my $payload = encode_json(\%body);
 
     my $resp = eval {

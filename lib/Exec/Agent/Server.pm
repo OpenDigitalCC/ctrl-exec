@@ -271,6 +271,25 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
         return;
     }
 
+    # The authenticated caller's name (T-101), as the dispatcher's auth hook
+    # stated it. Its shape is checked again here, never trusted from the body;
+    # an invalid one is dropped (logged without the value) and the run goes on
+    # without it. It reaches the script as ENVEXEC_CALLER_NAME and this agent's
+    # run line, and nothing else: not this agent's hook, not the stdin context.
+    my $caller_name = $data->{caller_name};
+    if (defined $caller_name && !Exec::Auth::valid_caller_name($caller_name)) {
+        Exec::Log::log_action('WARNING', {
+            ACTION     => 'caller-name',
+            RESULT     => 'dropped',
+            REASON     => 'invalid name',
+            SCRIPT     => $name,
+            PEER       => $peer,
+            DISPATCHER => $dispatcher,
+            REQID      => $reqid,
+        });
+        $caller_name = undef;
+    }
+
     # Confidential input (T-013): refuse a bad shape or size before the allowlist,
     # any hook or exec. Errors name fields, never values; nothing below logs,
     # records or forwards the values except the delivery to the script.
@@ -462,6 +481,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             input         => $input,
             input_mode    => $input_mode,
             input_tmpdir  => $config->{input_dir},
+            caller_name   => $caller_name,
             owner         => $dispatcher,
             runs_dir      => _async_runs_dir($config),
             stdin_timeout => $config->{stdin_timeout} // 10,
@@ -495,6 +515,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             PEER       => $peer,
             DISPATCHER => $dispatcher,
             REQID      => $reqid,
+            (defined $caller_name ? (CALLER => $caller_name) : ()),
         });
         _send_raw($conn, 202, encode_json({
             script => $name, status => 'accepted', reqid => $reqid,
@@ -531,7 +552,20 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             args          => $args,
             stdin         => encode_json($input ? { %$context, input => $input } : $context),
             %frame_input,
+            (defined $caller_name ? (caller_name => $caller_name) : ()),
         );
+        if ($r->{executor_no_caller}) {
+            # The executor running is older than this agent (not restarted
+            # since the upgrade): it refused the caller frame before running
+            # anything, and the run was sent again without the name.
+            Exec::Log::log_action('WARNING', {
+                ACTION => 'caller-name',
+                RESULT => 'dropped',
+                REASON => 'executor does not support caller names; restart ctrl-exec-executor.service',
+                SCRIPT => $name, PEER => $peer, REQID => $reqid,
+            });
+            $caller_name = undef;   # the run line says what the script got
+        }
         if ($r->{executor_no_input}) {
             Exec::Log::log_action('ERR', {
                 ACTION => 'deny', REASON => 'executor does not support input',
@@ -561,7 +595,8 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
         $result = Exec::Agent::Runner::run_script(
             $script_path, $args, $context,
             $config->{stdin_timeout} // 10,
-            { mode => $input_mode, input => $input, tmpdir => $config->{input_dir} },
+            { mode => $input_mode, input => $input, tmpdir => $config->{input_dir},
+              caller_name => $caller_name },
             Exec::Agent::Config::script_path($config),
         );
     }
@@ -573,6 +608,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
         PEER       => $peer,
         DISPATCHER => $dispatcher,
         REQID      => $reqid,
+        (defined $caller_name ? (CALLER => $caller_name) : ()),
     });
 
     _send_json($conn, {

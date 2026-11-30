@@ -236,8 +236,9 @@ executor_socket = /run/ctrl-exec-agent/exec.sock
 #
 # Environment: the script gets PATH (script_path above, or the default) and,
 # under run_as, HOME, USER and LOGNAME from the run_as user's passwd entry
-# (none of the three for a numeric run_as with no passwd entry). Nothing else
-# from the executor or the request.
+# (none of the three for a numeric run_as with no passwd entry), and
+# ENVEXEC_CALLER_NAME when the dispatcher's auth hook named the caller.
+# Nothing else from the executor or the request.
 # HOME is not created: give the run_as user a real home if its tools write
 # there, and list that home in writable when the profile sets writable.
 #

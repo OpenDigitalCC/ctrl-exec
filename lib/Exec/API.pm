@@ -634,6 +634,9 @@ sub _handle_run ($conn, $peer, $body, $config) {
         config   => $config,
         async    => $async,
         (defined $input ? (input => $input) : ()),
+        # The caller's name comes only from the hook's result (T-101), never
+        # from the request: no field of $req is read for it.
+        (defined $auth->{caller_name} ? (caller_name => $auth->{caller_name}) : ()),
     );
 
     if ($async) {

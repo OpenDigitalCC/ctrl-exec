@@ -6,7 +6,8 @@ use feature      qw(signatures);
 no warnings      qw(experimental::signatures);
 use JSON  qw(encode_json);
 use Carp  qw(croak);
-use POSIX qw(strftime);
+use POSIX qw(strftime WNOHANG);
+use IO::Handle ();
 
 use Exec::Log qw();
 
@@ -60,8 +61,15 @@ my %CODE_REASON = (
 # Input values never reach a hook: a hook sees only the field names and the
 # total size. Passing the values (opt 'input') is a programming error.
 #
+# A dispatcher-side hook (one given 'caller') may name the authenticated
+# caller (T-101): on an allow, one line 'caller=<name>' on its standard output.
+# A valid name is returned as caller_name; an invalid one, or more than one
+# caller= line, is dropped and logged and the call is still allowed. Any other
+# output is ignored, and on a deny all of it is. The agent-side hook's output
+# is never read for a name.
+#
 # Returns:
-#   { ok => 1 }
+#   { ok => 1 }  or  { ok => 1, caller_name => $name }
 #   { ok => 0, reason => $str, code => $n }
 sub check (%opts) {
     my $action    = $opts{action}    or croak "action required";
@@ -166,7 +174,7 @@ sub check (%opts) {
     );
 
     my $hook_timeout = $config->{auth_hook_timeout} // 10;
-    my $exit_code = _run_hook($hook, $context, $hook_timeout);
+    my ($exit_code, $stdout, $truncated) = _run_hook($hook, $context, $hook_timeout);
 
     if ($exit_code == AUTH_OK) {
         Exec::Log::log_action('INFO', {
@@ -176,7 +184,8 @@ sub check (%opts) {
             USER       => $username || '(none)',
             IP         => $source_ip,
         });
-        return { ok => 1 };
+        my $name = exists $opts{caller} ? _caller_from_stdout($stdout, $truncated) : undef;
+        return { ok => 1, (defined $name ? (caller_name => $name) : ()) };
     }
 
     my $reason = $CODE_REASON{$exit_code} // "hook exited $exit_code";
@@ -219,7 +228,37 @@ sub deny_fields ($auth, $config) {
     return { error => $auth->{reason}, code => $auth->{code} };
 }
 
+# The authenticated caller's name as a hook states it (T-101): a short plain
+# token, letters, digits, '.', '_', '@' and '-', 1 to 64 characters. Checked
+# on the hook's output here and again by the agent on the run body.
+sub valid_caller_name ($n) {
+    return (defined $n && !ref $n && $n =~ /\A[A-Za-z0-9._\@-]{1,64}\z/) ? 1 : 0;
+}
+
 # --- private ---
+
+# The caller name from a dispatcher-side hook's captured stdout (T-101): the
+# single line 'caller=<name>'. Other lines are ignored; a last line cut off by
+# the capture limit is not read. undef when no line names a caller; a line
+# that does but is invalid, or more than one such line, is dropped with a
+# WARNING (the value itself is not logged: it may hold anything).
+sub _caller_from_stdout ($out, $truncated) {
+    return unless defined $out && length $out;
+    my @lines = split /\n/, $out, -1;
+    pop @lines if $truncated;
+    my @named = grep { /\Acaller=/ } @lines;
+    return unless @named;
+    if (@named == 1) {
+        my $name = substr $named[0], length 'caller=';
+        return $name if valid_caller_name($name);
+    }
+    Exec::Log::log_action('WARNING', {
+        ACTION => 'auth-caller-name',
+        RESULT => 'dropped',
+        REASON => @named > 1 ? 'more than one caller= line' : 'invalid name',
+    });
+    return;
+}
 
 # Build the context hashref passed to the hook as env vars and JSON stdin
 sub _build_context (%opts) {
@@ -252,8 +291,9 @@ sub _owner_peer_uid ($submitter) {
 }
 
 # Run the hook, passing context as env vars and JSON on stdin.
-# Returns the hook's exit code.
-# On exec failure returns AUTH_DENIED.
+# Returns ($exit_code, $stdout, $truncated): the hook's exit code, the first
+# HOOK_STDOUT_MAX bytes of its stdout, and whether it wrote more.
+# On a pipe or fork failure, or a timeout, returns AUTH_DENIED alone.
 sub _run_hook ($hook, $context, $timeout = undef) {
     $timeout //= 10;
 
@@ -307,18 +347,22 @@ sub _run_hook ($hook, $context, $timeout = undef) {
     local $SIG{CHLD} = 'DEFAULT';
 
     pipe my $stdin_r, my $stdin_w or return AUTH_DENIED;
+    pipe my $out_r,   my $out_w   or return AUTH_DENIED;
 
     my $pid = fork();
     return AUTH_DENIED unless defined $pid;
 
     if ($pid == 0) {
         close $stdin_w;
+        close $out_r;
         open STDIN, '<&', $stdin_r or exit AUTH_DENIED;
         close $stdin_r;
 
-        # Redirect hook stdout/stderr to /dev/null - hook must not produce
-        # output; logging is the ctrl-exec's responsibility
-        open STDOUT, '>', '/dev/null';
+        # stdout goes to the parent, which reads it only for the caller= line
+        # (T-101). stderr to /dev/null - logging is the ctrl-exec's
+        # responsibility.
+        open STDOUT, '>&', $out_w or exit AUTH_DENIED;
+        close $out_w;
         open STDERR, '>', '/dev/null';
 
         exec { $hook } $hook;
@@ -326,6 +370,7 @@ sub _run_hook ($hook, $context, $timeout = undef) {
     }
 
     close $stdin_r;
+    close $out_w;
     # Guard against SIGPIPE if the hook exits before reading all of stdin.
     # Without this, a broken pipe would kill the current process (the forked
     # API request handler). The write simply fails silently instead.
@@ -334,17 +379,15 @@ sub _run_hook ($hook, $context, $timeout = undef) {
     # Bound the hook's run time. A hook that hangs - e.g. blocking on an
     # unreachable identity service - must not wedge the forked request handler
     # forever. On timeout the hook is killed and the request fails closed.
-    my $exit_code;
+    my ($exit_code, $stdout, $truncated) = (undef, '', 0);
     my $ok = eval {
         local $SIG{ALRM} = sub { die "hook-timeout\n" };
         alarm($timeout);
-        print $stdin_w $json_in;
-        close $stdin_w;
-        waitpid $pid, 0;
+        my $status = _converse($pid, $stdin_w, $out_r, $json_in, \$stdout, \$truncated);
         alarm(0);
         # If waitpid was raced (ret -1), $? is -1 and ($? >> 8) & 0xff = 255 -
         # guarded against by the local SIGCHLD = DEFAULT above.
-        $exit_code = ($? >> 8) & 0xff;
+        $exit_code = ($status >> 8) & 0xff;
         1;
     };
     alarm(0);
@@ -361,7 +404,57 @@ sub _run_hook ($hook, $context, $timeout = undef) {
         return AUTH_DENIED;
     }
 
-    return $exit_code;
+    return ($exit_code, $stdout, $truncated);
+}
+
+use constant HOOK_STDOUT_MAX => 4096;
+
+# Feed the hook its stdin JSON and read its stdout at the same time, until the
+# hook has exited (T-101); returns its wait status. Neither side can block the
+# other: a hook that writes more than a pipe buffer before (or instead of)
+# reading stdin keeps being read, and the writes never block. The first
+# HOOK_STDOUT_MAX bytes are kept, the rest read and discarded. Once the hook is
+# reaped what it left in the pipe is drained and reading stops, so a background
+# process that inherited its stdout cannot hold the request open. The caller's
+# alarm bounds the whole exchange.
+sub _converse ($pid, $in_w, $out_r, $data, $out, $truncated) {
+    $in_w->blocking(0);
+    $out_r->blocking(0);
+    my $off = 0;
+    unless (length $data) { close $in_w; $in_w = undef }
+    while (1) {
+        unless ($in_w || $out_r) { waitpid $pid, 0; return $? }
+        my ($rin, $win) = ('', '');
+        vec($rin, fileno($out_r), 1) = 1 if $out_r;
+        vec($win, fileno($in_w),  1) = 1 if $in_w;
+        my $n = select(my $rout = $rin, my $wout = $win, undef, 0.05);
+        if ($n > 0 && $in_w && vec($wout, fileno($in_w), 1)) {
+            my $w = syswrite $in_w, $data, length($data) - $off, $off;
+            if    (defined $w)                { $off += $w }
+            elsif (!$!{EAGAIN} && !$!{EINTR}) { $off = length $data }   # the hook closed its stdin
+            if ($off >= length $data) { close $in_w; $in_w = undef }
+        }
+        if ($n > 0 && $out_r && vec($rout, fileno($out_r), 1)) {
+            if (_read_some($out_r, $out, $truncated) == 0) { close $out_r; $out_r = undef }
+        }
+        if (waitpid($pid, WNOHANG) == $pid) {
+            my $status = $?;
+            if ($out_r) { 1 while _read_some($out_r, $out, $truncated) > 0 }
+            return $status;
+        }
+    }
+}
+
+# One non-blocking read of the hook's stdout into $$out, bounded. Returns 1 when
+# something was read, 0 at EOF (or an error), -1 when nothing is there yet.
+sub _read_some ($fh, $out, $truncated) {
+    my $r = sysread $fh, my $buf, 65536;
+    return -1 if !defined $r && ($!{EAGAIN} || $!{EINTR});
+    return 0 unless $r;
+    my $room = HOOK_STDOUT_MAX - length $$out;
+    $$out .= substr $buf, 0, $room if $room > 0;
+    $$truncated = 1 if $r > $room;
+    return 1;
 }
 
 1;

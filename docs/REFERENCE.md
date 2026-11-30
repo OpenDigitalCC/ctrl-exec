@@ -1067,8 +1067,10 @@ Key settings:
 
 `auth_hook`
 : Path to an executable called before every `run` and `ping` operation.
-  Receives request context as JSON on stdin. See INSTALL.md for the full
-  interface contract.
+  Receives request context as JSON on stdin. On an allow it may name the
+  authenticated caller with a `caller=<name>` line on stdout, which the run's
+  script gets as `ENVEXEC_CALLER_NAME` (see "The caller's name"). See
+  INSTALL.md for the full interface contract.
 
 ---
 
@@ -2060,6 +2062,34 @@ paired dispatcher has.
 
 ---
 
+### The caller's name (`ENVEXEC_CALLER_NAME`)
+
+When the dispatcher's auth hook names the authenticated caller (one line
+`caller=<name>` on its stdout on an allow; INSTALL.md, "Naming the caller"),
+the script gets the name in its environment:
+
+```
+ENVEXEC_CALLER_NAME=alice
+```
+
+It is set in every `input=` mode, sync and `--async`, direct and through the
+executor, and it is on the agent's `ACTION=run` (and `run-async`) line as
+`CALLER=<name>`. Without a hook, when the hook names nobody, or when the name
+is not 1-64 characters of `A-Z a-z 0-9 . _ @ -`, the variable is absent (never
+set empty), and so is `CALLER`. Nothing a client sends can set it: the
+dispatcher takes it from the hook's output only, carries it to the agent as
+the run's own `caller_name` field (apart from `input`, `args`, `username` and
+`token`), and the agent and the executor each check it again. The agent's own
+hook is not given it, and it is not in the stdin context. A script should
+treat it as attribution for its own records, keeping its own fallback when it
+is absent; the hook has already decided whether the call is allowed.
+
+An agent older than 0.14.9 ignores the field. An executor older than 0.14.9
+(one not restarted since the upgrade) refuses the run frame that carries the
+name before it starts anything; the agent then sends the run again without
+the name, logs `ACTION=caller-name` at WARNING asking for
+`systemctl restart ctrl-exec-executor.service`, and the run proceeds.
+
 ### Auth hook (agent-side)
 
 When `auth_hook` is configured in `agent.conf`, the hook is executed after
@@ -2167,6 +2197,9 @@ independent - there is no shared state between them.
 
 The agent hook does not receive a `hosts` field; the agent is unaware of
 which other hosts are targeted in the same dispatcher invocation.
+
+The agent hook is not given the caller's name, and its stdout is never read
+for one: only the dispatcher-side hook names the caller.
 
 If no hook is configured on the agent, the request is authorised
 unconditionally at the agent level. The agent relies on mTLS and the

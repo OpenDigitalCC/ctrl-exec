@@ -13,6 +13,8 @@ package Exec::Agent::ExecClient;
 #               [field script][field stdin][field context]
 #               [u32 argc] argc*[field arg]
 #               [u32 nfields] nfields*([field name][field value])
+#   request v3: [u32 total][u32 FRAME_V3_MAGIC][field caller] then v2 from
+#               [field reqid] on
 #   response:   [i32 exit][field stdout][field stderr]
 #
 # v2 carries confidential run input (T-013): stdin is the context JSON for an
@@ -24,6 +26,14 @@ package Exec::Agent::ExecClient;
 # executor that predates v2 fails the magic as a field length and replies
 # "executor: malformed request" without running anything; run() reports that
 # as an executor without input support.
+#
+# v3 (T-101) is v2 with the authenticated caller's name in front, for the
+# executor to export as ENVEXEC_CALLER_NAME. It is sent only when there is a
+# name, so a run without one is framed exactly as before. An executor older
+# than v3 reads the magic as v1's first field length, which is larger than
+# any frame, and replies "executor: malformed request" before it looks up
+# or runs anything; run() then sends the same run once more without the
+# name (v1/v2 as above) and says so (executor_no_caller).
 
 use strict;
 use warnings;
@@ -65,6 +75,7 @@ sub _field ($s) { pack('N', length $s) . $s }
 
 use constant {
     FRAME_V2_MAGIC => 0xCE0E0002,
+    FRAME_V3_MAGIC => 0xCE0E0003,
     MAX_FRAME      => 16 * 1024 * 1024,    # the executor's request cap
 };
 
@@ -99,17 +110,33 @@ sub _read_field ($sock) {
 # and for a v2 frame (T-013) context and/or input:
 #   context - the JSON for CTRL_EXEC_CONTEXT (bytes; no input, no token)
 #   input   - hashref of named string fields (character strings)
-# A v2 frame is sent when either is given. Returns { exit, stdout, stderr } or
+# A v2 frame is sent when either is given. With caller_name (T-101; already
+# validated by the caller) a v3 frame is sent, and against an executor that
+# predates v3 the run is sent once more without it, the result marked
+# executor_no_caller. Returns { exit, stdout, stderr } or
 # { exit => -1, error => ... } on a transport failure or a refusal before the
 # executor ran anything (so the caller can report it like any other run error).
 sub run (%o) {
+    my $caller = $o{caller_name};
+    return _run_once(undef, %o) unless defined $caller && length $caller;
+    my $r = _run_once($caller, %o);
+    return $r unless $r->{executor_no_v3};
+    # Nothing ran: the old executor refused the frame at its first length
+    # check, before looking up the script. Safe to send the run again.
+    my $again = _run_once(undef, %o);
+    $again->{executor_no_caller} = 1;
+    return $again;
+}
+
+sub _run_once ($caller, %o) {
     my $path = $o{socket} or croak "socket required";
     my $script = defined $o{script} ? $o{script} : croak "script required";
     my @args = @{ $o{args} // [] };
     my $stdin = defined $o{stdin} ? $o{stdin} : '';
     my $reqid = $o{reqid} // '';
     my $disp  = $o{dispatcher_id} // '';
-    my $v2    = defined $o{context} || defined $o{input};
+    my $v3    = defined $caller;
+    my $v2    = $v3 || defined $o{context} || defined $o{input};
 
     my $inner;
     if ($v2) {
@@ -120,7 +147,7 @@ sub run (%o) {
             utf8::encode($bytes);
             $fields .= _field($name) . _field($bytes);
         }
-        $inner = pack('N', FRAME_V2_MAGIC)
+        $inner = ($v3 ? pack('N', FRAME_V3_MAGIC) . _field($caller) : pack('N', FRAME_V2_MAGIC))
                . _field($reqid) . _field($disp) . _field($script) . _field($stdin)
                . _field($o{context} // '')
                . pack('N', scalar @args) . join('', map { _field($_) } @args)
@@ -157,6 +184,8 @@ sub run (%o) {
     return { exit => -1, error => 'truncated executor response' }
         unless defined $out && defined $err;
 
+    return { exit => -1, error => 'executor predates caller names', executor_no_v3 => 1 }
+        if $v3 && $exit == -1 && $out eq '' && $err eq $OLD_EXECUTOR_REPLY;
     return { exit => -1, error => old_executor_message(), executor_no_input => 1 }
         if $v2 && $exit == -1 && $out eq '' && $err eq $OLD_EXECUTOR_REPLY;
 

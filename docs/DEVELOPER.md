@@ -663,8 +663,11 @@ exit 0
 stdin: full request context as a JSON object. Fields: `action`, `script`,
 `hosts` (array), `args` (array), `username`, `token`, `source_ip`, `timestamp`.
 
-The hook must not produce output. Use syslog for audit logging in the hook.
-stdout and stderr are redirected to `/dev/null` before exec.
+Use syslog for audit logging in the hook. stderr is redirected to
+`/dev/null` before exec. stdout is a pipe `_run_hook` reads (`_converse`)
+while it writes stdin, keeping the first 4 KiB, until the hook is reaped;
+`check` takes the one `caller=<name>` line from it on an allow, for
+dispatcher-side calls only (T-101), and ignores the rest.
 
 SIGCHLD note
 : `_run_hook` sets `local $SIG{CHLD} = 'DEFAULT'` before forking the hook

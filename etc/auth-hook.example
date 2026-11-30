@@ -44,7 +44,10 @@
 #   2   denied - bad credentials
 #   3   denied - insufficient privilege
 #
-# The hook must not produce output on stdout or stderr.
+# On an allow (exit 0) the hook may name the authenticated caller with one
+# line on stdout, which the run's script gets as ENVEXEC_CALLER_NAME:
+#   echo caller=alice        (1-64 of A-Z a-z 0-9 . _ @ -; others are dropped)
+# Any other stdout, and all stderr, is discarded.
 # Use syslog for audit logging within the hook.
 #
 # --- Examples below. Replace with real logic for production use. ---

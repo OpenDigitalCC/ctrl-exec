@@ -346,6 +346,7 @@ sub mode_run ($opts, @args) {
             token    => $token,
             reqid    => $reqid,
             async    => 1,
+            (defined $auth->{caller_name} ? (caller_name => $auth->{caller_name}) : ()),
         );
         Exec::RunStore::record_async(
             reqid => $reqid, script => $script, dispatch_results => $results,
@@ -371,6 +372,8 @@ sub mode_run ($opts, @args) {
         username => $username,
         token    => $token,
         (defined $input ? (input => $input) : ()),
+        # Only from the hook's result (T-101); no option or argument sets it.
+        (defined $auth->{caller_name} ? (caller_name => $auth->{caller_name}) : ()),
     );
 
     if ($opts->{json}) {

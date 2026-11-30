@@ -57,7 +57,9 @@ my $DEFAULT_TTL      = 86400;   # seconds; results older than this are purged
 #                              the detached job only, never written to a record)
 #   input_mode  => $mode      (context|raw|raw:<name>|fields; default context)
 #   input_tmpdir => $path     (parent of the per-run 'fields' directory)
-#   runs_dir    => $path      (default /var/lib/ctrl-exec-agent/runs)
+#   caller_name => $name      (T-101: validated caller name; passed to
+#                              Runner::run_script for ENVEXEC_CALLER_NAME)
+#   runs_dir   => $path      (default /var/lib/ctrl-exec-agent/runs)
 #   stdin_timeout => $sec     (passed to Runner::run_script)
 #   path        => $PATH      (the script's PATH, T-074: Config::script_path of
 #                              the agent's config; default the fixed PATH)
@@ -118,7 +120,8 @@ sub submit (%opts) {
     my $spawned = _spawn_detached(sub {
         my $result = Exec::Agent::Runner::run_script(
             $script_path, $args, $context, $timeout,
-            { mode => $input_mode, input => $input, tmpdir => $opts{input_tmpdir} },
+            { mode => $input_mode, input => $input, tmpdir => $opts{input_tmpdir},
+              caller_name => $opts{caller_name} },
             $opts{path},
         );
         _write_record($runs_dir, $owner, $reqid, {

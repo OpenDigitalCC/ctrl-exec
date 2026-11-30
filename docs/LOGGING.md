@@ -420,6 +420,22 @@ ACTION=auth RESULT=deny REASON=denied AUTHACTION=run USER=alice IP=127.0.0.1
 ACTION=auth RESULT=error REASON=hook-not-executable HOOK=/etc/ctrl-exec-dispatcher/auth-hook IP=127.0.0.1
 ```
 
+### auth-caller-name (dispatcher-side)
+
+The hook allowed the call and its stdout named a caller that was not used.
+Priority WARNING; the call stays allowed, without a name. The value is never
+logged.
+
+`RESULT=dropped, REASON="invalid name"`
+: The `caller=` line's name is not 1-64 characters of `A-Z a-z 0-9 . _ @ -`.
+
+`RESULT=dropped, REASON="more than one caller= line"`
+: The hook printed several `caller=` lines.
+
+```
+ACTION=auth-caller-name REASON="invalid name" RESULT=dropped
+```
+
 ### pair-denied (dispatcher-side)
 
 Emitted by the dispatcher binary when a pairing request approval is
@@ -870,9 +886,29 @@ Fields
 | PEER | string | IP address of the connecting dispatcher |
 | DISPATCHER | string | Id of the matched trusted dispatcher |
 | REQID | hex | Request ID from the dispatcher |
+| CALLER | string | The caller the dispatcher's auth hook named (`caller=<name>`), present only when the script got it as `ENVEXEC_CALLER_NAME`; also on `ACTION=run-async` |
 
 ```
 ACTION=run SCRIPT=backup EXIT=0 PEER=10.0.0.1 DISPATCHER=ctrl-exec-primary REQID=a1b2c3d4e5f60001
+ACTION=run CALLER=alice DISPATCHER=ctrl-exec-primary EXIT=0 PEER=10.0.0.1 REQID=a1b2c3d4e5f60002 SCRIPT=backup
+```
+
+### caller-name (agent-side)
+
+A caller name the agent did not hand to the script. Priority WARNING; the run
+itself proceeds without the name. The value is never logged.
+
+`RESULT=dropped, REASON="invalid name"`
+: The run body's `caller_name` is not 1-64 characters of `A-Z a-z 0-9 . _ @ -`.
+  Fields: `SCRIPT`, `PEER`, `DISPATCHER`, `REQID`.
+
+`RESULT=dropped, REASON="executor does not support caller names; restart ctrl-exec-executor.service"`
+: The running executor predates caller names (it was not restarted after the
+  upgrade). It refused the run before starting anything; the agent sent it
+  again without the name. Fields: `SCRIPT`, `PEER`, `REQID`.
+
+```
+ACTION=caller-name REASON="invalid name" RESULT=dropped DISPATCHER=ctrl-exec-primary PEER=10.0.0.1 REQID=a1b2c3d4e5f60001 SCRIPT=backup
 ```
 
 A non-zero `EXIT` value is still logged at INFO priority — the agent

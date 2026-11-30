@@ -769,7 +769,34 @@ ENVEXEC_TIMESTAMP   ISO 8601 UTC timestamp
 3   denied - insufficient privilege
 ```
 
-The hook must not produce output. Use syslog for audit logging.
+Use syslog for audit logging. The hook's stdout is read for one thing only,
+the caller's name; anything else on it, and all of stderr, is discarded.
+
+### Naming the caller
+
+On an allow (exit 0), the hook may name the authenticated caller with one line
+on its stdout:
+
+```
+caller=alice
+```
+
+The name is 1-64 characters of `A-Z a-z 0-9 . _ @ -`. The dispatcher sends it
+to each agent with the run, and the script gets it as `ENVEXEC_CALLER_NAME`
+(see REFERENCE.md, "The caller's name"). It is set only from this line: no
+request field, header, argument or input sets it. An invalid name, or more
+than one `caller=` line, is dropped with a WARNING (`ACTION=auth-caller-name`)
+and the call is still allowed, without a name. Without the line there is no
+name, as before. Only the first 4 KiB of stdout are read, and on a deny none
+of it is.
+
+```bash
+#!/bin/bash
+case "$ENVEXEC_TOKEN" in
+    "$ALICE_TOKEN") echo caller=alice; exit 0 ;;
+    *) exit 2 ;;
+esac
+```
 
 The shipped `ctrl-exec.conf` does not enable a hook, and the seeded
 `auth-hook` example allows everything, so edit it before naming it in

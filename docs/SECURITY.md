@@ -494,7 +494,8 @@ The action's environment under the executor
   for a script declared `input=raw`, `raw:<name>` or `fields`: it gets the
   context JSON, without input and without the caller's token, in
   `CTRL_EXEC_CONTEXT`, and for `fields` the input directory's path in
-  `CTRL_EXEC_INPUT` (see "Confidential input at the executor"). The
+  `CTRL_EXEC_INPUT` (see "Confidential input at the executor"), and the
+  caller's name (see "The caller's name"). The
   action gets `PATH` from `script_path` in the root-owned `agent.conf`, or,
   when that is unset or invalid, the fixed default
   (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`). `PATH` is
@@ -712,8 +713,39 @@ Token forwarding
 Hook isolation
 : The hook executable is run via fork/exec. `local $SIG{CHLD} = 'DEFAULT'` is
   set before forking to prevent the API server's SIGCHLD reaper from collecting
-  the hook process before `waitpid` can. stdout and stderr of the hook are
-  redirected to `/dev/null` - output from the hook does not reach the caller.
+  the hook process before `waitpid` can. stderr of the hook goes to
+  `/dev/null`. stdout is read only for the `caller=` line (below), at most
+  4 KiB of it kept, the rest read and discarded, while the hook's stdin is
+  written, so a hook that writes a lot cannot block on a full pipe; reading
+  stops once the hook has exited, and the hook timeout bounds it all. Output
+  from the hook does not reach the caller.
+
+The caller's name
+: A dispatcher-side hook may name the authenticated caller with one line
+  `caller=<name>` on stdout, on an allow (`docs/INSTALL.md`). That line is the
+  only way the name is set:
+  - The dispatcher reads it in `Exec::Auth` and checks it (1-64 characters of
+    `A-Z a-z 0-9 . _ @ -`); anything else is dropped with a WARNING. The API
+    and `ced` build the agent request field by field and take `caller_name`
+    only from the hook's result, so no request body field, header, argument,
+    input field or username can set it. The agent-side hook's output is
+    never read for a name.
+  - The agent accepts it only on a run from a dispatcher it trusts (mTLS and
+    the trusted map), after the allowlist and `dispatchers=`, and checks its
+    shape again; an invalid one is dropped with a WARNING and the run goes on
+    without it. Its own hook is not given it, and it is not added to the
+    script's stdin context.
+  - With the executor, the agent sends it in frame v3 and the executor checks
+    the same rule before adding `ENVEXEC_CALLER_NAME` to the action's
+    environment. It is data only: the path, profile, input mode and
+    `dispatchers=` decision never read it. The executor cannot verify it (it
+    has no TLS view), as with the dispatcher id; it holds it to its shape.
+    An executor older than this release refuses a v3 frame at its first
+    length check, before it reads `scripts.conf` or forks, so the agent's one
+    resend without the name cannot run a script twice.
+  - Without a hook, or when the hook names nobody, the variable is absent,
+    never set empty. A name a script reads from it is an attribution, for its
+    own records; the hook has already made the authorisation decision.
 
 Token logging
 : Tokens are never logged by the dispatcher or the agent. They appear in the
@@ -725,9 +757,9 @@ Token in CLI
 : Pass tokens via `ENVEXEC_TOKEN` environment variable rather than `--token`
   to prevent the value appearing in `ps` output.
 
-Hook must not produce output
-: The hook's stdout and stderr are discarded. Audit logging within the hook
-  should use syslog.
+Hook output
+: The hook's stderr, and its stdout other than the `caller=` line, are
+  discarded. Audit logging within the hook should use syslog.
 
 Agent-side hook
 : The agent-side hook (configured via `auth_hook` in `agent.conf`) runs

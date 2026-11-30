@@ -447,6 +447,12 @@ them. Use them to tell the CLI from an API caller that also appears as
 Hooks that ignore them are unaffected. The agent's own auth hook is not given
 them (they are not set there).
 
+**Naming the caller.** On an allow, the hook may print one line
+`caller=<name>` (1-64 characters of `A-Z a-z 0-9 . _ @ -`); the script then
+gets the name as `ENVEXEC_CALLER_NAME`. No field of the `/run` body, header,
+argument or input sets it - a `caller_name` in the request body is ignored.
+See INSTALL.md, "Naming the caller".
+
 **Example: one user, named scripts, named hosts.** Every request on the API
 reaches the hook first with `action=api` (no script, no hosts), then again with
 the real `run` or `ping`; the hook must authorise both. This one allows the

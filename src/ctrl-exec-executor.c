@@ -933,6 +933,8 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  *   v2: [u32 total] [u32 FRAME_V2_MAGIC] [field reqid] [field disp] [field script]
  *       [field stdin] [field context] [u32 argc] argc*[field arg]
  *       [u32 nfields] nfields*([field name] [field value])     (T-013)
+ *   v3: [u32 total] [u32 FRAME_V3_MAGIC] [field caller] then v2 from [field reqid]
+ *       on                                                      (T-101)
  * Response (executor -> front-end):
  *   [i32 exit] [u32 len][stdout] [u32 len][stderr]
  * Length-prefixed throughout so args/stdin may hold arbitrary bytes (args still
@@ -952,7 +954,20 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  * these to deliver. FRAME_V2_MAGIC sits where v1 has the reqid length and is
  * larger than MAX_FRAME, so an executor that predates v2 fails its first length
  * check and replies "malformed request" without running anything; this
- * executor reads either form (a v1 frame is a run with no input). */
+ * executor reads either form (a v1 frame is a run with no input).
+ *
+ * v3 is v2 with the authenticated caller's name in front: the name the
+ * dispatcher's auth hook stated, which the agent sends only when it has one
+ * and has checked it. It is data for the action's environment only
+ * (ENVEXEC_CALLER_NAME), never used for the path, profile, input mode or
+ * dispatchers= decision. This process cannot verify it, only hold it to its
+ * shape (caller_name_ok); an invalid one is dropped and the run proceeds.
+ * FRAME_V3_MAGIC is also larger than MAX_FRAME, so an executor that predates
+ * v3 refuses it at the same first length check, before it reads scripts.conf
+ * or forks; the agent then sends the run again without the name. Every refusal
+ * of a malformed v2 or v3 frame here says "malformed input frame", never the
+ * old "malformed request", so the agent cannot mistake this executor for an
+ * older one. */
 
 #define MAX_FRAME   (16 * 1024 * 1024)   /* 16MB request cap */
 #define MAX_ARGS    256
@@ -963,6 +978,22 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  * leaves headroom over the default, and a max_input_bytes above it is refused
  * here with a reason that names the limit. */
 #define FRAME_V2_MAGIC   0xCE0E0002u
+#define FRAME_V3_MAGIC   0xCE0E0003u
+#define MAX_CALLER_NAME  64
+
+/* A v3 caller name (T-101): 1..MAX_CALLER_NAME of A-Z a-z 0-9 . _ @ -, the
+ * same rule as Exec::Auth::valid_caller_name (the dispatcher and the agent).
+ * ASCII ranges, not isalnum(), so the locale cannot widen it; n is the field
+ * length, so an embedded NUL fails too. */
+static int caller_name_ok(const char *s, size_t n) {
+    if (n < 1 || n > MAX_CALLER_NAME) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+              || ch == '.' || ch == '_' || ch == '@' || ch == '-')) return 0;
+    }
+    return 1;
+}
 #define MAX_INPUT_FIELDS 32
 #define MAX_INPUT_BYTES  (4 * 1024 * 1024)
 #define RMTREE_MAX_DEPTH 16
@@ -1528,9 +1559,13 @@ static int prepare_fields_dir(int bfd, const char *base, const char *reqid,
     return 0;
 }
 
-/* What the action gets beyond the fixed environment, for raw and fields. */
+/* What the action gets beyond the fixed environment: for raw and fields the
+ * context and the fields directory, and for any mode the caller's name. Each
+ * slot is NULL when unused; any may be unused while a later one is set. */
+#define RUN_ENV_SLOTS 3
 typedef struct {
-    char              *env[3];   /* "CTRL_EXEC_CONTEXT=..", "CTRL_EXEC_INPUT=..", NULL */
+    char              *env[RUN_ENV_SLOTS];   /* "CTRL_EXEC_CONTEXT=..", "CTRL_EXEC_INPUT=..",
+                                              * "ENVEXEC_CALLER_NAME=.." (T-101) */
     const input_dir_t *dir;      /* the fields directory to verify, or NULL */
 } run_input_t;
 
@@ -1724,11 +1759,17 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
          * enters the environment. For input=raw and input=fields (T-013) the
          * front end's context JSON (no input, no caller token) is added as
          * CTRL_EXEC_CONTEXT, and for fields the directory path as
-         * CTRL_EXEC_INPUT; input values never enter the environment. PATH is
+         * CTRL_EXEC_INPUT; input values never enter the environment. A v3
+         * frame's caller name, checked by caller_name_ok, is added as
+         * ENVEXEC_CALLER_NAME (T-101): the dispatcher's auth hook stated it,
+         * no client request field can. PATH is
          * path_env: agent.conf script_path, from this process's own root-owned
          * copy, or DEFAULT_PATH (T-074) - never the request or the executor's
-         * inherited environment. */
-        char *clean_env[8];
+         * inherited environment.
+         *
+         * Sized for the worst case: PATH, HOME/USER/LOGNAME, every run_input_t
+         * slot, and the terminating NULL. */
+        char *clean_env[1 + 3 + RUN_ENV_SLOTS + 1];
         int ne = 0;
         clean_env[ne++] = (char *)path_env;
         if (ue.set) {
@@ -1736,7 +1777,8 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
             clean_env[ne++] = ue.user;
             clean_env[ne++] = ue.logname;
         }
-        for (int i = 0; ri && i < 2 && ri->env[i]; i++) clean_env[ne++] = ri->env[i];
+        for (int i = 0; ri && i < RUN_ENV_SLOTS; i++)
+            if (ri->env[i]) clean_env[ne++] = ri->env[i];
         clean_env[ne] = NULL;
         /* The action gets stdin, stdout and stderr (the pipes above) and no
          * other descriptor of the executor's (T-051). */
@@ -1831,15 +1873,30 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
     if (read_all(cfd, frame, total) != 0) { wipe(frame, total); free(frame); return; }
 
     uint32_t off = 0;
-    int v2 = (total >= 4 && be32(frame) == FRAME_V2_MAGIC);
+    int v3 = (total >= 4 && be32(frame) == FRAME_V3_MAGIC);
+    int v2 = v3 || (total >= 4 && be32(frame) == FRAME_V2_MAGIC);   /* v3 is v2 + caller */
     if (v2) off = 4;
+    /* v3: the caller's name (T-101), held to its shape; an invalid one is
+     * dropped (the run goes on without it) and logged without the value. */
+    char *callerv = NULL;
+    uint32_t callerlen = 0;
+    int caller_bad = 0;
+    if (v3) {
+        callerv = take_field(frame, total, &off, &callerlen);
+        if (!callerv) caller_bad = 1;
+        else if (!caller_name_ok(callerv, callerlen)) {
+            fprintf(stderr, "ctrl-exec-executor: dropped an invalid caller name "
+                            "(allowed: A-Z a-z 0-9 . _ @ -, 1-%d characters)\n", MAX_CALLER_NAME);
+            free(callerv); callerv = NULL; callerlen = 0;
+        }
+    }
     char *reqid  = take_field(frame, total, &off, NULL);
     uint32_t displen = 0;
     char *disp   = take_field(frame, total, &off, &displen);
     char *script = take_field(frame, total, &off, NULL);
     uint32_t inlen = 0;
     char *indata = take_field(frame, total, &off, &inlen);
-    int bad = (!reqid || !disp || !script || !indata);
+    int bad = (caller_bad || !reqid || !disp || !script || !indata);
 
     /* v2: the context for CTRL_EXEC_CONTEXT - an environment string, so no NUL. */
     char *ctxenv = NULL;
@@ -2019,13 +2076,22 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
                     ri.dir = &idir;
                 }
             }
+            if (!why[0] && callerv) {
+                /* T-101: checked above; any input mode. */
+                static const char pre[] = "ENVEXEC_CALLER_NAME=";
+                ri.env[2] = malloc(sizeof(pre) + callerlen);
+                if (!ri.env[2]) snprintf(why, sizeof(why), "executor: out of memory\n");
+                else { memcpy(ri.env[2], pre, sizeof(pre) - 1);
+                       memcpy(ri.env[2] + sizeof(pre) - 1, callerv, (size_t)callerlen + 1); }
+            }
             if (why[0]) {
                 buf_add(&err, why, strlen(why));
             } else {
                 argv[0] = spath;                      /* argv[0] = resolved path */
                 run_with_profile(p, spath, argv, feed, feedlen, allow_unpriv,
                                  cfg->ownership_strict, cfg->path_env,
-                                 (ri.env[0] || ri.dir) ? &ri : NULL, &ecode, &out, &err);
+                                 (ri.env[0] || ri.env[2] || ri.dir) ? &ri : NULL,
+                                 &ecode, &out, &err);
             }
             /* The action has been reaped (or never started): the directory goes
              * whatever way it ended. */
@@ -2041,9 +2107,9 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
     write_u32(cfd, (uint32_t)err.len); if (err.len) write_all(cfd, err.p, err.len);
 
     free(out.p); free(err.p);
-    free(ri.env[0]); free(ri.env[1]);
+    free(ri.env[0]); free(ri.env[1]); free(ri.env[2]);
     if (indata) wipe(indata, inlen);                 /* context-mode stdin holds input */
-    free(reqid); free(disp); free(indata); free(ctxenv);
+    free(reqid); free(disp); free(indata); free(ctxenv); free(callerv);
     for (int i = 1; i < argc; i++) free(argv[i]);   /* argv[0] is spath/script (freed via script) */
     free(script);
     wipe(frame, total);

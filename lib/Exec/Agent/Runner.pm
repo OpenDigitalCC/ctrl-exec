@@ -16,6 +16,7 @@ use Fcntl  qw(F_GETFL F_SETFL O_NONBLOCK);
 use Exec::Log qw();   # _write_stdin logs a stdin-timeout; load it directly rather
                       # than relying on a caller having pulled it in first.
 use Exec::Agent::Config qw();   # DEFAULT_SCRIPT_PATH
+use Exec::Auth          qw();   # valid_caller_name
 
 
 # Execute a script with no shell, capture stdout/stderr/exit.
@@ -42,6 +43,10 @@ use Exec::Agent::Config qw();   # DEFAULT_SCRIPT_PATH
 #                   per-run directory named by CTRL_EXEC_INPUT (CTRL_EXEC_CONTEXT
 #                   as for raw), removed once the script has been reaped
 #                   whatever way it ended. Input values go nowhere else.
+#                     caller_name => the authenticated caller's name (T-101),
+#                               exported as ENVEXEC_CALLER_NAME in every mode
+#                               when it is a valid name; otherwise the variable
+#                               is absent (never set empty)
 #   $path         - the script's PATH (T-074): Exec::Agent::Config::script_path
 #                   of the agent's config; default DEFAULT_SCRIPT_PATH, the
 #                   fixed PATH. Never taken from the request.
@@ -89,6 +94,8 @@ sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef,
             $stdin_data = $bytes;
         }
     }
+    $extra_env{ENVEXEC_CALLER_NAME} = $in->{caller_name}
+        if Exec::Auth::valid_caller_name($in->{caller_name});
 
     my $result = _run_forked($script_path, $args, $stdin_data, \%extra_env, $timeout,
                              $path // Exec::Agent::Config::DEFAULT_SCRIPT_PATH);
