@@ -726,6 +726,7 @@ sub _pairing_serve ($opts, $config, $timeout) {
         rate_limit    => Exec::Pairing::build_rate_config($config),
         timeout       => $timeout,
         dispatcher_id => _resolve_dispatcher_id($config),
+        cert_days     => $config->{cert_days},
         log_fn        => sub ($f) { Exec::Log::log_action('INFO', $f) },
     );
 
@@ -912,6 +913,7 @@ sub mode_approve ($opts, $reqid = undef) {
         replace         => $opts->{replace},
         dispatcher_id   => _resolve_dispatcher_id($config),
         dispatcher_cert => $config->{cert},
+        cert_days       => $config->{cert_days},
         log_fn          => sub ($f) { Exec::Log::log_action('INFO', $f) },
     );
 }
@@ -992,6 +994,7 @@ sub mode_setup_dispatcher {
         ca_dir    => $ca_dir,
         cert      => $disp_crt,
         key       => $disp_key,
+        days      => Exec::CA::cert_days($config),
         force     => 1,
         key_owner => $config->{service_user} // 'ctrl-exec',
     );

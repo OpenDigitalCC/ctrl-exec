@@ -999,11 +999,19 @@ Key settings:
 ### Cert rotation settings
 
 `cert_days`
-: Lifetime of the dispatcher certificate in days. Default: 365. Applied when
-  generating a new cert via `setup-ctrl-exec` or automatic rotation.
+: Lifetime in days of every certificate the dispatcher issues: an agent
+  certificate signed at pairing, an agent certificate signed at renewal, and the
+  dispatcher's own certificate (`setup-ctrl-exec`, automatic rotation). One
+  default, 365. A value that is not a positive whole number is logged
+  (`ACTION=cert-days-invalid`) and 365 is used. The CA certificate has its own
+  lifetime. Existing certificates keep the lifetime they were issued with. An
+  agent certificate is renewed by `maintain` once less than half of `cert_days`
+  remains.
 
 `cert_renewal_days`
 : Begin renewal this many days before the dispatcher cert expires. Default: 90.
+  It governs the dispatcher's own certificate only; agent certificates follow
+  half of `cert_days`.
   With `cert_days = 365`, renewal begins at day 275 of the cert's life.
 
 `cert_overlap_days`

@@ -227,7 +227,8 @@ sub ping_all (%opts) {
         }
         if ($renew && !$pinned && ($result->{status} // '') eq 'ok' && $result->{expiry}
                 && !$result->{staged}) {
-            my $cert_days = $config->{cert_days} // 365;
+            require Exec::CA;
+            my $cert_days = Exec::CA::cert_days($config);
             if (_renewal_due($result->{expiry}, $cert_days)) {
                 my ($rhost, $rport) = parse_host($f->{target}, $port);
                 eval {
@@ -1104,7 +1105,7 @@ sub _renew_one (%opts) {
     my $cert_pem = Exec::CA::sign_csr(
         csr_pem     => $csr_pem,
         ca_dir      => $config->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
-        days        => $config->{cert_days} // 365,
+        days        => Exec::CA::cert_days($config),
         expected_cn => $name,
     );
     my $ca_pem = Exec::CA::read_ca_cert(

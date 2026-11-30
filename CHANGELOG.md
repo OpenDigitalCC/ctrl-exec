@@ -10,6 +10,7 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 - **Fixed** the release tarball now ships `src/` (the executor source), so `install.sh --agent` from the tarball builds the executor; `make-release.sh` fails the cut if the tarball lacks `src/ctrl-exec-executor.c`. (T-098)
 - **Fixed** `install.sh` names a missing `src/ctrl-exec-executor.c` as the problem and no longer tells the operator to install gcc and libcap-dev in that case. (T-098)
 - **Fixed** the `.sha256` files (release and brand tarballs) name the bare file, so `sha256sum -c` works in the folder the files were downloaded to. (T-098)
+- **Fixed** `cert_days` now governs the certificate signed at pairing and the dispatcher's own certificate, as `ctrl-exec.conf.example` always said: pairing ignored it and issued 825 days, and the dispatcher's own certificate defaulted to 825; all three (pairing, renewal, own cert) now share one default of 365, a value that is not a positive whole number is logged and 365 used. Existing certificates keep their lifetime; new pairings and the next dispatcher rotation get `cert_days`. (T-099, R-040)
 
 ## 0.14.8 — run results say which address the dispatcher connected to
 

@@ -22,7 +22,6 @@ my $ROTATION_FILE  = '/var/lib/ctrl-exec/rotation.json';
 sub _default_ca_dir () { return Exec::DispatcherConfig::conf_dir() }
 
 # Default configuration values - overridden by ctrl-exec.conf
-my $DEFAULT_CERT_DAYS       = 825;   # dispatcher cert lifetime (matches CA.pm default)
 my $DEFAULT_RENEWAL_DAYS    = 90;    # renew when this many days remain
 my $DEFAULT_OVERLAP_DAYS    = 30;    # keep old serial trusted this long after rotation
 my $DEFAULT_CHECK_INTERVAL  = 14400; # seconds between internal expiry checks (4 hours)
@@ -481,7 +480,7 @@ sub _do_rotation (%opts) {
 # Step 1 of a rotation (see above). Returns { staged => 1 } or { error => ... }.
 sub _stage ($config) {
     my $ca_dir       = $config->{ca_dir}            // _default_ca_dir();
-    my $cert_days    = $config->{cert_days}         // $DEFAULT_CERT_DAYS;
+    my $cert_days    = Exec::CA::cert_days($config);
     my $overlap_days = $config->{cert_overlap_days} // $DEFAULT_OVERLAP_DAYS;
     # Re-key the cert this dispatcher actually serves with (ctrl-exec.conf
     # 'cert'/'key'), so the new serial is the one agents will see on connect.

@@ -216,8 +216,8 @@ Functions:
 `sign_csr(%opts)`
 : Accepts a CSR as a PEM string, writes it to a temp file, calls
   `openssl x509 -req` to sign it, returns the signed cert PEM. The `days`
-  parameter controls cert lifetime and should be passed from `config->{cert_days}`
-  (default 365). Options: `csr_pem` (required), `ca_dir`, `days`, `out_path`.
+  parameter controls cert lifetime and is passed as `Exec::CA::cert_days($config)`
+  (`cert_days`, default 365; the same default applies if `days` is omitted). Options: `csr_pem` (required), `ca_dir`, `days`, `out_path`.
   The certificate gets a random serial (`random_serial`), never a counter.
 
 `random_serial()`
@@ -233,7 +233,7 @@ Functions:
 
 `generate_dispatcher_cert(%opts)`
 : Generates `dispatcher.key` (4096-bit RSA, 0600), `dispatcher.csr`, signs it
-  with the CA, writes `dispatcher.crt` (825 days), removes the CSR.
+  with the CA, writes `dispatcher.crt` (`days`, default 365 - `Exec::CA::cert_days($config)` resolves `cert_days`), removes the CSR.
   Guards: dies if CA does not exist, dies if `dispatcher.crt` already exists
   unless `force => 1`. Called by `bin/ced setup-ctrl-exec`.
   Options: `ca_dir`, `force`, `days`, `bits`, `cert`, `key`, and `key_owner` (a
@@ -1837,7 +1837,7 @@ Adding an agent-side auth hook
 
 Changing cert lifetime
 : Set `cert_days` in `ctrl-exec.conf`. All new certs (pairing and renewal)
-  will use the new value. Existing certs are unaffected until their next
+  will use the new value (pairing included). Existing certs are unaffected until their next
   renewal. Renewal is triggered at half the configured lifetime, so a change
   from 365 to 730 days will mean existing 365-day certs are renewed when they
   have approximately 182 days remaining, then the new 730-day cert begins its

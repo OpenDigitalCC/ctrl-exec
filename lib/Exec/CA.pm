@@ -17,6 +17,28 @@ use Exec::DispatcherConfig qw();
 # Default CA directory: the dispatcher config dir (see Exec::DispatcherConfig).
 sub _default_ca_dir () { return Exec::DispatcherConfig::conf_dir() }
 
+# The one default lifetime, in days, of the certificates this dispatcher
+# issues: agent certs at pairing and renewal, and its own cert. The CA
+# certificate has its own lifetime (generate_ca).
+our $DEFAULT_CERT_DAYS = 365;
+my %WARNED_CERT_DAYS;
+
+# The lifetime to issue certificates for: cert_days from the dispatcher config
+# when it is a positive integer, else the default. A bad value is logged once
+# per process and never stops anything (T-099).
+sub cert_days ($config = undef) {
+    my $v = ref $config eq 'HASH' ? $config->{cert_days} : undef;
+    return $DEFAULT_CERT_DAYS unless defined $v && length $v;
+    return $v + 0 if $v =~ /^\d+$/ && $v > 0;
+    unless ($WARNED_CERT_DAYS{$v}++) {
+        require Exec::Log;
+        eval { Exec::Log::log_action('WARNING', {
+            ACTION => 'cert-days-invalid', VALUE => $v, USING => $DEFAULT_CERT_DAYS,
+        }) };
+    }
+    return $DEFAULT_CERT_DAYS;
+}
+
 # One-time CA setup - generates ca.key and ca.crt
 # Dies if CA already exists unless force => 1
 #
@@ -105,7 +127,7 @@ sub _leaf_extfile ($role) {
 # Safe to call after setup-ca. Dies if dispatcher cert already exists
 # unless force => 1.
 sub generate_dispatcher_cert (%opts) {
-    my $days   = $opts{days}   // 825;
+    my $days   = $opts{days}   // $DEFAULT_CERT_DAYS;
     my $bits   = $opts{bits}   // 4096;
     my $ca_dir = $opts{ca_dir} // _default_ca_dir();
     my $force  = $opts{force}  // 0;
@@ -176,7 +198,7 @@ sub generate_dispatcher_cert (%opts) {
 # Writes cert to $out_path if provided, else returns PEM string only
 sub sign_csr (%opts) {
     my $csr_pem  = $opts{csr_pem}  or croak "csr_pem required";
-    my $days     = $opts{days}     // 825;
+    my $days     = $opts{days}     // $DEFAULT_CERT_DAYS;
     my $ca_dir   = $opts{ca_dir}   // _default_ca_dir();
     my $out_path = $opts{out_path};
     # Optional: bind the CSR subject CN to a known identity. Callers that know

@@ -77,9 +77,15 @@ ca   = /etc/ctrl-exec-dispatcher/ca.crt
 
 # ctrl-exec certificate rotation
 #
-# cert_days: lifetime in days for new and renewed certs - both agent certs signed
-#   at pairing/renewal and the ctrl-exec's own cert (default: 365).
-# cert_renewal_days: begin renewal this many days before expiry (default: 90).
+# cert_days: lifetime in days for every certificate this dispatcher issues -
+#   agent certs signed at pairing, agent certs signed at renewal, and the
+#   ctrl-exec's own cert (default: 365). Must be a positive whole number; any
+#   other value is logged and 365 is used. The CA certificate has its own,
+#   longer lifetime. Existing certificates keep the lifetime they were issued with.
+#   An agent cert is renewed (by 'maintain') once less than half of cert_days
+#   remains, so with 365 renewal begins about 182 days before expiry.
+# cert_renewal_days: begin renewal of the ctrl-exec's own cert this many days
+#   before expiry (default: 90). It does not apply to agent certs (see cert_days).
 #   With cert_days = 365 and cert_renewal_days = 90, renewal begins at day 275.
 # cert_overlap_days: how long to keep broadcasting after rotation before marking
 #   unreachable agents as stale and requiring re-pair (default: 30).

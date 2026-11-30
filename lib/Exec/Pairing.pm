@@ -116,6 +116,7 @@ sub run_pairing_mode (%opts) {
     # This dispatcher's stable identity, threaded to interactive approvals so
     # agents paired here record who paired them (see approve_request).
     my $dispatcher_id = $opts{dispatcher_id} // '';
+    my $cert_days     = $opts{cert_days};
     # Queue directory; overridable so the listener can be exercised in tests
     # without writing under /var/lib.
     my $pairing_dir = $opts{pairing_dir} // $PAIRING_DIR;
@@ -278,7 +279,7 @@ sub run_pairing_mode (%opts) {
                     _interactive_prompt($log_fn);
                 }
                 elsif ($line =~ /^a(\d+)$/) {
-                    _interactive_approve($1, $log_fn, $dispatcher_id, $cert);
+                    _interactive_approve($1, $log_fn, $dispatcher_id, $cert, $cert_days);
                 }
                 elsif ($line =~ /^d(\d+)$/) {
                     _interactive_deny($1, $log_fn);
@@ -287,7 +288,7 @@ sub run_pairing_mode (%opts) {
                     # Shorthand approve when only one request pending
                     my $reqs = list_requests();
                     if (@$reqs == 1) {
-                        _do_approve($reqs->[0]{id}, $log_fn, $dispatcher_id, $cert);
+                        _do_approve($reqs->[0]{id}, $log_fn, $dispatcher_id, $cert, $cert_days);
                     }
                     elsif (@$reqs == 0) {
                         print "No pending requests.\n";
@@ -490,6 +491,7 @@ sub approve_request (%opts) {
     my @others = agents_at_address($req, registry_dir => $opts{registry_dir});
 
     require Exec::CA;
+    my $cert_days = Exec::CA::cert_days({ cert_days => $opts{cert_days} });
 
     # Keep-certificate request (T-062): nothing is signed. The agent keeps the
     # certificate another dispatcher's CA issued; this dispatcher pins that CA
@@ -516,6 +518,7 @@ sub approve_request (%opts) {
         $cert_pem = Exec::CA::sign_csr(
             csr_pem => $req->{csr},
             ca_dir  => $ca_dir,
+            days    => $cert_days,
         );
 
         flock $serial_lock, LOCK_UN;
@@ -761,14 +764,14 @@ sub _print_queue ($reqs) {
 }
 
 # Approve the Nth request in the current queue (1-based index).
-sub _interactive_approve ($n, $log_fn, $dispatcher_id, $dispatcher_cert) {
+sub _interactive_approve ($n, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days = undef) {
     my $reqs = list_requests();
     my $r    = $reqs->[$n - 1];
     unless ($r) {
         print "No request at position $n.\n";
         return;
     }
-    _do_approve($r->{id}, $log_fn, $dispatcher_id, $dispatcher_cert);
+    _do_approve($r->{id}, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days);
 }
 
 # Deny the Nth request in the current queue (1-based index).
@@ -783,12 +786,13 @@ sub _interactive_deny ($n, $log_fn) {
 }
 
 # Approve a request by reqid, with error handling for interactive context.
-sub _do_approve ($reqid, $log_fn, $dispatcher_id, $dispatcher_cert) {
+sub _do_approve ($reqid, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days = undef) {
     eval {
         approve_request(
             reqid           => $reqid,
             dispatcher_id   => $dispatcher_id,
             dispatcher_cert => $dispatcher_cert,
+            cert_days       => $cert_days,
             log_fn          => $log_fn,
         );
     };
