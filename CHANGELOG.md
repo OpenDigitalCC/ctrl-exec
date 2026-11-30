@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.9 — (unreleased)
+## 0.14.9 — the script learns its caller; tarball agents build the executor; one cert lifetime
+
+Upgrading from 0.14.8: nothing to do. Restart ctrl-exec-executor after the upgrade so scripts get ENVEXEC_CALLER_NAME (until then runs proceed without it, with a log warning). New pairings and the next dispatcher rotation use cert_days (default 365, was 825); existing certificates keep their lifetime. maintain --json reports ok: 0 when the rotation check returns an error.
 
 - **Fixed** the release tarball now ships `src/` (the executor source), so `install.sh --agent` from the tarball builds the executor; `make-release.sh` fails the cut if the tarball lacks `src/ctrl-exec-executor.c`. (T-098)
 - **Fixed** `install.sh` names a missing `src/ctrl-exec-executor.c` as the problem and no longer tells the operator to install gcc and libcap-dev in that case. (T-098)
