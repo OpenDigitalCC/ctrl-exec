@@ -74,6 +74,13 @@ subtest 'a single unknown fails the whole batch' => sub {
 # The CLI resolver turns an unknown agent into a hard error (no silent
 # fallback). With no registry in the test environment, any name is unknown.
 subtest 'CLI _resolve_dispatch_hosts dies on an unknown agent' => sub {
+    # Never the host's dispatcher config: on a host with ctrl-exec installed,
+    # its dispatcher.key is unreadable to the test user, and the key check
+    # would exit instead of letting the resolver die.
+    require Exec::DispatcherConfig;
+    my $noconf = tempdir(CLEANUP => 1);
+    local $Exec::DispatcherConfig::CONF_DIR   = "$noconf/etc/ctrl-exec-dispatcher";
+    local $Exec::DispatcherConfig::LEGACY_DIR = "$noconf/etc/ctrl-exec";
     {
         no warnings 'redefine';
         local *main::main = sub {};
