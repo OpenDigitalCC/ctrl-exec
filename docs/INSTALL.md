@@ -51,7 +51,8 @@ Agent from the source tarball: build requirements for the executor
 : `install.sh --agent` compiles the privileged executor (`ctrl-exec-executor`)
   from source, so the host needs `gcc` and the libcap headers - Debian/Ubuntu:
   `apt-get install gcc libcap-dev`; Alpine: `apk add gcc musl-dev libcap-dev`.
-  The Debian packages ship the executor already built and need neither. Without
+  The tarball carries the executor source in `src/ctrl-exec-executor.c`; the
+  Debian packages ship the executor already built and need neither. Without
   them the installer still completes, but it writes the new `agent.conf` with
   `executor_socket` commented out, so scripts run directly as the unprivileged
   agent user and **per-script profiles are not applied**. The installer says so
@@ -118,6 +119,13 @@ sudo ./install.sh --dispatcher   # on the dispatcher host
 sudo ./install.sh --api          # on the dispatcher host, after --dispatcher
 sudo ./install.sh --uninstall    # remove files (preserves config and certs)
 sudo ./install.sh --run-tests    # run test suite from source directory
+```
+
+Each release tarball comes with a `.sha256` file that names the bare tarball
+file, so download both into one folder and check it there:
+
+```bash
+sha256sum -c ctrl-exec-<version>.tar.gz.sha256
 ```
 
 `--run-tests` may be combined with a role flag to run tests after installation,

@@ -43,6 +43,15 @@ info()  { echo -e "${GREEN}[INFO]${NC}  $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 die()   { echo -e "${RED}[ERROR]${NC} $*" >&2; exit 1; }
 
+# Write the .sha256 file for tarball $1. The file names the bare file name, not
+# the dist/ path, so `sha256sum -c <file>.sha256` works in the folder the
+# tarball was downloaded to.
+write_checksum() {
+    local tb="$1" hash
+    hash=$(sha256sum "$tb" | awk '{print $1}')
+    echo "$hash  $(basename "$tb")" > "$tb.sha256"
+}
+
 # Build the versioned .deb packages from debian/ and place them alongside the
 # release tarball in $1=dist dir, for release version $2. Keeps the Debian
 # changelog version in step with the release. Skips gracefully (warn, no fail)
@@ -254,6 +263,7 @@ if [[ -n "$BRAND" ]]; then
         ["etc/ctrl-exec_conf.example"]="etc/${BRAND}-exec_conf.example"
         ["etc/ctrl-exec-agent_conf.example"]="etc/${BRAND}-exec-agent_conf.example"
         ["etc/ctrl-exec-demonstrator.sh"]="etc/${BRAND}-exec-demonstrator.sh"
+        ["src/ctrl-exec-executor.c"]="src/${BRAND}-exec-executor.c"
     )
     for old in "${!FMAP[@]}"; do
         new="${FMAP[$old]}"
@@ -387,8 +397,7 @@ PYEOF
 
     # Repack
     tar -czf "$BRAND_TARBALL" -C "$STAGE_DIR" "$BRAND_NAME"
-    BRAND_HASH=$(sha256sum "$BRAND_TARBALL" | awk '{print $1}')
-    echo "$BRAND_HASH  $BRAND_TARBALL" > "${BRAND_TARBALL%.tar.gz}.tar.gz.sha256"
+    write_checksum "$BRAND_TARBALL"
 
     echo ""
     echo "================================================================"
@@ -505,7 +514,8 @@ SHIP_FILES=(
     docs/TROUBLESHOOTING.md
 )
 
-SHIP_DIRS=(lib etc t)
+# src/ carries the executor source: install.sh --agent builds it on the host.
+SHIP_DIRS=(lib etc t src)
 
 info "Staging files..."
 mkdir -p "$STAGE"
@@ -520,6 +530,8 @@ for d in "${SHIP_DIRS[@]}"; do
     [[ -d "$d" ]] || die "Expected directory not found: $d"
     cp -r "$d" "$STAGE/"
 done
+# Source only: drop a locally built executor binary or object files.
+rm -f "$STAGE/src/ctrl-exec-executor" "$STAGE"/src/*.o
 
 info "Stamping version $VERSION in binaries..."
 chmod 755 "$STAGE/install.sh"
@@ -580,13 +592,15 @@ check_tarball_version() {
           | python3 -c "import json,sys; print(json.load(sys.stdin)['metadata']['component']['version'])" 2>/dev/null) || got=""
     [[ "$got" == "$want" ]] \
         || die "Release check failed: $tb sbom.json is version '${got:-<missing>}', expected '$want'. Nothing committed, tagged or pushed."
-    info "Release check: VERSION and sbom.json inside $(basename "$tb") are $want."
+    tar -tzf "$tb" "$name/src/ctrl-exec-executor.c" >/dev/null 2>&1 \
+        || die "Release check failed: $tb lacks src/ctrl-exec-executor.c (install.sh --agent could not build the executor). Nothing committed, tagged or pushed."
+    info "Release check: VERSION and sbom.json inside $(basename "$tb") are $want; src/ctrl-exec-executor.c is present."
 }
 check_tarball_version "$TARBALL" "$VERSION"
 
 TARBALL_HASH=$(sha256sum "$TARBALL" | awk '{print $1}')
 info "SHA-256: $TARBALL_HASH"
-echo "$TARBALL_HASH  $TARBALL" > "${TARBALL}.sha256"
+write_checksum "$TARBALL"
 
 if [[ "$BUILD_DEBS" -eq 1 ]]; then
     build_debs "$DIST_DIR" "$VERSION"

@@ -7,6 +7,10 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.9 — (unreleased)
 
+- **Fixed** the release tarball now ships `src/` (the executor source), so `install.sh --agent` from the tarball builds the executor; `make-release.sh` fails the cut if the tarball lacks `src/ctrl-exec-executor.c`. (T-098)
+- **Fixed** `install.sh` names a missing `src/ctrl-exec-executor.c` as the problem and no longer tells the operator to install gcc and libcap-dev in that case. (T-098)
+- **Fixed** the `.sha256` files (release and brand tarballs) name the bare file, so `sha256sum -c` works in the folder the files were downloaded to. (T-098)
+
 ## 0.14.8 — run results say which address the dispatcher connected to
 
 Upgrading from 0.14.7: nothing to do. The new result field is additive.

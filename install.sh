@@ -596,6 +596,7 @@ EOF
 # build_executor, otherwise a short statement of what is missing. The
 # EXECUTOR_CONF_* flags record what settle_executor_conf did about agent.conf.
 EXECUTOR_PROBLEM=""
+EXECUTOR_SOURCE_MISSING=false
 EXECUTOR_CONF_DISABLED=false
 EXECUTOR_CONF_KEPT=false
 
@@ -603,7 +604,20 @@ EXECUTOR_CONF_KEPT=false
 # an earlier run is kept when this host cannot build one.
 build_executor() {
     EXECUTOR_PROBLEM=""
+    EXECUTOR_SOURCE_MISSING=false
     mkdir -p "$SBIN_DIR"
+    if [[ ! -f "$SOURCE_DIR/src/ctrl-exec-executor.c" ]]; then
+        # Not a build problem: this source tree has no executor source, so no
+        # compiler or library would help.
+        if [[ -x "$SBIN_DIR/ctrl-exec-executor" ]]; then
+            info "No src/ctrl-exec-executor.c in $SOURCE_DIR - keeping the installed $SBIN_DIR/ctrl-exec-executor."
+        else
+            EXECUTOR_PROBLEM="the executor source file $SOURCE_DIR/src/ctrl-exec-executor.c (this tarball or source tree does not contain it)"
+            EXECUTOR_SOURCE_MISSING=true
+            warn "$SOURCE_DIR/src/ctrl-exec-executor.c not found - cannot build ctrl-exec-executor."
+        fi
+        return 0
+    fi
     if ! command -v gcc &>/dev/null; then
         if [[ -x "$SBIN_DIR/ctrl-exec-executor" ]]; then
             info "gcc not found - keeping the installed $SBIN_DIR/ctrl-exec-executor."
@@ -688,9 +702,15 @@ print_executor_notice() {
         echo "  Or comment out executor_socket to run without profiles."
     fi
     echo ""
-    echo "  To enable it, install the build requirements and re-run:"
-    echo "       $(executor_build_command)"
-    echo "       $SUDO_CMD ./install.sh --agent"
+    if [[ "$EXECUTOR_SOURCE_MISSING" == true ]]; then
+        echo "  Use a release tarball (or a git checkout) that contains"
+        echo "  src/ctrl-exec-executor.c, then re-run:"
+        echo "       $SUDO_CMD ./install.sh --agent"
+    else
+        echo "  To enable it, install the build requirements and re-run:"
+        echo "       $(executor_build_command)"
+        echo "       $SUDO_CMD ./install.sh --agent"
+    fi
     echo "  then enable the executor (and uncomment executor_socket in agent.conf"
     echo "  if install.sh disabled it):"
     echo "       $SUDO_CMD systemctl enable --now $EXECUTOR_SERVICE"

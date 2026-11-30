@@ -1928,10 +1928,10 @@ tools/upgrade-rig/run.sh --from <last release>
 `make-release.sh` will:
 
 - Validate `VERSION` is semver and the working tree is clean
-- Stage all shipped files into a temp directory
+- Stage all shipped files into a temp directory (`lib`, `etc`, `t` and `src`, the executor source that `install.sh --agent` builds)
 - Stamp the version into the three staged binaries
 - Generate `sbom.json` with SHA-256 hashes of all source components
-- Create `ctrl-exec-<version>.tar.gz` and a `.sha256` checksum file
+- Create `ctrl-exec-<version>.tar.gz` and a `.sha256` checksum file (naming the bare file, so `sha256sum -c` works next to the tarball); the cut fails if the tarball lacks `src/ctrl-exec-executor.c`
 - Create an annotated git tag `v<version>`
 - Auto-increment the patch version in `VERSION`
 
