@@ -170,6 +170,37 @@ subtest 'ping_all: renew => 0 skips renewal even for a due cert' => sub {
     is $attempts, 0, 'renew => 0 does not renew, even when due (API path)';
 };
 
+# T-100: ping_all marks the renewal outcome in the result, for `maintain`.
+subtest 'ping_all: result carries renewed / renew_error' => sub {
+    require Exec::Engine;
+    my $due = _epoch_to_openssl(time() + 100 * 86400);
+    my $fresh = _epoch_to_openssl(time() + 360 * 86400);
+    no warnings 'redefine';
+    local *Exec::Engine::_fan_out = sub {
+        return [ map { { name => $_->[0], target => "$_->[0]:7443",
+                         result => { status => 'ok', expiry => $_->[1], staged => 0 } } }
+                 [ 'due', $due ], [ 'fresh', $fresh ], [ 'bad', $due ] ];
+    };
+    local *Exec::Engine::_renew_one = sub {
+        my %a = @_;
+        die "renew request failed: 500\n" if $a{name} eq 'bad';
+        return;
+    };
+    local *Exec::Log::log_action = sub {};
+    my $r = Exec::Engine::ping_all(hosts => [qw(due fresh bad)],
+        config => { cert_days => 365 }, renew => 1);
+    my %by = map { $_->{host} => $_ } @$r;
+    is $by{due}{renewed}, 1, 'a renewed agent is marked renewed';
+    ok !exists $by{due}{renew_error}, '... without an error';
+    ok !exists $by{fresh}{renewed} && !exists $by{fresh}{renew_error},
+        'an agent not due carries neither mark';
+    is $by{bad}{renew_error}, 'renew request failed: 500', 'a failed renewal carries the error';
+    ok !exists $by{bad}{renewed}, '... and is not marked renewed';
+
+    $r = Exec::Engine::ping_all(hosts => [qw(due)], config => { cert_days => 365 }, renew => 0);
+    ok !exists $r->[0]{renewed}, 'renew => 0: no mark';
+};
+
 # Format an epoch as an OpenSSL notAfter string: "Jun  7 16:28:00 2028 GMT"
 sub _epoch_to_openssl {
     my ($epoch) = @_;

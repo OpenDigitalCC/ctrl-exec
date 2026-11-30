@@ -56,6 +56,12 @@ my (@log, @ping_calls, %phase_ran);
 my %die_in;                 # phase name -> 1 to make that phase die
 my $ping_result = sub { [] };
 my $LAST_EXIT;              # exit status of the last run_maintain
+# Result of the rotate phase. Default: a quiet pass (no real certificate in
+# the temp tree, so the real check_and_rotate would report a non-fatal error).
+# undef = call the real check_and_rotate.
+my $rotate_result = sub { { rotated => 0 } };
+my $expire_result;          # undef = call the real expire_stale_agents
+my $retire_result;          # undef = call the real retire_previous_serial
 
 {
     no warnings 'redefine';
@@ -85,22 +91,30 @@ my $LAST_EXIT;              # exit status of the last run_maintain
     };
     *Exec::Rotation::check_and_rotate = sub {
         $phase_ran{rotate}++;  die "rotate boom\n" if $die_in{rotate};
-        $real_rot->(@_) };
+        $rotate_result ? $rotate_result->(@_) : $real_rot->(@_) };
     *Exec::Rotation::broadcast_serial = sub {
         $phase_ran{broadcast}++; die "broadcast boom\n" if $die_in{broadcast};
         $real_bc->(@_) };
     *Exec::Rotation::expire_stale_agents = sub {
         $phase_ran{expire}++;  die "expire boom\n" if $die_in{expire};
-        $real_exp->(@_) };
+        $expire_result ? $expire_result->(@_) : $real_exp->(@_) };
     *Exec::Rotation::retire_previous_serial = sub {
         $phase_ran{retire}++;  die "retire boom\n" if $die_in{retire};
-        $real_ret->(@_) };
+        $retire_result ? $retire_result->(@_) : $real_ret->(@_) };
     *Exec::RunStore::purge = sub {
         $phase_ran{purge}++;   die "purge boom\n" if $die_in{purge};
         $real_purge->("$TMP/runs", 3600) };
 }
 
-sub reset_run { @log = (); @ping_calls = (); %phase_ran = (); %die_in = (); }
+sub reset_run {
+    @log = (); @ping_calls = (); %phase_ran = (); %die_in = ();
+    $rotate_result = sub { { rotated => 0 } };
+    $expire_result = $retire_result = undef;
+}
+
+# The T-100 fields of a quiet pass.
+my %QUIET = (renewed => [], renew_failed => [], rotate => { rotated => 0 },
+             expired => 0, retired => 0, purged => 0);
 
 sub run_maintain {
     my ($opts) = @_;
@@ -140,13 +154,13 @@ subtest 'empty registry: runs, harmless, exits normally' => sub {
     is scalar(@ping_calls), 0, 'no agents -> ping fan-out not attempted';
     is_deeply [ err_phases() ], [], 'no phase logged an error';
     is $phase_ran{$_}, 1, "phase $_ still ran" for qw(rotate broadcast expire retire purge);
-    like $out, qr/^Maintenance run: 0\/0 agents pinged, dispatcher cert checked\.$/,
+    like $out, qr/^Maintenance run: 0\/0 agents pinged, dispatcher cert checked\.$/m,
         'text summary reports 0/0';
 
     reset_run();
     ($ok, $err, $out) = run_maintain({ json => 1 });
     ok $ok, 'json run does not die' or diag $err;
-    is_deeply decode_json($out), { ok => 1, agents => 0, pinged => 0, failed => [] },
+    is_deeply decode_json($out), { ok => 1, agents => 0, pinged => 0, failed => [], %QUIET },
         'empty registry json: ok, 0 agents, 0 pinged, no failed phases';
     is $LAST_EXIT, 0, 'exit status 0';
 };
@@ -162,11 +176,11 @@ subtest '--json output shape' => sub {
     like $out, qr/\n\z/, 'newline terminated';
     my $j = eval { decode_json($out) };
     ok ref $j eq 'HASH', 'output is a JSON object' or return diag $out;
-    is_deeply [ sort keys %$j ], [ qw(agents failed ok pinged) ], 'exact key set';
+    is_deeply [ sort keys %$j ], [ sort qw(agents failed ok pinged), keys %QUIET ], 'exact key set';
     like $out, qr/"ok":1\b/,      'ok is a JSON number 1, not a string';
     like $out, qr/"agents":2\b/,  'agents is a JSON number';
     like $out, qr/"pinged":2\b/,  'pinged is a JSON number';
-    is_deeply $j, { ok => 1, agents => 2, pinged => 2, failed => [] }, 'values';
+    is_deeply $j, { ok => 1, agents => 2, pinged => 2, failed => [], %QUIET }, 'values';
     like $out, qr/"failed":\[\]/, 'failed is an empty JSON array when all phases pass';
     is $LAST_EXIT, 0, 'all phases pass: exit status 0';
     is_deeply [ sort map { $_->{name} } @{ $ping_calls[0]{hosts} } ], [ qw(host-a host-b) ],
@@ -175,8 +189,10 @@ subtest '--json output shape' => sub {
     # Without --json the output is the human summary, not JSON.
     reset_run();
     ($ok, $err, $out) = run_maintain({});
-    like $out, qr/^Maintenance run: 2\/2 agents pinged, dispatcher cert checked\.$/, 'text mode summary';
+    like $out, qr/^Maintenance run: 2\/2 agents pinged, dispatcher cert checked\.$/m, 'text mode summary';
     unlike $out, qr/failed/i, 'text mode names no failed phase when all pass';
+    like $out, qr/^Renewed: 0, renewal errors: 0, rotated: 0, expired: 0, retired: 0, purged: 0$/m,
+        'text mode: counts line';
     is $LAST_EXIT, 0, 'text mode, all pass: exit status 0';
     unlike $out, qr/^\{/, 'text mode is not JSON';
 };
@@ -240,12 +256,101 @@ subtest 'real phases: purge reaps expired run records only' => sub {
     utime time() - 86400, time() - 86400, "$TMP/runs/old.json";
     # Real rotation/expire/broadcast run against a config with no cert/state.
     delete @phase_ran{qw(rotate broadcast expire)};
+    $rotate_result = undef;
     my ($ok, $err) = run_maintain({});
     ok $ok, 'runs' or diag $err;
-    is $LAST_EXIT, 0, 'real phases: exit status 0';
+    is $LAST_EXIT, 0, 'real phases: exit status 0 (a rotation error is not a dead phase)';
     ok !-e "$TMP/runs/old.json", 'expired record purged';
     ok -e "$TMP/runs/fresh.json", 'fresh record kept';
     is_deeply [ err_phases() ], [], 'real rotate/broadcast/expire/purge raised no ERR';
+};
+
+# --- T-100: outcomes of each step --------------------------------------------
+sub json_of { my ($o) = @_; run_maintain({ json => 1 }); }
+
+subtest 'renewals: renewed agents named, renewal errors reported' => sub {
+    reset_run();
+    add_agent($_) for qw(host-a host-b);
+    $ping_result = sub { [ { host => 'host-a', status => 'ok', renewed => 1 },
+                           { host => 'host-b', status => 'ok' },
+                           { host => 'host-c', status => 'ok',
+                             renew_error => 'renew request failed: 500' } ] };
+    my ($ok, $err, $out) = run_maintain({ json => 1 });
+    my $j = decode_json($out);
+    is_deeply $j->{renewed}, [ 'host-a' ], 'renewed lists the agent renewed';
+    is_deeply $j->{renew_failed}, [ { agent => 'host-c', error => 'renew request failed: 500' } ],
+        'renew_failed carries agent and error';
+    is $j->{ok}, 1, 'a renewal failure alone leaves ok at 1 (retried next pass)';
+    is_deeply $j->{failed}, [], 'failed stays empty';
+    is $j->{pinged}, 3, 'pinged unchanged';
+
+    reset_run();
+    ($ok, $err, $out) = run_maintain({});
+    like $out, qr/^Renewed: 1, renewal errors: 1, rotated: 0,/m, 'text counts';
+    like $out, qr/^Renewal error: host-c: renew request failed: 500$/m, 'text names the renewal error';
+    my ($info) = grep { $_->[0] eq 'INFO' && $_->[1]{ACTION} eq 'maintain' } @log;
+    is $info->[1]{RENEWED}, 1, 'syslog summary carries RENEWED';
+    is $info->[1]{RENEW_FAILED}, 1, 'syslog summary carries RENEW_FAILED';
+};
+
+subtest 'rotation: rotated with serial' => sub {
+    reset_run();
+    $ping_result = sub { [] };
+    $rotate_result = sub { { rotated => 1, serial => 'ABC123', overlap_expires => 'x' } };
+    my ($ok, $err, $out) = run_maintain({ json => 1 });
+    my $j = decode_json($out);
+    is_deeply $j->{rotate}, { rotated => 1, serial => 'ABC123' }, 'rotate carries rotated and serial only';
+    is $j->{ok}, 1, 'ok';
+    is $LAST_EXIT, 0, 'exit 0';
+    my ($info) = grep { $_->[0] eq 'INFO' && $_->[1]{ACTION} eq 'maintain' } @log;
+    is $info->[1]{ROTATED}, 1, 'syslog summary carries ROTATED';
+};
+
+subtest 'rotation: non-fatal error sets ok 0, failed stays empty' => sub {
+    reset_run();
+    $rotate_result = sub { { rotated => 0, error => "dispatcher cert not found at /x" } };
+    my ($ok, $err, $out) = run_maintain({ json => 1 });
+    my $j = decode_json($out);
+    is $j->{ok}, 0, 'ok is 0';
+    is_deeply $j->{failed}, [], 'failed is empty: no phase died';
+    is_deeply $j->{rotate}, { rotated => 0, error => 'dispatcher cert not found at /x' }, 'rotate.error';
+    is $LAST_EXIT, 0, 'exit status unchanged (no phase died)';
+
+    reset_run();
+    $rotate_result = sub { { rotated => 0, error => "no 'cert' configured" } };
+    ($ok, $err, $out) = run_maintain({});
+    like $out, qr/^Rotation check: no 'cert' configured$/m, 'text names the rotation error';
+};
+
+subtest 'expired, retired, purged counts' => sub {
+    reset_run();
+    $expire_result = sub { 2 };
+    $retire_result = sub { 3 };
+    for my $f (qw(r1 r2 r3)) {
+        open my $fh, '>', "$TMP/runs/$f.json" or die; print $fh '{}'; close $fh;
+        utime time() - 86400, time() - 86400, "$TMP/runs/$f.json";
+    }
+    my ($ok, $err, $out) = run_maintain({ json => 1 });
+    my $j = decode_json($out);
+    is $j->{expired}, 2, 'expired';
+    is $j->{retired}, 3, 'retired';
+    is $j->{purged}, 3, 'purged counts the records removed';
+    like $out, qr/"expired":2\b/, 'a JSON number';
+    reset_run();
+    $expire_result = sub { undef };
+    ($ok, $err, $out) = run_maintain({ json => 1 });
+    is decode_json($out)->{expired}, 0, 'undef (nothing due) reports 0';
+};
+
+subtest 'quiet pass: all counts 0, arrays empty, old fields unchanged' => sub {
+    reset_run();
+    add_agent('host-q');
+    $ping_result = sub { [ { host => 'host-q', status => 'ok' } ] };
+    my ($ok, $err, $out) = run_maintain({ json => 1 });
+    is_deeply decode_json($out), { ok => 1, agents => 3, pinged => 1, failed => [], %QUIET },
+        'quiet pass';
+    like $out, qr/"renewed":\[\]/, 'renewed is an empty array';
+    like $out, qr/"renew_failed":\[\]/, 'renew_failed is an empty array';
 };
 
 done_testing;

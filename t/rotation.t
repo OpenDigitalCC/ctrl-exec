@@ -287,13 +287,15 @@ subtest 'expire_stale_agents: after overlap expires - pending agents become stal
         serial_status => 'current',
     }));
 
+    my $n;
     eval {
-        Exec::Rotation::expire_stale_agents(config => config(
+        $n = Exec::Rotation::expire_stale_agents(config => config(
             rotation_file => $rotFile,
             registry_dir  => $regDir,
         ));
     };
     ok !$@, "no error: $@";
+    is $n, 1, 'returns the number of agents marked stale (T-100)';
 
     is read_record($regDir, 'agent-01')->{serial_status}, 'stale',
         'pending agent marked stale after overlap expires';

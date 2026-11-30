@@ -525,6 +525,7 @@ sub mode_maintain ($opts) {
 
     my @failed;
     my $pinged = 0;
+    my (@renewed, @renew_failed);
     if (@hosts) {
         my $results = eval {
             Exec::Engine::ping_all(
@@ -539,6 +540,13 @@ sub mode_maintain ($opts) {
         }
         else {
             $pinged = scalar @$results;
+            # ping_all marks a renewal it ran: renewed => 1, or renew_error => $str.
+            for my $r (grep { ref $_ eq 'HASH' } @$results) {
+                my $who = $r->{host} // $r->{name} // '';
+                push @renewed, $who if $r->{renewed};
+                push @renew_failed, { agent => $who, error => $r->{renew_error} }
+                    if defined $r->{renew_error};
+            }
         }
     }
 
@@ -548,6 +556,7 @@ sub mode_maintain ($opts) {
     # when a client happened to GET /status, so a workload that rarely polls let
     # the store grow unbounded and then paid an O(records) sweep on a
     # latency-sensitive request. On the timer it is decoupled from request latency.
+    my %out;    # each phase's return value, for the report
     for my $step (
         [ 'rotate',    sub { Exec::Rotation::check_and_rotate(config => $config) } ],
         [ 'broadcast', sub { Exec::Rotation::broadcast_serial(config => $config) } ],
@@ -555,27 +564,55 @@ sub mode_maintain ($opts) {
         [ 'retire',    sub { Exec::Rotation::retire_previous_serial(config => $config) } ],
         [ 'purge',    sub { Exec::RunStore::purge() } ],
     ) {
-        next if eval { $step->[1]->(); 1 };
+        next if eval { $out{ $step->[0] } = $step->[1]->(); 1 };
         Exec::Log::log_action('ERR',
             { ACTION => 'maintain', PHASE => $step->[0], ERROR => $@ });
         push @failed, $step->[0];
     }
 
-    Exec::Log::log_action('INFO',
-        { ACTION => 'maintain', AGENTS => scalar @hosts, PINGED => $pinged });
+    # The outcome of each step (T-100). rotate is check_and_rotate's hash; the
+    # others are counts: expired = agents marked stale, retired = agents the old
+    # serial was removed from, purged = run records removed.
+    my $rotate = ref $out{rotate} eq 'HASH' ? $out{rotate} : {};
+    my %rotate = (rotated => ($rotate->{rotated} ? 1 : 0));
+    $rotate{serial} = $rotate->{serial} if $rotate{rotated} && defined $rotate->{serial};
+    $rotate{error}  = $rotate->{error}  if defined $rotate->{error};
+    my ($expired, $retired, $purged) = map { $out{$_} && !ref $out{$_} ? $out{$_} + 0 : 0 }
+        qw(expire retire purge);
+    # A non-fatal rotation error is not a dead phase (failed stays "phases that
+    # died") but the pass is not ok.
+    my $ok = (@failed || defined $rotate{error}) ? 0 : 1;
+
+    Exec::Log::log_action('INFO', {
+        ACTION => 'maintain', AGENTS => scalar @hosts, PINGED => $pinged,
+        RENEWED => scalar @renewed, RENEW_FAILED => scalar @renew_failed,
+        ROTATED => $rotate{rotated}, EXPIRED => $expired, RETIRED => $retired,
+        PURGED => $purged,
+    });
 
     if ($opts->{json}) {
         require JSON;
         print JSON::encode_json({
-            ok     => (@failed ? 0 : 1),
-            agents => scalar @hosts,
-            pinged => $pinged,
-            failed => \@failed,
+            ok           => $ok,
+            agents       => scalar @hosts,
+            pinged       => $pinged,
+            failed       => \@failed,
+            renewed      => \@renewed,
+            renew_failed => \@renew_failed,
+            rotate       => \%rotate,
+            expired      => $expired,
+            retired      => $retired,
+            purged       => $purged,
         }), "\n";
     }
     else {
         print "Maintenance run: $pinged/" . scalar(@hosts) . " agents pinged, "
             . "dispatcher cert checked.\n";
+        print "Renewed: " . scalar(@renewed) . ", renewal errors: " . scalar(@renew_failed)
+            . ", rotated: $rotate{rotated}, expired: $expired, retired: $retired"
+            . ", purged: $purged\n";
+        print "Renewal error: $_->{agent}: $_->{error}\n" for @renew_failed;
+        print "Rotation check: $rotate{error}\n" if defined $rotate{error};
         print "Maintenance FAILED in phase(s): " . join(', ', @failed) . "\n" if @failed;
     }
     exit 1 if @failed;

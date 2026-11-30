@@ -231,7 +231,7 @@ sub ping_all (%opts) {
             my $cert_days = Exec::CA::cert_days($config);
             if (_renewal_due($result->{expiry}, $cert_days)) {
                 my ($rhost, $rport) = parse_host($f->{target}, $port);
-                eval {
+                my $renewed = eval {
                     _renew_one(
                         host   => $rhost,
                         port   => $rport,
@@ -239,13 +239,20 @@ sub ping_all (%opts) {
                         config => $config,
                         reqid  => gen_reqid(),
                     );
+                    1;
                 };
-                if ($@) {
+                if ($renewed) {
+                    # Additive mark for `maintain` (T-100); absent when no renewal ran.
+                    $result->{renewed} = 1;
+                }
+                else {
+                    my $err = $@ || 'renewal failed';
                     Exec::Log::log_action('ERR', {
                         ACTION => 'renew',
                         TARGET => "$rhost:$rport",
-                        ERROR  => $@,
+                        ERROR  => $err,
                     });
+                    ($result->{renew_error} = $err) =~ s/\s+\z//;
                 }
             }
         }

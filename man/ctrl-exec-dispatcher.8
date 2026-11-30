@@ -154,6 +154,14 @@ array with
 0 under
 .BR \-\-json )
 and exits 1.
+.B \-\-json
+also reports the outcome of each step: renewed agents, failed renewals,
+.B rotate
+(with
+.B error
+when the rotation check could not run, which sets
+.B ok
+to 0 without a phase failing), and the counts expired, retired and purged.
 .TP
 .B serial-status
 Show the control-host serial and per-agent serial state.

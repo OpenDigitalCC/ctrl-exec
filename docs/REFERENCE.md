@@ -744,17 +744,53 @@ Output on success:
 
 ```
 Maintenance run: 3/3 agents pinged, dispatcher cert checked.
+Renewed: 0, renewal errors: 0, rotated: 0, expired: 0, retired: 0, purged: 0
 ```
 
-If any phase failed, a second line names them and the exit code is 1:
+The second line carries the outcome of each step. A renewal that failed adds a
+`Renewal error: <agent>: <error>` line and a rotation check that returned an
+error adds `Rotation check: <error>`.
+
+If any phase failed, a further line names them and the exit code is 1:
 
 ```
 Maintenance FAILED in phase(s): rotate, purge
 ```
 
-`--json` emits `{"ok":1,"agents":3,"pinged":3,"failed":[]}`. When a phase
-failed, `ok` is `0` and `failed` lists the phase names in run order. The
-`failed` key is always present.
+`--json` emits one object:
+
+```json
+{"ok":1,"agents":3,"pinged":3,"failed":[],
+ "renewed":["node-a","node-b"],
+ "renew_failed":[{"agent":"node-c","error":"..."}],
+ "rotate":{"rotated":1,"serial":"..."},
+ "expired":0,"retired":0,"purged":0}
+```
+
+```datatable
+caption: Fields of maintain --json
+columns: l l
+header: Field | Meaning
+---
+`ok` | 0 when any phase died or `rotate.error` is set, otherwise 1. A renewal failure alone leaves it 1 (the next pass retries); read `renew_failed`
+`agents` | Number of registered agents
+`pinged` | Number of ping results
+`failed` | Names of phases that died: `ping`, `rotate`, `broadcast`, `expire`, `retire`, `purge`. Always present. A non-fatal `rotate.error` is not listed here
+`renewed` | Names of agents whose certificate was renewed in this pass
+`renew_failed` | One `{agent, error}` per agent whose renewal failed in this pass
+`rotate` | `{rotated: 0|1}`; `serial` (the new serial) when `rotated` is 1; `error` when the rotation check could not run (no `cert` configured, certificate file missing, expiry unreadable)
+`expired` | Agents marked stale because the overlap window closed without their confirmation
+`retired` | Agents the previous serial was removed from (0 when no retirement was due, or no agent had taken the new serial)
+`purged` | Async run records removed
+```
+
+The four original fields (`ok`, `agents`, `pinged`, `failed`) keep their names
+and meaning, except that `ok` is now also 0 for a non-fatal rotation error. The
+exit code is unchanged: 1 only when a phase died. The `ACTION=maintain` summary
+line in the log carries the same counts (`RENEWED`, `RENEW_FAILED`, `ROTATED`,
+`EXPIRED`, `RETIRED`, `PURGED`). `ced ping --json` results gain `renewed` (1)
+or `renew_error` on an agent whose certificate was due and renewed or failed
+during that ping; the API never renews and is unchanged.
 
 Exit code is 0 when every phase succeeded, 1 if any phase failed.
 

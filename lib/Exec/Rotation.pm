@@ -104,6 +104,7 @@ sub load_state (%opts) {
 
 # Mark any pending agents whose overlap window has expired as stale.
 # Called on startup and after each broadcast attempt.
+# Returns the number of agents marked stale (undef/empty when nothing is due).
 sub expire_stale_agents (%opts) {
     my $config = $opts{config} or croak "config required";
 
@@ -129,6 +130,7 @@ sub expire_stale_agents (%opts) {
             REASON   => 'overlap window expired without confirmation',
         });
     }
+    return scalar @stale;
 }
 
 # Broadcast the current dispatcher serial to all pending agents, then finish a
@@ -270,6 +272,8 @@ sub _broadcast ($config, $state) {
 # still 'pending' never received the new serial and keep the old one untouched.
 # Idempotent: clears previous_serial from the rotation state after one attempt so
 # it does not repeat. No-op until a rotation's overlap window has passed.
+# Returns the number of agents the old serial was removed from (undef/empty
+# when nothing was due).
 #
 # Required opts:
 #   config => \%config
