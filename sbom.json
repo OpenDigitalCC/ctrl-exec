@@ -1,20 +1,20 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:7bc176c3-0bb0-445c-af1a-3d82e30e198f",
+  "serialNumber": "urn:uuid:ed2e4be3-2fb8-4645-ab10-397c47c73fd1",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-01T17:28:50Z",
+    "timestamp": "2026-12-01T19:21:16Z",
     "tools": [
       {
         "name": "generate-sbom.py",
-        "version": "0.14.14"
+        "version": "0.14.15"
       }
     ],
     "component": {
       "type": "application",
       "name": "ctrl-exec",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "description": "Perl mTLS remote script execution system",
       "licenses": [
         {
@@ -35,11 +35,11 @@
     {
       "type": "file",
       "name": "ctrl-exec-agent",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "49ab5c2ee8ea03f754c7c261fd8e668f7b680749c876701578c191661c692a7a"
+          "content": "584bcf49da6f066b285320377df35ba6aaa42ff8b00f2c16eee929fc93076264"
         }
       ],
       "licenses": [
@@ -49,16 +49,16 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/ctrl-exec-agent@0.14.14"
+      "purl": "pkg:generic/opendigital/ctrl-exec-agent@0.14.15"
     },
     {
       "type": "file",
       "name": "ctrl-exec-api",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "39f1604866f765ae486c08fc59a94f67efc380d4c88f3d778baefb26b126de56"
+          "content": "800486f5b9b580177f1a23f478f57795a54e55dc499c38dc0090be5eceeeede3"
         }
       ],
       "licenses": [
@@ -68,16 +68,16 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/ctrl-exec-api@0.14.14"
+      "purl": "pkg:generic/opendigital/ctrl-exec-api@0.14.15"
     },
     {
       "type": "file",
       "name": "ctrl-exec-dispatcher",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "485f1cb91f38c31dfa4f197c31dc67d19583c8101de9afe1a50fc8a86744fa75"
+          "content": "251bac4970cac36cecc80666ce8f101bafd2690d3f6956c99c454d36c7aacc9e"
         }
       ],
       "licenses": [
@@ -87,12 +87,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/ctrl-exec-dispatcher@0.14.14"
+      "purl": "pkg:generic/opendigital/ctrl-exec-dispatcher@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::API",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -106,12 +106,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::API@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::API@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::APIClient",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -125,12 +125,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::APIClient@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::APIClient@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Auth",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -144,12 +144,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Auth@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Auth@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::CA",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -163,12 +163,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::CA@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::CA@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::CertInfo",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -182,12 +182,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::CertInfo@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::CertInfo@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Cmd",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -201,12 +201,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Cmd@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Cmd@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Digest",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -220,12 +220,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Digest@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Digest@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::DispatcherConfig",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -239,12 +239,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::DispatcherConfig@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::DispatcherConfig@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Doctor",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -258,12 +258,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Doctor@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Doctor@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Engine",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -277,12 +277,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Engine@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Engine@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::FileUtil",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -296,12 +296,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::FileUtil@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::FileUtil@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Hostname",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -315,12 +315,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Hostname@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Hostname@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Http",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -334,12 +334,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Http@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Http@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Input",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -353,12 +353,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Input@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Input@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Lock",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -372,12 +372,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Lock@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Lock@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Log",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -391,12 +391,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Log@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Log@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Pairing",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -410,12 +410,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Pairing@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Pairing@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Random",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -429,12 +429,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Random@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Random@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::RateLimit",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -448,12 +448,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::RateLimit@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::RateLimit@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Registry",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -467,12 +467,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Registry@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Registry@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Rotation",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -486,16 +486,16 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Rotation@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Rotation@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::RunStore",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "da8f7eea61df6b3d8cb344b8cf1206a620770a013d6dce98d022f17a21ace875"
+          "content": "29fa1185d00c2853a94069f9c0efc2e7eda6a85d6326a1f04d122f131377efb7"
         }
       ],
       "licenses": [
@@ -505,12 +505,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::RunStore@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::RunStore@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::TLS",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -524,16 +524,16 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::TLS@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::TLS@0.14.15"
     },
     {
       "type": "file",
       "name": "openapi.json",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1e46393ea1c3e53dbe920a04ca95ce22bedf72cccee98c8fba9cbe016c6e33d1"
+          "content": "2376daefb8bf7d076f6b7801eaa9cfa2e48e3f347848d6290df1885bb5e9db65"
         }
       ],
       "licenses": [
@@ -543,12 +543,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/openapi.json@0.14.14"
+      "purl": "pkg:generic/opendigital/openapi.json@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::AgentPairing",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -562,16 +562,16 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::AgentPairing@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::AgentPairing@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::AsyncRunner",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "532c51bdcdb0b3e428e6d40f57c6806c04f75aa0f9afd54dea4fcdbbc417dffa"
+          "content": "1582b34126c202ab4bf0a87eea60eb04f8aa4809bc0f36788fd1b050f47ec00e"
         }
       ],
       "licenses": [
@@ -581,12 +581,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::AsyncRunner@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::AsyncRunner@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::Config",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -600,12 +600,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::Config@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::Config@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::Doctor",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -619,12 +619,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::Doctor@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::Doctor@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::ExecClient",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -638,16 +638,16 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::ExecClient@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::ExecClient@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::Runner",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8c9d277336c54e16556ea2824a85ebfaae03ad137bc2506380573e39d2433777"
+          "content": "4b37cb7d86a16f843bfd8d898f2e1ee2d1264aa46c57e44a7dae237014522ce9"
         }
       ],
       "licenses": [
@@ -657,12 +657,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::Runner@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::Runner@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::Schema",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -676,12 +676,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::Schema@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::Schema@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Agent::Server",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -695,12 +695,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Agent::Server@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Agent::Server@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Doctor::Dispatcher",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -714,12 +714,12 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Doctor::Dispatcher@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Doctor::Dispatcher@0.14.15"
     },
     {
       "type": "library",
       "name": "Exec::Pairing::Identity",
-      "version": "0.14.14",
+      "version": "0.14.15",
       "hashes": [
         {
           "alg": "SHA-256",
@@ -733,7 +733,7 @@
           }
         }
       ],
-      "purl": "pkg:generic/opendigital/Exec::Pairing::Identity@0.14.14"
+      "purl": "pkg:generic/opendigital/Exec::Pairing::Identity@0.14.15"
     },
     {
       "type": "library",
