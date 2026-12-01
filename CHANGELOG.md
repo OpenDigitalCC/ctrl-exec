@@ -5,10 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.15 — (unreleased)
+## 0.14.15 — OpenWrt 25.12 packages
 
-- **Fixed** an async run whose job is gone (agent crash, host reboot, job killed from outside) is closed instead of staying `running` until the result expires: the agent records the job's pid and start time, and the first `/result` or `/stop` that finds it gone writes the host as done with exit -1, `lost: true`, the error "the run ended without a result" and any output written; `ced stop` then reports it `finished`. If its script is still running it is stopped too (SIGTERM, the run's grace, SIGKILL; the error then ends "its script was stopped"), only when that pid is still the process the job started. Records from an older agent are left as they are. (T-128)
-- **Added** the agent as an OpenWrt 25.12 package, `ctrl-exec-agent_<version>_x86_64.apk` (apk-tools 3), beside the `.ipk` for 24.10: the same files and static executor from the same build, and the same install (service user, config seeded only where missing, state on flash, the 7443 rule added disabled and only with a wan zone, both services enabled), upgrade and removal. It is unsigned: `apk add --allow-untrusted`. The release builds and checks it as it does the `.ipk`, and INSTALL.md says how to move a router from 24.10 to 25.12 (sysupgrade keeps the config and pairing; install the `.apk` after it). (T-129)
+Upgrading from 0.14.14: nothing to do.
+
+- **Fixed** an async run whose job ended without a result (agent crash, host reboot, the job killed from outside) is now closed the next time its result or a stop is asked for, instead of staying `running` until it expires: the host is reported done with exit -1, marked `lost`, with any output written, and a script it left running is stopped. Runs started by an older agent are left as they are. (T-128)
+- **Added** the agent as an OpenWrt 25.12 package, `ctrl-exec-agent_<version>_x86_64.apk` (apk-tools 3), beside the `.ipk` for 24.10: the same files and static executor from the same build, and the same install (service user, config seeded only where missing, state on flash, the 7443 rule added disabled and only with a wan zone, both services enabled), upgrade and removal. It is unsigned: `apk add --allow-untrusted`. The release builds and checks it as it does the `.ipk`, and INSTALL.md describes moving a router from 24.10 to 25.12 (sysupgrade keeping the settings, then the `.apk`). (T-129)
 
 ## 0.14.14 — stop an async run
 

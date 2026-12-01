@@ -256,6 +256,10 @@ carries on with its pairing, with no new request-pairing. Install the openwrt
 plugin's `.apk` too, if the router had the plugin; its scripts in
 `/opt/ctrl-exec-scripts` and their `scripts.conf` entries are kept.
 
+So far this is tested by installing the `.apk` over kept files in a 25.12
+container; take a backup first (`sysupgrade -b /tmp/backup.tar.gz`, copied off
+the router) so the settings can be restored if the pairing is lost.
+
 #### Growing the root partition of an OpenWrt VM
 
 The stock x86/64 ext4 image has a root of 98 MB, too small for the agent.
