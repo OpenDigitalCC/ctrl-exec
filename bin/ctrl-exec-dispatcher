@@ -513,7 +513,7 @@ sub mode_ping ($opts, @hosts) {
 # agent), what this dispatcher can run there and as whom - the executor's own
 # resolution per script, as the agent's GET /audit reports it. An agent too old
 # to have /audit is reported, never an error that stops the audit. Exit 1 when
-# a host could not be audited (unreachable or refused); 0 otherwise.
+# a host could not be audited (unreachable, or denied); 0 otherwise.
 sub mode_audit ($opts, @hosts) {
     my $config   = _load_config();
     my $username = $opts->{username} // $ENV{USER} // '';
@@ -611,7 +611,7 @@ sub _format_audit ($results, $s) {
                   . ', profiles not applied'),
             $r->{script_ownership} // '?';
     }
-    printf "\n%d host(s): %d audited, %d without /audit, %d refused, %d failed; "
+    printf "\n%d host(s): %d audited, %d without /audit, %d denied, %d failed; "
          . "%d script(s), %d runnable.\n",
         $s->{hosts}, $s->{ok}, scalar @{ $s->{unsupported} }, scalar @{ $s->{denied} },
         scalar @{ $s->{error} }, $s->{scripts}, $s->{allowed};

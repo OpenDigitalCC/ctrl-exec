@@ -120,6 +120,10 @@ subtest 'ced audit: text table and summary' => sub {
     like $out, qr/^agent-05: .*no executor: every script runs as ctrl-exec-agent/m,
         'no-executor host stated';
     like $out, qr/^Runs as root: 1\n\s+agent-01\s+deploy-cert\s+caps CAP_CHOWN$/m, 'root summary';
+    like $out, qr/^agent-03\s+\(denied: the agent refused the audit/m, 'a refusing agent reads "denied"';
+    like $out, qr/^5 host\(s\): 2 audited, 1 without \/audit, 1 denied, 1 failed;/m,
+        'the counts say "denied"';
+    unlike $out, qr/\brefused;|\d+ refused/, 'no "refused" count';
     like $out, qr/^Keeps capabilities \(not root\): 1$/m, 'capability summary';
 };
 

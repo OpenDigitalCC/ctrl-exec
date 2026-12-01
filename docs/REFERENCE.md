@@ -358,7 +358,7 @@ An agent is asked with `GET /audit`, which it answers by running its
 executor's read-only `resolve` and `check-path` subcommands (see SECURITY.md,
 "Capability audit"). An agent older than 0.14.13 has no `/audit` and is
 listed as `unsupported`; one that refuses (an untrusted serial, or its auth
-hook denies action `audit`) as `refused`. Neither stops the audit of the
+hook denies action `audit`) as `denied`. Neither stops the audit of the
 others.
 
 The dispatcher's auth hook is asked with action `audit`. For a user who cannot
@@ -370,7 +370,7 @@ read `dispatcher.key`, `audit` goes through the API socket (`POST /audit`) when
 and `scripts`), `summary` counts the hosts and scripts and lists `root` and
 `caps` entries and the hosts without an executor.
 
-Exit status: 1 when a host could not be audited (unreachable, or refused);
+Exit status: 1 when a host could not be audited (unreachable, or denied);
 otherwise 0, whatever the audit found.
 
 ---
