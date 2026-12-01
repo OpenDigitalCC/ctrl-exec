@@ -586,15 +586,23 @@ run_tests() {
 # it (docs/INSTALL.md). It is the named section firewall.ctrl_exec_agent, the
 # same rule the OpenWrt package adds. A router that already has a rule named
 # Allow-ctrl-exec-agent (an earlier install's, enabled) keeps it untouched.
+# The rule names the zone wan: on a router with no such zone fw4 would print a
+# warning at every start, so it is added only when a wan zone exists.
 install_openwrt_firewall() {
     local uci_defaults="$UCI_DEFAULTS_DIR/99-ctrl-exec-agent"
     if uci -q show firewall 2>/dev/null | grep -q "\.name='Allow-ctrl-exec-agent'"; then
         info "OpenWRT: firewall rule Allow-ctrl-exec-agent already exists - left as it is."
         return 0
     fi
+    if ! uci -q show firewall 2>/dev/null | grep -q "^firewall\.[^.]*\.name='wan'$"; then
+        OPENWRT_NO_WAN=true
+        info "OpenWRT: no wan zone in the firewall - no rule for port 7443 added."
+        return 0
+    fi
     cat > "$uci_defaults" << 'EOF'
 #!/bin/sh
 uci -q show firewall | grep -q "\.name='Allow-ctrl-exec-agent'" && { rm -f /etc/uci-defaults/99-ctrl-exec-agent; exit 0; }
+uci -q show firewall | grep -q "^firewall\.[^.]*\.name='wan'$" || { rm -f /etc/uci-defaults/99-ctrl-exec-agent; exit 0; }
 uci set firewall.ctrl_exec_agent=rule
 uci set firewall.ctrl_exec_agent.name='Allow-ctrl-exec-agent'
 uci set firewall.ctrl_exec_agent.src='wan'
@@ -620,6 +628,8 @@ EXECUTOR_PROBLEM=""
 EXECUTOR_SOURCE_MISSING=false
 EXECUTOR_CONF_DISABLED=false
 EXECUTOR_CONF_KEPT=false
+# Set by install_openwrt_firewall on a router with no wan zone (no rule added).
+OPENWRT_NO_WAN=false
 
 # Build the executor from src/ into $SBIN_DIR. An executor already installed by
 # an earlier run is kept when this host cannot build one.
@@ -1147,16 +1157,20 @@ print_next_steps_agent() {
         echo "       export PATH=\$PATH:/usr/local/bin"
         echo "  Or add to /etc/profile for persistence."
         echo ""
-        echo "  Firewall: the rule Allow-ctrl-exec-agent (TCP 7443 from wan) is added"
-        echo "  DISABLED. A dispatcher on the router's LAN side needs nothing. For a"
-        echo "  dispatcher on the WAN side, limit the rule to your management network(s)"
-        echo "  (one add_list per network) and enable it:"
-        echo "       uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'"
-        echo "       uci set firewall.ctrl_exec_agent.enabled='1'"
-        echo "       uci commit firewall"
-        echo "       /etc/init.d/firewall reload"
-        echo "  (A rule from an earlier install is kept as it was; find it with"
-        echo "   uci show firewall | grep Allow-ctrl-exec-agent  and use its firewall.@rule[N].)"
+        if $OPENWRT_NO_WAN; then
+            echo "  Firewall: the router has no wan zone, so no rule for TCP 7443 was added."
+        else
+            echo "  Firewall: the rule Allow-ctrl-exec-agent (TCP 7443 from wan) is added"
+            echo "  DISABLED. A dispatcher on the router's LAN side needs nothing. For a"
+            echo "  dispatcher on the WAN side, limit the rule to your management network(s)"
+            echo "  (one add_list per network) and enable it:"
+            echo "       uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'"
+            echo "       uci set firewall.ctrl_exec_agent.enabled='1'"
+            echo "       uci commit firewall"
+            echo "       /etc/init.d/firewall reload"
+            echo "  (A rule from an earlier install is kept as it was; find it with"
+            echo "   uci show firewall | grep Allow-ctrl-exec-agent  and use its firewall.@rule[N].)"
+        fi
         echo ""
     fi
     echo "Next steps:"

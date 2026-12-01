@@ -11,8 +11,13 @@
 # (install.sh adds the same one): an upgrade or a reinstall never adds a second
 # rule, and a rule the operator has changed, enabled or deleted stays that way.
 # Removing the package leaves the rule (it is firewall config, like agent.conf).
+#
+# The rule names the zone wan, and fw4 prints "[!] Section ... option 'src'
+# specifies invalid value 'wan'" at every start on a router that has no such
+# zone: so the rule is added only when a zone named wan exists.
 [ "${PKG_UPGRADE}" = "1" ] && exit 0
 uci -q show firewall | grep -q "\.name='Allow-ctrl-exec-agent'" && exit 0
+uci -q show firewall | grep -q "^firewall\.[^.]*\.name='wan'$" || exit 0
 uci -q batch > /dev/null <<'EOF'
 set firewall.ctrl_exec_agent=rule
 set firewall.ctrl_exec_agent.name='Allow-ctrl-exec-agent'

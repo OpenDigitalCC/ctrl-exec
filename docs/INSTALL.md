@@ -182,7 +182,8 @@ feeds. The package:
   not start until the agent is paired);
 - adds the firewall rule `Allow-ctrl-exec-agent` (TCP 7443 from the `wan`
   zone) **disabled** and with no source address, on a fresh install where no
-  rule of that name exists - see *The 7443 firewall rule on OpenWrt* below;
+  rule of that name exists and the router has a `wan` zone - see
+  *The 7443 firewall rule on OpenWrt* below;
 - lists `/etc/ctrl-exec-agent/` and `/opt/ctrl-exec-scripts/` in
   `/lib/upgrade/keep.d`, so a sysupgrade that keeps settings keeps the config,
   certificates, state and scripts (reinstall the package after the sysupgrade).
@@ -273,7 +274,9 @@ uci commit firewall
 /etc/init.d/firewall reload
 ```
 
-The rule is added only where no rule named `Allow-ctrl-exec-agent` exists, and
+The rule is added only where the router has a firewall zone named `wan` (without one
+fw4 prints a warning about the rule at every start, so a router with no `wan`
+zone gets no rule), where no rule named `Allow-ctrl-exec-agent` exists, and
 never on an upgrade: a rule from an earlier install (which added it enabled,
 open to the whole `wan` zone) is kept exactly as it is, and so is the rule
 after you change, enable or delete it. Removing the package leaves it. An
