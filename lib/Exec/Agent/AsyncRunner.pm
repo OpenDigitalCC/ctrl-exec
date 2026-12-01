@@ -130,17 +130,23 @@ sub submit (%opts) {
         # T-128: say what this job is, so a reader can tell it is gone. The pid
         # alone is not enough (a pid is reused); its start time makes it unique.
         my $start = _proc_start($$);
-        if (defined $start) {
-            _write_record($runs_dir, $owner, $reqid, {
-                reqid   => $reqid,
-                status  => 'running',
-                script  => $script,
-                owner   => $owner,
-                started => $started,
-                (defined $opts{grace} ? (grace => $opts{grace}) : ()),
-                job_pid => $$, job_start => $start,
-            });
-        }
+        my %running = (
+            reqid   => $reqid,
+            status  => 'running',
+            script  => $script,
+            owner   => $owner,
+            started => $started,
+            (defined $opts{grace} ? (grace => $opts{grace}) : ()),
+            job_pid => $$, job_start => $start,
+        );
+        _write_record($runs_dir, $owner, $reqid, { %running }) if defined $start;
+        # The script too, so a lost run does not leave it running.
+        my $on_start = sub ($spid) {
+            my $sstart = _proc_start($spid);
+            return unless defined $start && defined $sstart;
+            _write_record($runs_dir, $owner, $reqid,
+                { %running, script_pid => $spid, script_start => $sstart });
+        };
         my $deadline = $opts{deadline};
         my $result = Exec::Agent::Runner::run_script(
             $script_path, $args, $context, $timeout,
@@ -149,7 +155,7 @@ sub submit (%opts) {
               (defined $deadline
                   ? (stop_at => Time::HiRes::time() + $deadline)
                   : ()),
-              grace => $opts{grace},
+              grace => $opts{grace}, on_start => $on_start,
               # A stop request (T-125) is a marker file beside the record.
               stop_check => sub { -e $stop_file } },
             $opts{path},
@@ -257,21 +263,43 @@ sub _close_if_lost ($rec, $runs_dir, $owner, $reqid) {
     my $now  = eval { decode_json(scalar slurp_maybe($file)) };
     return $now unless ref $now eq 'HASH' && ($now->{status} // '') eq 'running';
 
+    # The script outlives its job: stop its process group, only if that pid is
+    # still the process the job started (same start time, never a reused pid).
+    my $stopped = _stop_script($now->{script_pid}, $now->{script_start}, $now->{grace});
+
     my %lost = (
         %$now,
         status   => 'done',
         finished => _now(),
         exit     => -1,
         lost     => JSON::true,
-        error    => 'the run ended without a result',
+        error    => 'the run ended without a result' . ($stopped ? '; its script was stopped' : ''),
     );
-    delete @lost{qw(job_pid job_start)};
+    delete @lost{qw(job_pid job_start script_pid script_start)};
     _write_record($runs_dir, $owner, $reqid, \%lost);
     unlink _stop_path($runs_dir, $owner, $reqid);
     Exec::Log::log_action('WARNING', {
         ACTION => 'run-lost', SCRIPT => $now->{script} // '', REQID => $reqid,
     });
     return \%lost;
+}
+
+# Stop the process group led by $pid if $pid is still the process with start
+# time $start: SIGTERM, the run's grace (default 5 s), SIGKILL. Returns 1 when
+# it was alive and was signalled, else 0 - a pid with another start time is
+# never signalled.
+sub _stop_script ($pid, $start, $grace = undef) {
+    return 0 unless defined $pid && $pid =~ /^\d+\z/ && $pid > 1 && defined $start && length $start;
+    return 0 unless (_proc_start($pid) // '') eq $start;
+    $grace //= 5;
+    kill 'TERM', -$pid;
+    my $until = Time::HiRes::time() + $grace;
+    while (Time::HiRes::time() < $until) {
+        return 1 unless (_proc_start($pid) // '') eq $start;
+        Time::HiRes::sleep(0.1);
+    }
+    kill 'KILL', -$pid if (_proc_start($pid) // '') eq $start;
+    return 1;
 }
 
 # The start time of a process (field 22 of /proc/<pid>/stat, clock ticks since

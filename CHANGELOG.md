@@ -7,7 +7,7 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.15 — (unreleased)
 
-- **Fixed** an async run whose job is gone (agent crash, host reboot, job killed from outside) is closed instead of staying `running` until the result expires: the agent records the job's pid and start time, and the first `/result` or `/stop` that finds it gone writes the host as done with exit -1, `lost: true`, the error "the run ended without a result" and any output written; `ced stop` then reports it `finished`. Records from an older agent are left as they are. (T-128)
+- **Fixed** an async run whose job is gone (agent crash, host reboot, job killed from outside) is closed instead of staying `running` until the result expires: the agent records the job's pid and start time, and the first `/result` or `/stop` that finds it gone writes the host as done with exit -1, `lost: true`, the error "the run ended without a result" and any output written; `ced stop` then reports it `finished`. If its script is still running it is stopped too (SIGTERM, the run's grace, SIGKILL; the error then ends "its script was stopped"), only when that pid is still the process the job started. Records from an older agent are left as they are. (T-128)
 
 ## 0.14.14 — stop an async run
 

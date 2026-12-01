@@ -314,7 +314,8 @@ command prints each host's outcome, then the record:
   A run whose job had vanished (agent crash, host reboot, the job killed from
   outside) is reported here too: the agent closes such a run as `done`, `exit`
   -1, `lost: true`, `error` "the run ended without a result", keeping any output
-  written, the first time its result or a stop is asked for. `status` and
+  written (and stopping its script's process group if that is still running,
+  the error then ending "; its script was stopped"), the first time its result or a stop is asked for. `status` and
   `wait` show it like any finished host.
 
 `unknown`

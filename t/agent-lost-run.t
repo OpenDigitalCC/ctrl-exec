@@ -186,4 +186,60 @@ subtest 'the dispatcher run store carries lost' => sub {
     }
 };
 
+sub script_pid_of {
+    my ($pf) = @_;
+    for (1 .. 100) {
+        if (open my $fh, '<', $pf) { my $l = <$fh>; return $1 if ($l // '') =~ /(\d+)/ }
+        Time::HiRes::sleep(0.05);
+    }
+    return;
+}
+
+sub alive {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return 0;
+    my $l = <$fh> // return 0;
+    return $l !~ /\)\s+Z/ ? 1 : 0;
+}
+
+subtest 'a killed job with a live script: the script group is stopped' => sub {
+    my $pf = "$TMP/g.pid";
+    my $j = start('lost-g1', $pf);
+    my $spid = script_pid_of($pf);
+    my $r0;
+    for (1 .. 100) { $r0 = rec('lost-g1'); last if $r0->{script_pid}; Time::HiRes::sleep(0.05) }
+    ok $r0->{script_pid} && $r0->{script_start}, 'the record names the script too';
+    kill 'KILL', $j->{job_pid};
+    for (1 .. 100) { last unless alive($j->{job_pid}); Time::HiRes::sleep(0.05) }
+    ok alive($spid), 'the script is still running after its job died';
+    my $t0 = Time::HiRes::time();
+    my $r = rec('lost-g1');
+    ok $r->{lost}, 'lost';
+    is $r->{error}, 'the run ended without a result; its script was stopped', 'says its script was stopped';
+    ok !alive($spid), 'the script is gone';
+    cmp_ok Time::HiRes::time() - $t0, '<', 10, 'within the grace';
+    ok !exists $r->{script_pid}, 'job fields dropped from the closed record';
+};
+
+subtest 'a reused script pid is never signalled' => sub {
+    my $pf = "$TMP/h.pid";
+    my $j = start('lost-h1', $pf);
+    my $spid = script_pid_of($pf);
+    for (1 .. 100) { last if rec('lost-h1')->{script_pid}; Time::HiRes::sleep(0.05) }
+    kill 'KILL', $j->{job_pid};
+    for (1 .. 100) { last unless alive($j->{job_pid}); Time::HiRes::sleep(0.05) }
+    my $file = "$runs/disp-1/lost-h1.json";
+    my %r = %{ decode_json(do { open my $fh, '<', $file or die; local $/; <$fh> }) };
+    $r{script_start} = $r{script_start} + 12345;
+    open my $out, '>', $file or die;
+    print $out encode_json(\%r);
+    close $out;
+    my $got = rec('lost-h1');
+    ok $got->{lost}, 'lost';
+    is $got->{error}, 'the run ended without a result', 'no mention of stopping';
+    Time::HiRes::sleep(0.3);
+    ok alive($spid), 'the process holding that pid was not signalled';
+    kill 'KILL', -$spid;
+};
+
 done_testing;

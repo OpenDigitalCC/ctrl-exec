@@ -55,6 +55,8 @@ use Exec::Auth          qw();   # valid_caller_name
 #                     watch   => a handle (the caller's connection) that
 #                               becomes readable when the caller has gone; the
 #                               run is then stopped the same way
+#                     on_start => a coderef called with the script's pid once it
+#                                 is forked (T-128: the run record names it)
 #                     stop_check => a coderef polled while the run is going
 #                               (T-125); when it returns true the run is
 #                               stopped the same way (stopped => 'requested')
@@ -116,7 +118,7 @@ sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef,
         if Exec::Auth::valid_caller_name($in->{caller_name});
 
     my %stop = (stop_at => $in->{stop_at}, grace => $in->{grace}, watch => $in->{watch},
-                stop_check => $in->{stop_check});
+                stop_check => $in->{stop_check}, on_start => $in->{on_start});
     my $result = _run_forked($script_path, $args, $stdin_data, \%extra_env, $timeout,
                              $path // Exec::Agent::Config::DEFAULT_SCRIPT_PATH,
                              (defined $stop{stop_at} || $stop{watch} || $stop{stop_check}) ? \%stop : undef);
@@ -165,6 +167,7 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path, 
 
     # Parent
     POSIX::setpgid($pid, $pid);
+    $stop->{on_start}->($pid) if $stop && $stop->{on_start};
     close $stdin_r;
     close $stdout_w;
     close $stderr_w;
