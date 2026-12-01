@@ -36,6 +36,8 @@ LOCKS_DIR="/var/lib/ctrl-exec/locks"
 RUNS_DIR="/var/lib/ctrl-exec/runs"
 AGENT_RUNS_DIR="/var/lib/ctrl-exec-agent/runs"
 SYSTEMD_DIR="/etc/systemd/system"
+# OpenWrt: scripts run once at the next boot (or now, by install_openwrt_firewall).
+UCI_DEFAULTS_DIR="/etc/uci-defaults"
 # Present only while systemd is the running init (sd_booted's test).
 SYSTEMD_RUN_DIR="/run/systemd/system"
 # Bash completion: the lazily loaded directory if the system has one, else the
@@ -577,24 +579,36 @@ run_tests() {
 # On OpenWRT, inbound TCP 7443 must be opened via UCI so the rule survives
 # fw4 restarts and reboots. A uci-defaults script is written and optionally
 # run immediately. The script self-removes after running.
+#
+# The rule is added DISABLED, with no source address (owner ruling 01/12/2026):
+# a dispatcher on the router's LAN side needs no rule; for one on the WAN side
+# the operator limits it to the management network(s) with src_ip and enables
+# it (docs/INSTALL.md). It is the named section firewall.ctrl_exec_agent, the
+# same rule the OpenWrt package adds. A router that already has a rule named
+# Allow-ctrl-exec-agent (an earlier install's, enabled) keeps it untouched.
 install_openwrt_firewall() {
-    local uci_defaults="/etc/uci-defaults/99-ctrl-exec-agent"
+    local uci_defaults="$UCI_DEFAULTS_DIR/99-ctrl-exec-agent"
+    if uci -q show firewall 2>/dev/null | grep -q "\.name='Allow-ctrl-exec-agent'"; then
+        info "OpenWRT: firewall rule Allow-ctrl-exec-agent already exists - left as it is."
+        return 0
+    fi
     cat > "$uci_defaults" << 'EOF'
 #!/bin/sh
-uci add firewall rule
-uci set firewall.@rule[-1].name="Allow-ctrl-exec-agent"
-uci set firewall.@rule[-1].src="wan"
-uci set firewall.@rule[-1].dest_port="7443"
-uci set firewall.@rule[-1].proto="tcp"
-uci set firewall.@rule[-1].target="ACCEPT"
+uci -q show firewall | grep -q "\.name='Allow-ctrl-exec-agent'" && { rm -f /etc/uci-defaults/99-ctrl-exec-agent; exit 0; }
+uci set firewall.ctrl_exec_agent=rule
+uci set firewall.ctrl_exec_agent.name='Allow-ctrl-exec-agent'
+uci set firewall.ctrl_exec_agent.src='wan'
+uci set firewall.ctrl_exec_agent.proto='tcp'
+uci set firewall.ctrl_exec_agent.dest_port='7443'
+uci set firewall.ctrl_exec_agent.target='ACCEPT'
+uci set firewall.ctrl_exec_agent.enabled='0'
 uci commit firewall
-fw4 restart
 rm -f /etc/uci-defaults/99-ctrl-exec-agent
 EOF
     chmod 755 "$uci_defaults"
-    info "OpenWRT: applying firewall rule for port 7443..."
-    "$uci_defaults" && info "Firewall rule applied." \
-        || warn "Firewall rule queued in $uci_defaults - will apply on next boot."
+    info "OpenWRT: adding the firewall rule for port 7443 (disabled)..."
+    "$uci_defaults" && info "Firewall rule Allow-ctrl-exec-agent added, disabled - see next steps." \
+        || warn "Firewall rule queued in $uci_defaults - will be added (disabled) on next boot."
 }
 
 # --- executor build (tarball installs) ---
@@ -1132,6 +1146,17 @@ print_next_steps_agent() {
         echo "  Add it to your session or profile:"
         echo "       export PATH=\$PATH:/usr/local/bin"
         echo "  Or add to /etc/profile for persistence."
+        echo ""
+        echo "  Firewall: the rule Allow-ctrl-exec-agent (TCP 7443 from wan) is added"
+        echo "  DISABLED. A dispatcher on the router's LAN side needs nothing. For a"
+        echo "  dispatcher on the WAN side, limit the rule to your management network(s)"
+        echo "  (one add_list per network) and enable it:"
+        echo "       uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'"
+        echo "       uci set firewall.ctrl_exec_agent.enabled='1'"
+        echo "       uci commit firewall"
+        echo "       /etc/init.d/firewall reload"
+        echo "  (A rule from an earlier install is kept as it was; find it with"
+        echo "   uci show firewall | grep Allow-ctrl-exec-agent  and use its firewall.@rule[N].)"
         echo ""
     fi
     echo "Next steps:"

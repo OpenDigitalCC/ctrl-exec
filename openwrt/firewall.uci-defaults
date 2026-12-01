@@ -1,22 +1,26 @@
 #!/bin/sh
-# /etc/uci-defaults/99-ctrl-exec-agent (OpenWrt package, T-103): open TCP 7443,
-# the agent's mTLS port, from the wan zone - the rule install.sh adds on
-# OpenWrt. default_postinst runs this once at install and then deletes it.
+# /etc/uci-defaults/99-ctrl-exec-agent (OpenWrt package, T-103): the firewall
+# rule for TCP 7443, the agent's mTLS port, from the wan zone - added DISABLED
+# and with no source address. A dispatcher on the router's LAN side needs no
+# rule; for one on the WAN side the operator limits the rule to the management
+# network(s) (src_ip) and enables it (docs/INSTALL.md). default_postinst runs
+# this once at install and then deletes it.
 #
-# Added on a fresh install only, and only when no rule of this name exists: an
-# upgrade or a reinstall never adds a second rule, and a rule the operator has
-# changed or deleted stays that way across upgrades. Removing the package
-# leaves the rule (it is firewall config, like agent.conf).
+# The rule is the named section firewall.ctrl_exec_agent. It is added on a
+# fresh install only, and only when no rule named Allow-ctrl-exec-agent exists
+# (install.sh adds the same one): an upgrade or a reinstall never adds a second
+# rule, and a rule the operator has changed, enabled or deleted stays that way.
+# Removing the package leaves the rule (it is firewall config, like agent.conf).
 [ "${PKG_UPGRADE}" = "1" ] && exit 0
 uci -q show firewall | grep -q "\.name='Allow-ctrl-exec-agent'" && exit 0
 uci -q batch > /dev/null <<'EOF'
-add firewall rule
-set firewall.@rule[-1].name='Allow-ctrl-exec-agent'
-set firewall.@rule[-1].src='wan'
-set firewall.@rule[-1].dest_port='7443'
-set firewall.@rule[-1].proto='tcp'
-set firewall.@rule[-1].target='ACCEPT'
+set firewall.ctrl_exec_agent=rule
+set firewall.ctrl_exec_agent.name='Allow-ctrl-exec-agent'
+set firewall.ctrl_exec_agent.src='wan'
+set firewall.ctrl_exec_agent.proto='tcp'
+set firewall.ctrl_exec_agent.dest_port='7443'
+set firewall.ctrl_exec_agent.target='ACCEPT'
+set firewall.ctrl_exec_agent.enabled='0'
 commit firewall
 EOF
-/etc/init.d/firewall reload >/dev/null 2>&1 || true
 exit 0

@@ -165,6 +165,66 @@ like $inst, qr/OpenWrt 25\.12 and later \(apk\), OpenWrt 24\.10 and older \(opkg
     'install.sh names 24.10 as an opkg release';
 unlike $inst, qr/OpenWrt 23\.x and older \(opkg\)/, 'the old text is gone';
 
+# --- the 7443 firewall rule: added disabled, no source, never over an existing one ---
+# (owner ruling 01/12/2026; the container check runs the package's on OpenWrt)
+my %want_rule = (name => "'Allow-ctrl-exec-agent'", src => "'wan'", proto => "'tcp'",
+                 dest_port => "'7443'", target => "'ACCEPT'", enabled => "'0'");
+sub rule_sets {
+    my ($text) = @_;
+    my %got = $text =~ /^(?:uci )?set firewall\.ctrl_exec_agent\.(\w+)=(\S+)$/mg;
+    return \%got;
+}
+{
+    my $pkg = slurp("$root/openwrt/firewall.uci-defaults");
+    is_deeply rule_sets($pkg), \%want_rule, 'package: the rule is tcp 7443 from wan, enabled=0';
+    unlike $pkg =~ s/^#.*\n//mgr, qr/src_ip/, 'package: no src_ip (outside comments)';
+    like $pkg, qr/^set firewall\.ctrl_exec_agent=rule$/m, 'package: the named section ctrl_exec_agent';
+    like $pkg, qr/^\[ "\$\{PKG_UPGRADE\}" = "1" \] && exit 0$/m, 'package: never added on an upgrade';
+    like $pkg, qr/^uci -q show firewall \| grep -q "\\\.name='Allow-ctrl-exec-agent'" && exit 0$/m,
+        'package: never added beside an existing rule of that name';
+
+    $inst =~ /^install_openwrt_firewall\(\) \{\n(.*?)^\}/ms or die 'no install_openwrt_firewall';
+    my $fw = $1;
+    is_deeply rule_sets($fw), \%want_rule, 'install.sh: the same rule, enabled=0';
+    unlike $fw, qr/src_ip|fw4 restart/, 'install.sh: no src_ip, no firewall restart';
+}
+# install.sh, run against a stub uci: an existing rule is left alone; otherwise
+# the disabled rule is written and applied.
+sub fw_run {
+    my ($existing) = @_;
+    my $r = tempdir(DIR => $tmp);
+    make_path("$r/pathbin", "$r/uci-defaults");
+    for my $t (qw(bash sh sed grep cat chmod rm echo dirname basename readlink tr head id mkdir)) {
+        for my $d (qw(/usr/bin /bin)) { if (-x "$d/$t") { symlink "$d/$t", "$r/pathbin/$t"; last } }
+    }
+    my $show = $existing ? "firewall.\@rule[3].name='Allow-ctrl-exec-agent'\nfirewall.\@rule[3].enabled='1'" : '';
+    spew("$r/pathbin/uci", "#!/bin/sh\necho \"uci \$*\" >> '$r/calls'\n"
+        . "[ \"\$2\" = show ] && printf '%s\\n' \"$show\"\nexit 0\n");
+    chmod 0755, "$r/pathbin/uci";
+    spew("$r/run.sh", qq{set -euo pipefail\nsource "$root/install.sh"\nUCI_DEFAULTS_DIR="$r/uci-defaults"\ninstall_openwrt_firewall\n});
+    local $ENV{PATH} = "$r/pathbin";
+    my $out = `$r/pathbin/bash $r/run.sh 2>&1`;
+    return ($? >> 8, $out, slurp("$r/calls"), $r);
+}
+{
+    my ($rc, $out, $calls, $r) = fw_run(1);
+    is $rc, 0, 'install.sh with an existing rule: exit 0' or diag $out;
+    like $out, qr/Allow-ctrl-exec-agent already exists - left as it is/, 'it says the rule is kept';
+    unlike $calls, qr/uci (set|add|delete|commit)/, 'and changes nothing in uci';
+    ok !-e "$r/uci-defaults/99-ctrl-exec-agent", 'and writes no uci-defaults script';
+
+    ($rc, $out, $calls) = fw_run(0);
+    is $rc, 0, 'install.sh with no rule: exit 0' or diag $out;
+    like $calls, qr/^uci set firewall\.ctrl_exec_agent\.enabled=0$/m, 'it adds the rule with enabled=0';
+    unlike $calls, qr/src_ip/, 'with no src_ip';
+    like $calls, qr/^uci commit firewall$/m, 'and commits it';
+    like $out, qr/added, disabled/, 'and says it is disabled';
+}
+like $inst, qr/uci add_list firewall\.ctrl_exec_agent\.src_ip='192\.0\.2\.0\/24'.*uci set firewall\.ctrl_exec_agent\.enabled='1'/s,
+    'install.sh next steps say how to limit and enable the rule';
+like slurp("$root/openwrt/postinst-pkg"), qr/uci set firewall\.ctrl_exec_agent\.enabled='1'/,
+    'the package says how to enable it';
+
 # --- the variant is named in one place ---
 my $tc = slurp("$root/openwrt/target.conf");
 like $tc, qr/^OWRT_ARCH=x86_64$/m, 'target.conf names the architecture';

@@ -88,4 +88,15 @@ if [ "${PKG_UPGRADE}" != "1" ] && [ -n "${seeded:-}" ]; then
     echo "    ctrl-exec-agent request-pairing --dispatcher <dispatcher-host>"
     echo "    /etc/init.d/ctrl-exec-agent start     # once the dispatcher has approved"
 fi
+# The firewall rule (firewall.uci-defaults ran before this): say how to open
+# it while it is the disabled one this package adds.
+if [ "${PKG_UPGRADE}" != "1" ] && [ "$(uci -q get firewall.ctrl_exec_agent.enabled)" = "0" ]; then
+    echo "ctrl-exec-agent: the firewall rule Allow-ctrl-exec-agent (TCP 7443 from wan) is DISABLED."
+    echo "  A dispatcher on the LAN side needs nothing. For one on the WAN side, limit the"
+    echo "  rule to your management network(s) (one add_list per network) and enable it:"
+    echo "    uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'"
+    echo "    uci set firewall.ctrl_exec_agent.enabled='1'"
+    echo "    uci commit firewall"
+    echo "    /etc/init.d/firewall reload"
+fi
 exit 0

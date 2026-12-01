@@ -343,7 +343,15 @@ container check (`openwrt/test-ipk.sh`) covers everything here except what
 needs procd, a paired dispatcher and a reboot.
 
 ```bash
-# On the OpenWrt agent
+# On the OpenWrt agent, when the dispatcher is on the WAN side: the 7443 rule is
+# installed disabled - limit it to the dispatcher's network and enable it
+# (INSTALL.md, "The 7443 firewall rule on OpenWrt"). A LAN-side dispatcher
+# needs nothing.
+uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'
+uci set firewall.ctrl_exec_agent.enabled='1'
+uci commit firewall
+/etc/init.d/firewall reload
+
 /etc/init.d/ctrl-exec-executor status      # OpenWrt package
 /etc/init.d/ctrl-exec-agent restart
 sleep 3
@@ -370,7 +378,9 @@ Fail
 : Agent does not start. Check `/etc/init.d/ctrl-exec-agent` script for correct
   interpreter path. OpenWrt may have Perl in a non-standard location — verify
   with `which perl` and ensure the shebang line in `ctrl-exec-agent` matches.
-  Ping refused after the reboot: check that `/var/lib/ctrl-exec-agent` links to
+  Ping times out from a WAN-side dispatcher: check the rule with
+  `uci show firewall.ctrl_exec_agent` (enabled, `src_ip` covers the
+  dispatcher's address). Ping refused after the reboot: check that `/var/lib/ctrl-exec-agent` links to
   `/etc/ctrl-exec-agent/state` (OpenWrt package). The run fails naming the
   executor: check `/etc/init.d/ctrl-exec-executor status` and `logread`.
 

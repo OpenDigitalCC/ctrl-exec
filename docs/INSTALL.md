@@ -155,8 +155,9 @@ the release's own feeds. The package:
   now; `agent.conf` from the example points `executor_socket` at it, so
   per-script profiles apply) and `/etc/init.d/ctrl-exec-agent` (enabled; it does
   not start until the agent is paired);
-- opens TCP 7443 from the `wan` zone with the firewall rule
-  `Allow-ctrl-exec-agent`, on a fresh install where no rule of that name exists;
+- adds the firewall rule `Allow-ctrl-exec-agent` (TCP 7443 from the `wan`
+  zone) **disabled** and with no source address, on a fresh install where no
+  rule of that name exists - see *The 7443 firewall rule on OpenWrt* below;
 - lists `/etc/ctrl-exec-agent/` and `/opt/ctrl-exec-scripts/` in
   `/lib/upgrade/keep.d`, so a sysupgrade that keeps settings keeps the config,
   certificates, state and scripts (reinstall the package after the sysupgrade).
@@ -184,6 +185,40 @@ enabling it. Moving a router from a tarball install to the package: run
 `./install.sh --uninstall` from the tarball first (it keeps the config and
 certificates), then install the package.
 
+#### The 7443 firewall rule on OpenWrt
+
+The OpenWrt package and `install.sh --agent` on OpenWrt add the same rule:
+the named section `firewall.ctrl_exec_agent`, called `Allow-ctrl-exec-agent`,
+accepting TCP 7443 from the `wan` zone - **disabled** (`enabled='0'`) and with no
+source address. In normal use it is limited to the management network(s) the
+dispatcher connects from.
+
+- A dispatcher on the router's LAN side needs nothing: OpenWrt accepts input
+  from the `lan` zone by default.
+- For a dispatcher on the WAN side, limit the rule to the management network(s)
+  and enable it - one `add_list` per network:
+
+```bash
+uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'
+uci add_list firewall.ctrl_exec_agent.src_ip='198.51.100.0/24'   # a second network, if any
+uci set firewall.ctrl_exec_agent.enabled='1'
+uci commit firewall
+/etc/init.d/firewall reload
+```
+
+The rule is added only where no rule named `Allow-ctrl-exec-agent` exists, and
+never on an upgrade: a rule from an earlier install (which added it enabled,
+open to the whole `wan` zone) is kept exactly as it is, and so is the rule
+after you change, enable or delete it. Removing the package leaves it. An
+earlier install's rule is an anonymous section; find it by name and use the
+`firewall.@rule[N]` that `uci show` prints in place of
+`firewall.ctrl_exec_agent` above:
+
+```bash
+uci show firewall | grep "name='Allow-ctrl-exec-agent'"
+# firewall.@rule[N].name='Allow-ctrl-exec-agent'
+```
+
 ### Source tarball (install.sh)
 
 Works on Debian/Ubuntu, Alpine, and OpenWrt. Run as root; a role must be
@@ -203,6 +238,10 @@ file, so download both into one folder and check it there:
 ```bash
 sha256sum -c ctrl-exec-<version>.tar.gz.sha256
 ```
+
+On OpenWrt, `--agent` adds the 7443 firewall rule disabled; see *The 7443
+firewall rule on OpenWrt* above to limit it to the management network(s) and
+enable it.
 
 `--run-tests` may be combined with a role flag to run tests after installation,
 or used alone to test without installing. The installer checks all dependencies

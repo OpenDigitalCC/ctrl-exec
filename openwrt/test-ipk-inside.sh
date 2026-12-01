@@ -29,6 +29,11 @@ expect_mog() { # expect_mog <path> <mode owner:group>
     if [ "$got" = "$2" ]; then ok "$1 is $2"; else nok "$1 is '$got', want '$2'"; fi
 }
 rules() { uci -q show firewall | grep -c "\.name='Allow-ctrl-exec-agent'"; }
+# The whole of the rule named Allow-ctrl-exec-agent, as uci shows it.
+rule_state() {
+    s=$(uci -q show firewall | sed -n "s/^\(firewall\.[^.]*\)\.name='Allow-ctrl-exec-agent'$/\1/p")
+    [ -n "$s" ] && uci -q show "$s"
+}
 
 echo "== image: $(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release), arch $(sed -n "s/^DISTRIB_ARCH='\(.*\)'/\1/p" /etc/openwrt_release)"
 
@@ -91,7 +96,16 @@ check "service group gid 9443" grep -q '^ctrl-exec-agent:x:9443:' /etc/group
 check "sysupgrade keeps the config and scripts" grep -qx /etc/ctrl-exec-agent/ /lib/upgrade/keep.d/ctrl-exec-agent
 check "uci-defaults script ran and was removed" [ ! -e /etc/uci-defaults/99-ctrl-exec-agent ]
 check "one firewall rule for 7443" [ "$(rules)" = 1 ]
-uci -q show firewall | grep -A0 "Allow-ctrl-exec-agent" || true
+rule_state
+check "the rule is the named section ctrl_exec_agent" [ "$(uci -q get firewall.ctrl_exec_agent)" = rule ]
+check "the rule is added disabled (enabled='0')" [ "$(uci -q get firewall.ctrl_exec_agent.enabled)" = 0 ]
+check "the rule has no src_ip" sh -c '! uci -q get firewall.ctrl_exec_agent.src_ip'
+rule_is_7443() {
+    r=firewall.ctrl_exec_agent
+    [ "$(uci -q get $r.src)/$(uci -q get $r.proto)/$(uci -q get $r.dest_port)/$(uci -q get $r.target)" = wan/tcp/7443/ACCEPT ]
+}
+check "the rule is tcp 7443 from wan, ACCEPT" rule_is_7443
+check "the install says how to open it" grep -q "uci set firewall.ctrl_exec_agent.enabled='1'" /tmp/install.log
 
 echo "== the executor"
 /usr/sbin/ctrl-exec-executor > /tmp/exe-usage.txt 2>&1
@@ -165,6 +179,17 @@ check "state link made again by the init script" \
     [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
 check "the trust map is still there" grep -q dispatcher-pre /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
 
+rule_as_before() { [ "$(uci -q show firewall.ctrl_exec_agent)" = "$(cat /tmp/rule.before)" ]; }
+echo "== the operator opens the rule for two management networks (the INSTALL.md commands)"
+uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'
+uci add_list firewall.ctrl_exec_agent.src_ip='198.51.100.0/24'
+uci set firewall.ctrl_exec_agent.enabled='1'
+uci commit firewall
+rule_state > /tmp/rule.before
+cat /tmp/rule.before
+check "src_ip holds both networks" grep -qx "firewall.ctrl_exec_agent.src_ip='192.0.2.0/24' '198.51.100.0/24'" /tmp/rule.before
+check "the rule is enabled" [ "$(uci -q get firewall.ctrl_exec_agent.enabled)" = 1 ]
+
 echo "== remove, then install again: config intact"
 echo "# t103 operator edit" >> /etc/ctrl-exec-agent/agent.conf
 cp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
@@ -177,24 +202,47 @@ check "init scripts gone" [ ! -e /etc/init.d/ctrl-exec-agent ]
 check "agent.conf kept after remove" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
 check "state kept after remove" grep -q dispatcher-pre /etc/ctrl-exec-agent/state/ctrl-exec-dispatchers
 check "firewall rule kept after remove" [ "$(rules)" = 1 ]
+check "firewall rule unchanged by remove" \
+    rule_as_before
 if opkg install "$IPK" > /tmp/reinstall.log 2>&1; then ok "reinstall"; else nok "reinstall"; fi
 cat /tmp/reinstall.log
 check "agent.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
 check "scripts.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/scripts.conf /tmp/scripts.conf.before
 check "still one firewall rule" [ "$(rules)" = 1 ]
+check "the operator's rule unchanged by reinstall (enabled, both networks)" \
+    rule_as_before
+check "the reinstall does not print the disabled-rule hint" sh -c "! grep -q 'is DISABLED' /tmp/reinstall.log"
 expect_mog /etc/ctrl-exec-agent/agent.conf "640 root:ctrl-exec-agent"
 
 echo "== upgrade"
-uci delete "$(uci show firewall | sed -n "s/^\(firewall\.@rule\[[0-9]*\]\)\.name='Allow-ctrl-exec-agent'/\1/p")"
-uci commit firewall
 if opkg install "$IPK_UP" > /tmp/upgrade.log 2>&1; then ok "upgrade"; else nok "upgrade"; fi
 cat /tmp/upgrade.log
 check "upgraded version installed" opkg info ctrl-exec-agent
 check "agent.conf unchanged by upgrade" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
-check "a rule the operator deleted stays deleted on upgrade" [ "$(rules)" = 0 ]
+check "still one firewall rule after upgrade" [ "$(rules)" = 1 ]
+check "the operator's rule unchanged by upgrade" \
+    rule_as_before
 check "upgrade ran doctor" grep -qi 'doctor\|problem\|note\|pair' /tmp/upgrade.log
 check "state link kept" [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
 opkg info ctrl-exec-agent | grep -E '^(Version|Status):'
+
+echo "== an earlier install's enabled rule (anonymous, no src_ip) is left as it is"
+opkg remove ctrl-exec-agent > /tmp/remove2.log 2>&1
+uci delete firewall.ctrl_exec_agent
+uci add firewall rule > /dev/null
+uci set firewall.@rule[-1].name='Allow-ctrl-exec-agent'
+uci set firewall.@rule[-1].src='wan'
+uci set firewall.@rule[-1].dest_port='7443'
+uci set firewall.@rule[-1].proto='tcp'
+uci set firewall.@rule[-1].target='ACCEPT'
+uci commit firewall
+rule_state > /tmp/rule.old
+if opkg install "$IPK" > /tmp/install3.log 2>&1; then ok "install over an earlier rule"; else nok "install over an earlier rule"; fi
+check "still one firewall rule" [ "$(rules)" = 1 ]
+check "no named rule added beside it" sh -c '! uci -q get firewall.ctrl_exec_agent'
+old_rule_same() { [ "$(rule_state)" = "$(cat /tmp/rule.old)" ]; }
+check "the earlier rule is unchanged (still enabled: no enabled='0')" old_rule_same
+check "and has no enabled option" sh -c "! grep -q enabled /tmp/rule.old"
 
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
