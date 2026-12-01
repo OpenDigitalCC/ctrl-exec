@@ -217,6 +217,14 @@ SH
     ($code) = $post->('eeee05', 'alice');
     is $code, 404, 'unknown reqid: 404';
 
+    # ced over the socket sends its token in the body, not a header.
+    @stopped_reqids = ();
+    ($code) = $drive->("POST /stop/cc03 HTTP/1.0\r\nContent-Length: 17\r\n\r\n{\"token\":\"alice\"}");
+    is $code, 200, 'the token in the body is honoured';
+    ($code) = $drive->("POST /stop/cc03 HTTP/1.0\r\nContent-Length: 18\r\n\r\n{\"token\":\"mallor\"}");
+    is $code, 404, 'a wrong body token: 404';
+    is_deeply \@stopped_reqids, ['cc03'], 'only the right token stopped it';
+
     @stopped_reqids = ();
     ($code, $d) = $post->('dd04', 'alice');
     is $code, 409, 'a sync run: 409';

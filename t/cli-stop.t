@@ -87,4 +87,61 @@ my $rec = {
     like $e, qr/Usage: ctrl-exec-dispatcher stop <reqid>/, 'with the usage line';
 }
 
+# --- T-125: an unreadable key routes through the API socket ------------------
+sub run_routed {
+    my ($opts, $reqid, $reply) = @_;
+    my $pid = fork() // die;
+    if (!$pid) {
+        no warnings 'redefine';
+        *main::_load_config          = sub { return {} };
+        *main::_api_socket_route     = sub { '/run/test.sock' };
+        *main::_require_readable_key = sub { print STDERR "KEY-CHECKED\n"; exit 7 };
+        *Exec::RunStore::stop        = sub { print STDERR "LOCAL-STOP\n"; return };
+        *Exec::APIClient::request    = sub {
+            my ($sock, $method, $url, $data) = @_;
+            print STDERR "REQ $method $url token=$data->{token}\n";
+            return $reply;
+        };
+        open STDOUT, '>', "$tmp/out.$$" or die;
+        open STDERR, '>', "$tmp/err.$$" or die;
+        $ENV{ENVEXEC_TOKEN} = 'tok1';
+        main::mode_stop($opts, $reqid);
+        POSIX::_exit(99);
+    }
+    waitpid $pid, 0;
+    my $slurp = sub { open my $fh, '<', $_[0] or return ''; local $/; scalar <$fh> };
+    return ($? >> 8, $slurp->("$tmp/out.$pid"), $slurp->("$tmp/err.$pid"));
+}
+
+{
+    my ($rc, $o, $e) = run_routed({}, 'abc', { status => 200,
+        data => { ok => JSON::true, %$rec, stop => { h1 => { status => 'stopped' } } } });
+    is $rc, 0, 'via the API socket: stopped, exit 0';
+    like $e, qr{REQ POST /stop/abc token=tok1}, 'POST /stop/<reqid> with the token';
+    unlike $e, qr/KEY-CHECKED|LOCAL-STOP/, 'no key check, no local stop';
+    like $o, qr/h1\s+\[stopped\]/, 'same output';
+    like $o, qr/partial/, 'with the record';
+}
+{
+    my ($rc, $o) = run_routed({ json => 1 }, 'abc', { status => 200,
+        data => { ok => JSON::true, %$rec, stop => { h1 => { status => 'unsupported' } } } });
+    is $rc, 1, 'via the API socket: unsupported host, exit 1';
+    is decode_json($o)->{stop}{h1}{status}, 'unsupported', 'json outcome';
+}
+{
+    my ($rc, undef, $e) = run_routed({}, 'abc', { status => 404, data => { ok => JSON::false, error => 'not found' } });
+    is $rc, 1, 'via the API socket: 404 is an unknown request';
+    like $e, qr/No such request: abc/, 'same message';
+}
+{
+    my ($rc, undef, $e) = run_routed({}, 'abc', { status => 409, data => { ok => JSON::false, error => 'not an async run' } });
+    is $rc, 1, 'via the API socket: 409 is a sync run';
+    like $e, qr/sync run.*deadline/, 'same message';
+}
+{
+    my ($rc, undef, $e) = run_routed({}, 'abc', { error => 'cannot connect to /run/test.sock: refused' });
+    is $rc, 7, 'a socket that does not answer falls back to the key message';
+    like $e, qr/KEY-CHECKED/, 'which is the readable-key check';
+}
+
 done_testing;

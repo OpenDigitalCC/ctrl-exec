@@ -329,6 +329,11 @@ for `/result`). `--json` emits the record with the per-host outcomes under
 `stop`. Exit code is 0 when every host was stopped or had already finished,
 1 when any host was not (including `stopping`), or the reqid is unknown.
 
+A user who cannot read the dispatcher key (a ctrl-exec group member) has the
+stop sent to the API's `POST /stop/{reqid}` over `api_socket` when it is set
+and usable, as `run` and `ping` do, with the same output and exit codes; the
+API runs the auth hook (action `stop`).
+
 Async runs only. A sync run has no reqid to stop by: its deadline
 (`run --timeout`, `run_deadline`) ends it, and `ced stop` on one says so and
 exits 1. Async runs are not available with the executor, so neither is stop

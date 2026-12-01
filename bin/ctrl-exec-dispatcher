@@ -478,11 +478,41 @@ sub mode_wait ($opts, $reqid = undef) {
 sub mode_stop ($opts, $reqid = undef) {
     die "Usage: ctrl-exec-dispatcher stop <reqid>\n" unless $reqid;
 
-    _require_readable_key();
     my $config = _load_config();
-    my $out = eval {
-        Exec::RunStore::stop(reqid => $reqid, config => $config, port => $opts->{port});
-    };
+    my $out;
+    my $routed;
+
+    # T-080: through the API's POST /stop when the key is unreadable and the
+    # API socket is usable, as run and ping do; the API runs the auth hook.
+    if (my $sock = _api_socket_route($config)) {
+        my $token = $opts->{token} // $ENV{ENVEXEC_TOKEN} // '';
+        my $r = Exec::APIClient::request($sock, 'POST', "/stop/$reqid", { token => $token });
+        if (!$r->{status}) {
+            $API_ERROR = $r->{error};
+        }
+        else {
+            $routed = 1;
+            my $d = $r->{data} // {};
+            if    ($r->{status} == 200) {
+                my %rec = %$d;
+                my $stop = delete $rec{stop};
+                delete $rec{ok};
+                $out = { record => \%rec, stop => $stop // {} };
+            }
+            elsif ($r->{status} == 409) { $out = { record => {}, stop => {}, sync => 1 } }
+            elsif ($r->{status} != 404) {
+                die "Error: the API refused the request (HTTP $r->{status}): "
+                  . ($d->{error} // 'no reason given')
+                  . (defined $d->{detail} ? " - $d->{detail}" : '') . "\n";
+            }
+        }
+    }
+    unless ($routed) {
+        _require_readable_key();
+        $out = eval {
+            Exec::RunStore::stop(reqid => $reqid, config => $config, port => $opts->{port});
+        };
+    }
     unless ($out) {
         if ($opts->{json}) {
             print encode_json({ ok => 0, error => 'not found', reqid => $reqid }), "\n";

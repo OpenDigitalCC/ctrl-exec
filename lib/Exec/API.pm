@@ -498,7 +498,11 @@ sub _handle_connection ($conn, $peer, $config, $peer_uid = undef, $listener = un
         _handle_status($conn, $1, $peer, $auth_token, $config);
     }
     elsif ($path =~ m{^/stop/([a-f0-9]+)$} && $method eq 'POST') {
-        _handle_stop($conn, $1, $peer, $auth_token, $config);
+        my $stop_reqid = $1;
+        # The token comes from the Bearer header, else the body's (ced over the socket).
+        my $tok = length($auth_token) ? $auth_token
+                 : $body =~ /^\{/ ? (eval { decode_json($body) }->{token} // '') : '';
+        _handle_stop($conn, $stop_reqid, $peer, $tok, $config);
     }
     else {
         _send_error($conn, 404, 'not found', "no route for $method $path");
