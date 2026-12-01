@@ -5,6 +5,8 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.11 — (unreleased)
+
 ## 0.14.10 — the agent as an OpenWrt package
 
 Upgrading from 0.14.9: nothing to do on Debian and tarball hosts. On OpenWrt 24.10 the agent can now be installed with opkg from ctrl-exec-agent_0.14.10_x86_64.ipk (a tarball install is removed first with install.sh --uninstall; see INSTALL.md). The OpenWrt 7443 firewall rule is added disabled for new installs; existing rules are untouched.
