@@ -14,6 +14,10 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 - **Fixed** the OpenWrt firewall rule for TCP 7443 is added only when the router has a `wan` zone, by the package and by `install.sh --agent`: on a router without one, fw4 printed "option 'src' specifies invalid value 'wan'" at every start. Existing rules are untouched. (T-117)
 - **Added** a log destination that needs no syslog daemon: `CTRL_EXEC_LOG=stderr` (what `docker logs` shows) or `CTRL_EXEC_LOG=file:/absolute/path`, read by every ctrl-exec process; unset keeps syslog. (T-118, R-046)
 - **Fixed** a registry the dispatcher or the API cannot read (a bind-mounted state directory owned by another user) is reported as that, naming the path, instead of every agent being "not a registered agent": `ced` exits 1 with the message, the API answers 500 `registry unreadable` and logs it at ERR. A readable registry still reports an unknown name as unknown. (T-118, R-046)
+- **Added** the dispatcher container takes `API_SOCKET_GROUP` (a host group's number, or a name known in the container): the API socket's group, so a host user in that group can use the bind-mounted socket; the entrypoint writes `api_socket_group` where the config has none and the API joins the group. `api_socket_group` now accepts a number that has no name in the host's group file. (T-118, R-046)
+- **Added** the dispatcher container takes `LOG_DEST` (`stderr` or `file:/absolute/path`) for the API's log lines, so the request ids are visible in `docker logs` with no syslog daemon; unset keeps syslog. (T-118, R-046)
+- **Fixed** the dispatcher container's entrypoint fixes the owner and mode of the `/var/lib/ctrl-exec` mount root as well as the four directories under it, so a bind mount made on the host no longer leaves the registry unreadable. (T-118, R-046)
+- **Changed** `docs/DOCKER.md` says `ced run` and `ced ping` inside the container reach the auth hook as caller `cli`, and its example hook allows it. (T-118, R-046)
 
 ## 0.14.11 — the dispatcher checks which agent it is talking to
 

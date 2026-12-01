@@ -98,7 +98,7 @@ rather than replacing it.
 A container has no systemd, so the dispatcher entrypoint starts as root, does the
 root-only work, and then drops to `ctrl-exec` for the API:
 
-1. fix ownership and modes on the mounted directories
+1. fix ownership and modes on the mounted directories, the mount roots included
 2. seed `ctrl-exec.conf`, and run `ced setup-ca` and `ced setup-ctrl-exec`, on
    first start only
 3. start the certificate-maintenance loop as root in the background (see
@@ -221,6 +221,10 @@ fi
 
 fix_perms() {
     chown root:ctrl-exec "$CONF_DIR" && chmod 750 "$CONF_DIR"
+    # The mount root as well as what is under it: a bind mount made on the host
+    # (owned by another uid) would leave the registry unreadable to the API.
+    mkdir -p "$STATE_DIR"
+    chown root:ctrl-exec "$STATE_DIR" && chmod 750 "$STATE_DIR"
     for d in pairing agents locks runs; do
         mkdir -p "$STATE_DIR/$d"
         chown root:ctrl-exec "$STATE_DIR/$d" && chmod 2770 "$STATE_DIR/$d"
@@ -229,6 +233,42 @@ fix_perms() {
     if [ -n "${API_SOCKET:-}" ]; then
         mkdir -p "${API_SOCKET%/*}"
         chown ctrl-exec:ctrl-exec "${API_SOCKET%/*}" && chmod 755 "${API_SOCKET%/*}"
+    fi
+    # The optional log file (LOG_DEST=file:...), appendable by the API's user.
+    case "${LOG_DEST:-}" in
+        file:/*)
+            mkdir -p "$(dirname "${LOG_DEST#file:}")"
+            touch "${LOG_DEST#file:}"
+            chown ctrl-exec:ctrl-exec "${LOG_DEST#file:}" && chmod 640 "${LOG_DEST#file:}"
+            ;;
+    esac
+}
+
+# API_SOCKET_GROUP: the group of the API socket, so a host user in that group
+# can use the bind-mounted socket. A number (the host group's gid; nothing is
+# needed in the container's /etc/group, which is read-only) or a group name
+# known here. The API process joins it (SOCKET_GID, used by setpriv below) and
+# the conf names it: added on every start where the conf has no
+# api_socket_group, an existing one is never changed.
+SOCKET_GID=""
+resolve_socket_group() {
+    [ -n "${API_SOCKET_GROUP:-}" ] || return 0
+    if [ -z "${API_SOCKET:-}" ]; then
+        log "API_SOCKET_GROUP is set but API_SOCKET is not: ignored"
+        return 0
+    fi
+    case "$API_SOCKET_GROUP" in
+        *[!0-9]*)
+            SOCKET_GID="$(getent group "$API_SOCKET_GROUP" | cut -d: -f3)"
+            [ -n "$SOCKET_GID" ] || { log "API_SOCKET_GROUP '$API_SOCKET_GROUP' is not a group in this container; use its number"; exit 1; }
+            ;;
+        *) SOCKET_GID="$API_SOCKET_GROUP" ;;
+    esac
+    if grep -q '^[[:space:]]*api_socket_group[[:space:]]*=' "$CONF"; then
+        log "api_socket_group is already set in $CONF; left as it is"
+    else
+        log "api_socket_group = $SOCKET_GID (from API_SOCKET_GROUP)"
+        printf '\napi_socket_group = %s\n' "$SOCKET_GID" >> "$CONF"
     fi
 }
 
@@ -301,6 +341,7 @@ EOC
 
 fix_perms
 write_config
+resolve_socket_group
 init_ca
 maintenance_loop &
 start_rsyslog
@@ -311,8 +352,19 @@ if [ ! -f "$CONF_DIR/auth-hook.example" ]; then
     cp /usr/share/ctrl-exec/examples/auth-hook.example "$CONF_DIR/auth-hook.example"
 fi
 
+# LOG_DEST (stderr, or file:/absolute/path) is the API's log destination; the
+# API's stderr is the container's, so `docker logs` carries it. Exported only
+# here, after the maintenance loop started: `ced` run by hand logs as before.
+[ -n "${LOG_DEST:-}" ] && export CTRL_EXEC_LOG="$LOG_DEST"
+
+# The API's groups: its own, plus the socket's when API_SOCKET_GROUP is set.
+GROUPS_ARG="--init-groups"
+if [ -n "$SOCKET_GID" ]; then
+    GROUPS_ARG="--groups=$(id -G ctrl-exec | tr ' ' ','),$SOCKET_GID"
+fi
+
 log "starting ctrl-exec-api as ctrl-exec"
-exec setpriv --reuid=ctrl-exec --regid=ctrl-exec --init-groups \
+exec setpriv --reuid=ctrl-exec --regid=ctrl-exec "$GROUPS_ARG" \
              /usr/bin/ctrl-exec-api
 ```
 
@@ -378,16 +430,35 @@ it and let the entrypoint regenerate it from updated env vars on the next start.
 : Optional. Path of a unix socket for the API, written to `api_socket`, for
   example `/run/ctrl-exec-api/api.sock`. Unset by default (TCP only). The
   entrypoint creates the directory for the `ctrl-exec` user. The socket is
-  mode 0660 in the `ctrl-exec` group (GID `CE_UID`, 10001), so it serves
-  processes in the container, or on the host when the directory is a bind
-  mount and the caller is root or in a group with that GID. TCP stays on as
-  well unless `api_port = off` is added to `ctrl-exec.conf`.
+  mode 0660 in the `ctrl-exec` group (GID `CE_UID`, 10001) unless
+  `API_SOCKET_GROUP` names another, so it serves processes in the container, or
+  on the host when the directory is a bind mount and the caller is root or in
+  the socket's group. TCP stays on as well unless `api_port = off` is added to
+  `ctrl-exec.conf`.
 
   ```yaml
   environment:
     API_SOCKET: /run/ctrl-exec-api/api.sock
   volumes:
     - ./api-run:/run/ctrl-exec-api
+  ```
+
+`API_SOCKET_GROUP`
+: Optional, with `API_SOCKET`. The group of the socket, so that a host user in
+  that group can use the bind-mounted socket without any change to the host's
+  groups. Give the host group's number (`getent group <name>` on the host, or
+  `id -G`); the container needs no entry for it, which suits `read_only: true`.
+  A name works if the group exists in the container. The entrypoint adds the
+  group to the API process and writes `api_socket_group = <number>` to
+  `ctrl-exec.conf` on any start where the file has no `api_socket_group` line,
+  so it also applies to a config that already exists; a line already in the
+  file is never changed. The socket stays mode 0660, so the group's members
+  can call the API and nobody else can. Unset: the `ctrl-exec` group, as before.
+
+  ```yaml
+  environment:
+    API_SOCKET: /run/ctrl-exec-api/api.sock
+    API_SOCKET_GROUP: 1001           # the host group that may use the socket
   ```
 
 `READ_TIMEOUT`
@@ -402,6 +473,20 @@ it and let the entrypoint regenerate it from updated env vars on the next start.
 : Seconds between certificate-maintenance runs. Default: `14400` (four hours),
   the same as the deb's timer. Read by the entrypoint at every start; it is
   not stored in `ctrl-exec.conf`. See *Certificate maintenance*.
+
+`LOG_DEST`
+: Where the API's log lines go when the container has no syslog daemon:
+  `stderr`, which `docker logs` shows, or `file:/absolute/path`, appended to
+  (the entrypoint creates the file for the `ctrl-exec` user; put it on a
+  mount to keep it). The lines are one per event, with the request id, as in
+  syslog: `<time> ctrl-exec-api[<pid>]: INFO ACTION=run REQID=... `. Unset by
+  default: the lines go to syslog, which in the container is nowhere unless
+  `SYSLOG_HOST` is set. It applies to the API process only, so `ced` commands
+  run with `docker compose exec` print nothing extra.
+
+  ```yaml
+  LOG_DEST: stderr
+  ```
 
 `SYSLOG_HOST`
 : Hostname of a remote TLS syslog collector. When set, the entrypoint starts
@@ -583,6 +668,30 @@ it before running `docker compose up` for the first time. (The ownership
 settings in *Volumes and layout* apply to the directory either way; the
 entrypoint fixes the directory, not the hook's contents.)
 
+
+`ced run` and `ced ping` run inside the container (`docker compose exec
+dispatcher ced ...`) reach the hook as caller `cli` (`ENVEXEC_CALLER=cli`), not
+as a caller of the socket or the TCP port. A hook written only for the API's
+callers denies the administrator at the container's own command line, so allow
+`cli` in it. Only someone who can run commands in the container, which is root
+there, can be `cli`. A hook that allows the administrator and one host user
+of the API socket (by the uid the kernel reports, `ENVEXEC_PEER_UID`):
+
+```bash
+#!/bin/bash
+# ced run / ced ping inside the container: the administrator.
+if [[ "${ENVEXEC_CALLER:-}" == cli ]]; then
+    echo caller=admin
+    exit 0
+fi
+# The API socket, for one host user (uid 1001 here); everything else is denied.
+if [[ "${ENVEXEC_LISTENER:-}" == unix && "${ENVEXEC_PEER_UID:-}" == 1001 ]]; then
+    echo caller=operator
+    exit 0
+fi
+exit 3
+```
+
 See `INSTALL.md` for the full auth hook interface and examples.
 
 
@@ -611,8 +720,11 @@ needs a copy step.
 ### Ownership
 
 The entrypoint sets ownership and modes on the mounts at every start
-(`root:ctrl-exec`, 750 on the config directory, 2770 on the four state
-directories). On a plain Docker daemon that needs nothing from you.
+(`root:ctrl-exec`, 750 on the config directory and on `/var/lib/ctrl-exec`
+itself, 2770 on the four state directories). On a plain Docker daemon that
+needs nothing from you, and a bind mount created on the host, owned by another
+user, is put right at the next start (without it the API could not read the
+registry).
 
 On a daemon running `userns-remap`, container root is an unprivileged UID on the
 host, so a bind-mounted directory must be owned by the *mapped* IDs before the
@@ -706,6 +818,9 @@ services:
       API_BIND: 0.0.0.0
       API_AUTH_DEFAULT: deny
       # MAINT_INTERVAL: 14400
+      # API_SOCKET: /run/ctrl-exec-api/api.sock   # the unix socket; mount its directory
+      # API_SOCKET_GROUP: 1001                   # host group that may use it
+      # LOG_DEST: stderr                         # log lines to docker logs
       # SYSLOG_HOST: logs.example.com
     ports:
       - "7445:7445"                  # API

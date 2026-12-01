@@ -174,6 +174,13 @@ subtest 'listen_plan' => sub {
         ok(!$r->{ok}, 'refused: ' . join(', ', map { "$_=$conf->{$_}" } sort keys %$conf));
         like($r->{error} // '', $re, '  with a clear reason');
     }
+
+    # A numeric group with no name in this host's group file is taken as it is
+    # (a container is given the host's gid; T-118): only a name must be known.
+    my $free = 60000;
+    $free++ while defined getgrgid($free);
+    $p = Exec::API::listen_plan({ api_socket => '/run/x.sock', api_socket_group => $free });
+    ok($p->{ok} && $p->{socket}{gid} == $free, "a numeric api_socket_group ($free) with no group entry: accepted");
 };
 
 # ---------------------------------------------------------------------------

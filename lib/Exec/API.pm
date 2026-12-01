@@ -89,8 +89,10 @@ sub listen_plan ($config) {
         my $gid;
         if (defined(my $g = $c{api_socket_group})) {
             $gid = $g =~ /^\d+$/ ? $g : getgrnam($g);
+            # A number is taken as it is: a container has the host's gid (T-118),
+            # with no name for it in its own group file. A name must be known.
             return $fail->("api_socket_group '$g' is not a known group")
-                unless defined $gid && defined getgrgid($gid);
+                unless defined $gid && ($g =~ /^\d+$/ || defined getgrgid($gid));
         }
         $socket = { path => $path, group => $c{api_socket_group}, gid => $gid };
     }
