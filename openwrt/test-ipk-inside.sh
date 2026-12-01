@@ -49,9 +49,36 @@ echo "0123abcd dispatcher-pre" > /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
 echo "== opkg update"
 opkg update > /tmp/opkg-update.log 2>&1 || { cat /tmp/opkg-update.log; nok "opkg update"; exit 1; }
 
+# NO_WAN_ZONE=1: a router with no wan zone. Delete the zone(s) named wan; the
+# package must then add no firewall rule (T-117).
+if [ -n "${NO_WAN_ZONE:-}" ]; then
+    for z in $(uci -q show firewall | sed -n "s/^\(firewall\.[^.=]*\)=zone$/\1/p"); do
+        [ "$(uci -q get "$z.name")" = wan ] && uci delete "$z"
+    done
+    uci commit firewall
+    check "the image's wan zone is gone" sh -c '! uci -q show firewall | grep -q "\.name=.wan.$"'
+fi
+
 echo "== opkg install $IPK"
 if opkg install "$IPK" > /tmp/install.log 2>&1; then ok "opkg install"; else nok "opkg install"; fi
 cat /tmp/install.log
+
+# fw4's own check of the firewall config: it must not call our rule invalid
+# (src 'wan' with no wan zone). A disabled rule is reported as ignored, which is
+# expected; the image's own rules may warn once the zone is deleted (NO_WAN_ZONE).
+fw4_out=$(fw4 check 2>&1); fw4_rc=$?
+echo "fw4 check (exit $fw4_rc): $fw4_out" | head -n 20
+check "fw4 check: no invalid value in the ctrl-exec rule" sh -c '! echo "$1" | grep -q "ctrl_exec_agent.*invalid value"' sh "$fw4_out"
+check "fw4 check ran (it read the firewall config)" sh -c 'echo "$1" | grep -q "Section\|netlink\|ubus"' sh "$fw4_out"
+
+if [ -n "${NO_WAN_ZONE:-}" ]; then
+    check "no wan zone: no firewall rule for 7443" [ "$(rules)" = 0 ]
+    check "no wan zone: no ctrl_exec_agent section" sh -c '! uci -q get firewall.ctrl_exec_agent'
+    echo "== $PASS passed, $FAIL failed"
+    [ "$FAIL" -eq 0 ]
+    exit
+fi
+
 
 echo "== Depends: each from the feeds, installed"
 deps=$(opkg info ctrl-exec-agent | sed -n 's/^Depends: //p' | tr -d ' ' | tr ',' ' ')

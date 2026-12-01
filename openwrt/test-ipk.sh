@@ -11,6 +11,8 @@
 # doctor, remove + reinstall, and an upgrade to the same package with a higher
 # version (made here). The run through the executor needs a mount namespace,
 # so the container gets CAP_SYS_ADMIN with AppArmor unconfined (DOCKER.md).
+# NO_WAN_ZONE=1 in the environment deletes the router's wan zone first and checks
+# that the package then adds no firewall rule (T-117).
 # The image is not pulled from here: exit 3 when it is not present.
 
 set -euo pipefail
@@ -46,7 +48,7 @@ tar --format=gnu --numeric-owner --owner=0 --group=0 --sort=name \
 chmod -R a+rX "$W/pkg"
 
 echo "test-ipk: $(basename "$ipk") (upgrade to $up_ver) in $OWRT_TEST_IMAGE"
-docker run --rm --pull never --cpus 1 --memory 512m \
+docker run --rm --pull never --cpus 1 --memory 512m -e NO_WAN_ZONE \
     --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     -v "$W/pkg:/pkg:ro" -v "$HERE:/t:ro" \
     "$OWRT_TEST_IMAGE" /bin/sh /t/test-ipk-inside.sh /pkg/a.ipk /pkg/b.ipk
