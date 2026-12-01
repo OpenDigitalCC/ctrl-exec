@@ -1544,6 +1544,71 @@ Lock conflict response (409):
 { "ok": false, "error": "locked", "code": 4, "conflicts": ["agent-host-01:backup-mysql"] }
 ```
 
+## Run Deadline (T-124)
+
+A run's deadline travels with the run, and the agent stops the run there, so
+a script does not keep running after its caller gave up.
+
+**Process groups, always.** Every action leads its own process group: the
+direct path (`Exec::Agent::Runner`) and the executor (`run_with_profile`)
+both call `setpgid(0, 0)` in the child, and the parent sets it too. A stop
+signals the whole group. A script's `kill 0` reaches only its own group (it
+used to reach the agent's or the executor's). A process that calls `setsid`
+leaves the group and is not stopped.
+
+**Where the deadline is known.** The dispatcher waits for each agent for
+`read_timeout` (or the agent's own `--read-timeout`, T-094). A caller may give
+its own timeout (`ced run --timeout`, the API's `timeout`). A client's private
+timeout is never seen; its disconnect is.
+
+**How it travels.** `Engine::run_deadline_for` puts `deadline` (whole seconds
+from when the agent receives the request) and `deadline_grace` in the `/run`
+body, like `caller_name`. It is sent only when `run_deadline = on` or the
+caller gave a timeout, so an untouched estate sends nothing and a run outlives
+the read timeout as it always has. Sync: the agent's wait less the grace and
+2 seconds (so the stopped reply arrives before the dispatcher gives up),
+shortened by a caller's timeout, never lengthened; at least 1. Async: only a
+caller's timeout, as given. Relative seconds, not a timestamp: the hosts'
+clocks need not agree. The agent checks it again (`Server::run_deadline`:
+1..31536000, grace 0..300, default 5); an invalid deadline is dropped and
+logged (`ACTION=run-deadline RESULT=dropped`), and the run goes on without
+one. An older agent ignores both fields.
+
+**How the run ends.** At the deadline: SIGTERM to the group, SIGKILL after the
+grace, then reap. Output is read until the pipes close, and for at most one
+second after SIGKILL. The reply has `exit` -1, `timed_out: true`, `error`
+"stopped at the deadline (Ns)" and the output so far
+(`output_confidential` as usual; the dispatcher stores such output as
+before, which is never). Logged `ACTION=run-stopped`, never with the output.
+
+**Through the executor.** The agent cannot signal an action that runs under a
+profile, so the executor does it. The frame is unchanged. While the action
+runs the executor reads its connection for stop bytes: `T` sends SIGTERM to
+the action's group, `K` SIGKILL. `ExecClient::run` sends `T` at the
+deadline, waits up to the grace for the reply, then sends `K` and waits three
+seconds more, then closes. A half-close or a closed connection stops nothing
+(the existing end-of-request convention), so only an agent that asks stops
+an action. What runs, as whom and under which profile is still decided from
+the executor's own config; a stop byte only signals that connection's own
+action. An executor that predates this never reads the bytes: the action runs
+on, and the caller still gets the stopped reply (restart the executor after
+an upgrade).
+
+**A caller that goes away.** With a deadline in force the agent also watches
+its caller's connection during the run: once the request is read, readable
+means closed, and the run is stopped the same way (logged
+`REASON=caller-gone`; no reply). The API watches its own client the same way
+when a deadline is in force (`_fan_out`'s `watch`): it sends SIGTERM to the
+fan-out workers, which closes their agent connections, and hosts not yet
+started are reported as "the caller disconnected". `ced` interrupted with
+Ctrl-C ends its workers the same way. Without a deadline nothing is watched.
+
+**Async runs** get a deadline only from an explicit caller timeout; the
+AsyncRunner job counts it from its start and records `timed_out`. There is no
+connection to watch. Async runs are still refused with an executor.
+
+**Not built:** stopping a run by reqid (filed separately, for async runs).
+
 
 ## Syslog Format
 

@@ -159,6 +159,23 @@ Without `--json` the exit status is 0 or 1 (1 when any host failed), not the
 script's exit code; use `--json` for each host's `exit`, `stdout` and
 `stderr`.
 
+`--timeout <n>` sends each agent a run deadline of `n` seconds: the agent
+stops the run there (SIGTERM to the script's process group, SIGKILL after
+`run_deadline_grace`) and replies with `exit` -1, `timed_out: true` and the
+output written until then. It can shorten the deadline `run_deadline = on`
+sends, never lengthen it (see `run_deadline` under the dispatcher
+configuration). With `--async`, the detached run is stopped `n` seconds after
+it starts.
+
+```bash
+ced run web-01 deploy-app --timeout 30
+```
+
+Every script runs in its own process group (from 0.14.13), whether or not a
+deadline is set: a stop reaches every process it started (unless one starts
+a new session with `setsid`), and a script's `kill 0` reaches only its own
+group.
+
 #### Asynchronous runs (`--async`)
 
 For jobs that run longer than the dispatcher `read_timeout` (default 60s),
@@ -1044,15 +1061,48 @@ Key settings:
 
 `read_timeout`
 : How long (in seconds) the dispatcher waits for a response from an agent
-  before reporting a timeout error. Default: 60. The script continues
-  running on the agent after a timeout - only the dispatcher's ability to
-  receive the output is affected. Raise this value for scripts that are
+  before reporting a timeout error. Default: 60. With `run_deadline` off
+  (the default) and no caller timeout, the script continues running on the
+  agent after a timeout - only the dispatcher's ability to receive the
+  output is affected. With `run_deadline = on` the agent stops it shortly
+  before (see `run_deadline`). Raise this value for scripts that are
   expected to take longer than 60 seconds. One agent can override it with
   `edit-agent <name> --read-timeout <n>`.
 
   ```
   read_timeout = 120
   ```
+
+`run_deadline`
+: `off` (the default) or `on`. With `on`, every synchronous run carries a
+  deadline to the agent: the agent's wait (`read_timeout`, or the agent's
+  own `--read-timeout`) less `run_deadline_grace` and 2 seconds, so the
+  reply arrives before the dispatcher gives up. At the deadline the agent
+  sends SIGTERM to the script's process group, then SIGKILL after
+  `run_deadline_grace`, and replies with `exit` -1, `timed_out: true`, an
+  `error` ("stopped at the deadline (Ns)") and the output written until
+  then. A caller that disconnects while the run is in progress (a client of
+  the API, or `ced` interrupted) stops it the same way. A caller's own
+  timeout (`ced run --timeout`, the API's `timeout`) also sends a deadline,
+  even with `run_deadline` off; it can shorten the deadline, never
+  lengthen it. Async runs get a deadline only from a caller's timeout.
+  Agents older than 0.14.13 ignore the deadline: there the run continues
+  as before. Any other value is logged (`ACTION=run-deadline-invalid`) and
+  read as `off`.
+
+  ```
+  run_deadline = on
+  ```
+
+  A client that shuts down its sending side after the request (an HTTP
+  half-close) is read as gone while a deadline is in force; curl, LWP and
+  HTTP::Tiny do not do that.
+
+`run_deadline_grace`
+: Seconds between SIGTERM and SIGKILL when a run is stopped at its
+  deadline. A whole number 0-300; default 5. Sent to the agent with the
+  deadline. Any other value is logged (`ACTION=run-deadline-grace-invalid`)
+  and the default used.
 
 `timeout`
 : Deprecated alias for `read_timeout`. Accepted for backward compatibility.

@@ -849,6 +849,21 @@ The caller's name
     never set empty. A name a script reads from it is an attribution, for its
     own records; the hook has already made the authorisation decision.
 
+Run deadline and process groups (T-124)
+: Every action runs in its own process group, on the direct path and under
+  the executor, so a script's `kill 0` reaches only its own group, never the
+  agent or the executor. A run deadline (the `/run` body's `deadline` and
+  `deadline_grace`, sent only when the dispatcher has `run_deadline = on` or
+  its caller gave a timeout) can only end a run early: the agent checks its
+  shape and range again, and an invalid one is dropped. Under the executor
+  the agent stops an action by sending a stop byte on its own connection
+  after the frame (`T`: SIGTERM, `K`: SIGKILL to that action's process
+  group). The frame and the executor's decisions are unchanged: path,
+  profile, identity and input mode come from its own root-owned config, the
+  privilege-drop order is the same, and a stop byte signals only the action
+  of the connection it arrived on, which the agent's uid (`SO_PEERCRED`)
+  opened.
+
 Token logging
 : Tokens are never logged by the dispatcher or the agent. They appear in the
   hook's environment and in JSON stdin. Do not log environment variables within

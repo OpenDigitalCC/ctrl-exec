@@ -412,6 +412,12 @@
             "type": "boolean",
             "description": "Submit detached (for long-running jobs). When true the agents start the script in the background and the API returns 202 with a reqid immediately; fetch results later from GET /status/{reqid}. Defaults to false (synchronous).",
             "example": false
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Seconds after which each agent stops the run (SIGTERM to the script's process group, SIGKILL after the dispatcher's run_deadline_grace); the result then has exit -1 and timed_out. Shortens the dispatcher's run_deadline, never lengthens it. With async, the detached run is stopped this long after it starts. While a deadline is in force, a client that disconnects stops the run.",
+            "example": 30
           }
         }
       },
@@ -431,7 +437,8 @@
           "reqid":  { "type": "string", "description": "Request ID. Matches the REQID field in syslog on both ctrl-exec and agent. Use to correlate results with log entries.", "example": "a1b2c3d4" },
           "error":  { "type": "string", "description": "ctrl-exec error message. Present when exit is -1.", "example": "read timeout after 60s" },
           "script": { "type": "string", "description": "Script name as dispatched." },
-          "output_confidential": { "type": "boolean", "enum": [true], "description": "Present when the agent's scripts.conf declares the script output=confidential. stdout and stderr are in the POST /run response only: the stored record (GET /status) keeps exit status and metadata without them. Agents older than 0.13 never send it, and their results are stored whole." }
+          "output_confidential": { "type": "boolean", "enum": [true], "description": "Present when the agent's scripts.conf declares the script output=confidential. stdout and stderr are in the POST /run response only: the stored record (GET /status) keeps exit status and metadata without them. Agents older than 0.13 never send it, and their results are stored whole." },
+          "timed_out": { "type": "boolean", "enum": [true], "description": "Present when the agent stopped the run at its deadline (timeout, or the dispatcher's run_deadline). exit is -1, error says so, and stdout and stderr hold what the script wrote until it ended." }
         }
       },
       "RunResponse": {

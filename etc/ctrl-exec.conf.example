@@ -41,6 +41,17 @@ ca   = /etc/ctrl-exec-dispatcher/ca.crt
 # Scripts that exceed this will be reported as a timeout failure.
 # read_timeout = 60
 
+# Run deadline: off (default) or on. With on, each agent stops a run shortly
+# before read_timeout (SIGTERM to the script's process group, then SIGKILL
+# after run_deadline_grace) and returns exit -1 with timed_out and the output so
+# far; a caller that disconnects stops the run too. With off, a run outlives a
+# read timeout, as before. A caller's own timeout (ced run --timeout, the API's
+# timeout) sends a deadline either way.
+# run_deadline = off
+
+# Seconds between SIGTERM and SIGKILL when a run is stopped (0-300, default 5).
+# run_deadline_grace = 5
+
 # Max concurrent agent connections per fan-out operation (run/ping/discovery over
 # a fleet) (default: 64). Bounds how many TLS clients are forked at once so a large
 # fleet does not exhaust file descriptors; hosts beyond the cap queue.

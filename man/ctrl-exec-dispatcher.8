@@ -37,6 +37,21 @@ and
 .B \-\-port
 are refused.
 .IP
+.BI "\-\-timeout " n
+sends each agent a run deadline: the agent stops the run after
+.I n
+seconds (SIGTERM to the script's process group, SIGKILL after
+.BR run_deadline_grace ),
+and returns exit \-1 with
+.B timed_out
+and the output so far. It can shorten the deadline
+.B run_deadline
+would send, never lengthen it. With
+.BR \-\-async ,
+the detached run is stopped after
+.I n
+seconds.
+.IP
 .BI "\-\-input-file " "file|\-"
 sends the file (or stdin) as the script's confidential input, one field named
 .B input

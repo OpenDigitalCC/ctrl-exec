@@ -206,6 +206,17 @@ Request body:
   `read_timeout`. Fetch results later from `GET /status/{reqid}`. See
   *Asynchronous runs* below.
 
+`timeout`
+: Optional. A positive whole number of seconds (anything else is a **400**).
+  Each agent stops the run after this many seconds: SIGTERM to the script's
+  process group, SIGKILL after the dispatcher's `run_deadline_grace`, and
+  the result has `exit` -1, `timed_out: true` and the output written until
+  then. It can shorten the deadline the dispatcher's `run_deadline = on`
+  sends, never lengthen it. With `async`, the detached run is stopped this
+  many seconds after it starts. While a deadline is in force (`timeout`, or
+  `run_deadline = on`), a client that disconnects before the response stops
+  the run on every agent. Agents older than 0.14.13 ignore it.
+
 Response (success):
 
 ```json
@@ -236,8 +247,15 @@ registry name.
 : Script exit code. 0 = success. Positive = script failure. -1 = the run did
   not complete: a dispatcher-side failure (connection error, timeout) or an
   agent-side one (executor unreachable or closed before responding, fork or
-  pipe failure). A result with exit -1 always carries the reason in `error`.
-  126 = killed by signal or exec failed.
+  pipe failure), or the agent stopped the run at its deadline (then
+  `timed_out` is `true`). A result with exit -1 always carries the reason in
+  `error`. 126 = killed by signal or exec failed.
+
+`timed_out`
+: Present, and `true`, when the agent stopped the run at its deadline
+  (`timeout`, or the dispatcher's `run_deadline`). `stdout` and `stderr` hold
+  what the script wrote until it ended; `error` is "stopped at the deadline
+  (Ns)".
 
 `output_confidential`
 : Present, and `true`, when the agent's `scripts.conf` declares the script
