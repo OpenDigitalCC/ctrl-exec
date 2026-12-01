@@ -5,7 +5,7 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.11 — (unreleased)
+## 0.14.11 — the dispatcher checks which agent it is talking to
 
 Upgrading from 0.14.10: nothing to do. Each registered agent's certificate name is recorded at the first connection to it: with no message when it is the agent's registry name; by trust on first use, logged at WARNING and listed by `doctor`, when it is another (an agent renamed with `edit-agent --rename`, or a keep-certificate agent paired under another name); refused when it is another registered agent's name. Confirm each first-use entry with `ced edit-agent <name> --agent-cn <cn>` (or re-pair): trust on first use is deprecated and removed in 0.15.0, after which an unrecorded entry whose agent presents another name is refused.
 
