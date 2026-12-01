@@ -64,6 +64,12 @@ directory that cannot be used in place (both it and the new directory hold a
 CA, or it holds none while the new directory exists).
 .PP
 Confidential run input should only be sent over the unix socket or TLS.
+.SH PLUGINS
+ctrl-exec-cli, in the companion ctrl-exec-plugins repository
+(https://github.com/OpenDigitalCC/ctrl-exec-plugins), is the ready client for
+this API: unix socket or TLS, JSON output, asynchronous runs with wait, and
+timeouts. Use it before writing raw HTTP calls. See the PLUGINS document
+shipped with ctrl-exec.
 .SH SEE ALSO
 .BR ctrl-exec-dispatcher (8),
 .BR ctrl-exec-agent (8).

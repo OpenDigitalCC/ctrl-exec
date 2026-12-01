@@ -9,6 +9,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 - **Fixed** `pairing-mode` names the cause when it cannot bind: the system error (such as "Address already in use"), the address and port tried, and how to find what holds the port, instead of a bare TLS configuration error. (T-107)
 - **Added** `pairing-mode --bind <address>` and `--port <n>` (config keys `pairing_bind` and `pairing_port`), so a host dispatcher and a container dispatcher can both pair on one host. The default is unchanged: every address, port 7444. (T-107)
+- **Added** `docs/PLUGINS.md` describing the companion plugins (API clients such as `ctrl-exec-cli`, file transfer, auth hooks, agent scripts), where to get them and that a plugin or a request is better than working around `ced`, with short pointers to it from the README, `ced` and `ctrl-exec-api` usage text, the man pages, INSTALL, REFERENCE, API.md and the installer and Debian dispatcher package's next-steps output; never in JSON output. (T-108, R-050)
+- **Changed** the OpenWrt package section of INSTALL.md states the free space the agent needs (about 25 MB; a stock x86/64 root is 98 MB) and how to grow a VM's root partition, says to copy with `scp -O` (dropbear has no sftp) and to run `opkg update` (or LuCI *Update lists*) first, since without it opkg reports missing dependencies and a misleading architecture error. (T-106)
 
 ## 0.14.11 — the dispatcher checks which agent it is talking to
 

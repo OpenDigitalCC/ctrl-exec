@@ -78,6 +78,13 @@ case "$1" in
             echo "ctrl-exec: /etc/ctrl-exec-dispatcher/ctrl-exec.conf and restart ctrl-exec-api."
         fi
 
+        # Point a first-time installer at the companion plugins (T-108); text only.
+        if [ -z "$2" ]; then
+            echo "ctrl-exec: companion plugins (ctrl-exec-cli, file transfer, auth hooks, agent"
+            echo "ctrl-exec: scripts) are in the ctrl-exec-plugins repository; prefer one to"
+            echo "ctrl-exec: scripting around ced. See docs/PLUGINS.md in the ctrl-exec repository."
+        fi
+
         # Migration: hand an existing dispatcher private key to the ctrl-exec user
         # (still 0600) so the now-unprivileged API can read it. setup-ctrl-exec /
         # rotate-cert do this for newly generated keys; this covers keys created

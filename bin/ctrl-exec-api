@@ -75,5 +75,8 @@ Relevant keys:
   auth_hook         Auth hook executable (optional)
 
 Confidential run input should only travel over the unix socket or TLS.
+
+Plugins: ctrl-exec-cli is the ready client for this API (unix socket or TLS,
+JSON output, wait, timeouts); see PLUGINS.md or ctrl-exec-api(8).
 END
 }

@@ -1560,5 +1560,8 @@ Options:
   --token <token>            Auth token (default: $ENVEXEC_TOKEN env var)
   --version                  Print version and exit
 
+Plugins: a ready API client (ctrl-exec-cli), file transfer, auth hooks and agent
+scripts exist in ctrl-exec-plugins - see PLUGINS.md or ctrl-exec-dispatcher(8);
+prefer one, or a request for one, to scripting around ced.
 END
 }

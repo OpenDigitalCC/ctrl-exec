@@ -9,6 +9,10 @@ This document is the authoritative reference for all `ctrl-exec-dispatcher` and
 `ctrl-exec-agent` commands. It covers every mode, option, and environment
 variable for both binaries.
 
+Companion plugins (a ready API client, file transfer, auth hooks, agent
+scripts) are described in PLUGINS.md: prefer one, or a request for one, to
+scripting around `ced`.
+
 For installation and initial setup, see INSTALL.md. For a hands-on
 introduction to what the system can do, run the ctrl-exec-demonstrator
 script on a paired agent - see INSTALL.md for instructions on enabling it.

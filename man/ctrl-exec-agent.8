@@ -239,6 +239,13 @@ Allowlist mapping script names to executable paths.
 .TP
 .I /opt/ctrl-exec-scripts
 Default directory for agent scripts.
+.SH PLUGINS
+The companion ctrl-exec-plugins repository
+(https://github.com/OpenDigitalCC/ctrl-exec-plugins) has ready-made agent
+scripts (nagios-check, log-review, config-deploy, cert-deploy, file transfer,
+kvm-host-network, openwrt and more) for the allowlist.
+Prefer one to writing your own for the same job. See the PLUGINS document
+shipped with ctrl-exec.
 .SH SEE ALSO
 .BR ctrl-exec-dispatcher (8),
 .BR ctrl-exec-api (8).

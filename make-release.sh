@@ -599,6 +599,7 @@ SHIP_FILES=(
     docs/DOCKER.md
     docs/INSTALL.md
     docs/MANUAL-CHECKS.md
+    docs/PLUGINS.md
     docs/REFERENCE.md
     docs/SECURITY.md
     docs/TROUBLESHOOTING.md

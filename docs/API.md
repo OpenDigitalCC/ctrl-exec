@@ -27,6 +27,11 @@ optional `name:<port>` overrides the port for that call. A name that is not a
 registered agent returns `404` ("unknown agent") — there is no DNS fallback to
 an arbitrary host. This is identical to the CLI, which errors the same way.
 
+**Ready client.** `ctrl-exec-cli`, from the ctrl-exec-plugins repository, is a
+client for this API: it reaches the unix socket or a TLS URL, prints JSON
+(`--json`), runs and waits for asynchronous runs (`run --async`, `wait`) and
+has request timeouts. Use it before writing `curl` calls; see PLUGINS.md.
+
 Endpoints: `GET /`, `GET /health`, `POST /ping`, `POST /run`,
 `GET /discovery`, `POST /discovery`, `GET /status/{reqid}`,
 `GET /openapi.json`, `GET /openapi-live.json`.

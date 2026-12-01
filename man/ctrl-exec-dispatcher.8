@@ -268,6 +268,13 @@ requests.
 .TP
 .I /var/lib/ctrl-exec
 CA, agent registry, pairing queue, locks, and run results.
+.SH PLUGINS
+The companion ctrl-exec-plugins repository (https://github.com/OpenDigitalCC/ctrl-exec-plugins)
+has ready-made API clients (ctrl-exec-cli), file transfer between agents
+(ce-push-blob, ce-collect-blob), auth hooks and agent scripts.
+Prefer a plugin, or a request for one, to scripting around
+.BR ced .
+See the PLUGINS document shipped with ctrl-exec.
 .SH SEE ALSO
 .BR ctrl-exec-agent (8),
 .BR ctrl-exec-api (8).

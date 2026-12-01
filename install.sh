@@ -1161,6 +1161,10 @@ print_next_steps_agent() {
     fi
     echo "Next steps:"
     echo ""
+    echo "  Plugins: ready-made agent scripts (nagios-check, log-review, config-deploy,"
+    echo "  file transfer, openwrt and more) are in the ctrl-exec-plugins repository;"
+    echo "  see docs/PLUGINS.md."
+    echo ""
     echo "  1. Edit the script allowlist:"
     echo "       $SUDO_CMD \${EDITOR:-vi} $AGENT_CONF_DIR/scripts.conf"
     echo ""
@@ -1218,6 +1222,10 @@ print_next_steps_ctrl_exec_dispatcher() {
     echo "       /etc/init.d/ctrl-exec-agent start      # procd (OpenWrt)"
     echo "       $SUDO_CMD ctrl-exec-agent serve             # manual / no init"
     echo ""
+    echo "  Plugins: ctrl-exec-cli (a ready API client), file transfer, auth hooks"
+    echo "  and agent scripts are in the ctrl-exec-plugins repository; prefer one"
+    echo "  to scripting around ced. See docs/PLUGINS.md."
+    echo ""
     echo "================================================================"
 }
 
@@ -1256,6 +1264,9 @@ print_next_steps_api() {
     echo "        enable TLS on the TCP port, set api_tls_cert and api_tls_key. Send"
     echo "        confidential run input only over the socket or TLS. Restart the"
     echo "        service after either change."
+    echo ""
+    echo "  Plugins: ctrl-exec-cli is the ready client for this API (socket or TLS,"
+    echo "  JSON output, wait, timeouts) - use it before raw curl. See docs/PLUGINS.md."
     echo ""
     echo "================================================================"
 }

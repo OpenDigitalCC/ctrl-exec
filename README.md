@@ -60,7 +60,10 @@ automatic cert renewal
 : A companion repository providing ready-built plugins across three
   categories: management interfaces for the HTTP API and CLI, agent scripts
   covering common infrastructure tasks, and auth hooks integrating ctrl-exec
-  with external identity systems. Each plugin is self-contained.
+  with external identity systems. Each plugin is self-contained. Look here
+  before scripting around `ced` or asking for a change to it: `ctrl-exec-cli`
+  is a ready client for the HTTP API, and `ce-push-blob` / `ce-collect-blob`
+  move files. See `PLUGINS.md`.
 
 
 ## Documents
@@ -77,6 +80,10 @@ automatic cert renewal
 : Deploying dispatcher and agents in Docker containers built from the release
   Debian packages, keeping the packages' privilege split: entrypoint patterns,
   volume layout, host hardening, and the pairing workflow in Docker.
+
+`PLUGINS.md`
+: The companion plugins: what each category gives (API clients, file
+  transfer, auth hooks, agent scripts) and where to get them.
 
 `SECURITY.md`
 : Security model, trust boundaries, file permissions, and operational
@@ -126,8 +133,11 @@ dependencies are pulled in automatically. The dispatcher package also bundles
 the API server (`ctrl-exec-api`).
 
 An OpenWrt 24.10 (x86/64) router takes the agent as an OpenWrt package with the
-executor prebuilt: `opkg install ./ctrl-exec-agent_<version>_x86_64.ipk`, then
-pair it (see *OpenWrt package* in `INSTALL.md`).
+executor prebuilt: copy it with `scp -O` (dropbear has no sftp), run
+`opkg update` (or LuCI *Update lists*) first, then
+`opkg install ./ctrl-exec-agent_<version>_x86_64.ipk`; it needs about 25 MB
+free, so grow a stock VM's 98 MB root first. Then pair it (see *OpenWrt
+package* in `INSTALL.md`).
 
 **Option B - tarball (any platform, including Alpine/OpenWrt).** Clone the repo
 on each host and run the installer for that host's role:

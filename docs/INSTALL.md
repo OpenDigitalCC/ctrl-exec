@@ -125,8 +125,29 @@ pairing (see *Initial Setup*).
 Each release carries the agent as an OpenWrt package for OpenWrt 24.10 on
 x86/64 (opkg), with the privileged executor already built:
 `ctrl-exec-agent_<version>_x86_64.ipk`, and a `.sha256` that names the bare file.
-Tested on OpenWrt 24.10.4 r28959-29397011cc, x86/64. Copy both files to the
-router (for example to `/tmp`), then, as root on the router:
+Tested on OpenWrt 24.10.4 r28959-29397011cc, x86/64.
+
+Check the free space first. The agent needs about 25 MB on the root
+filesystem, almost all of it Perl and its modules, and a stock x86/64 image
+has an ext4 root of only 98 MB, part of it used by the system. On the router:
+
+```bash
+df -h /
+```
+
+If less than about 25 MB is free, grow the root partition first (*Growing the
+root partition of an OpenWrt VM* below).
+
+Copy both files to the router (for example to `/tmp`) with `scp -O`. OpenWrt's
+SSH server, dropbear, has no sftp subsystem, and current `scp` uses sftp
+unless told to use the legacy protocol with `-O`:
+
+```bash
+scp -O ctrl-exec-agent_<version>_x86_64.ipk* root@router-01:/tmp/
+```
+
+Then, as root on the router, update the package lists (or use *Update lists*
+in LuCI, under System, Software) before installing:
 
 ```bash
 cd /tmp
@@ -135,9 +156,13 @@ opkg update
 opkg install ./ctrl-exec-agent_<version>_x86_64.ipk
 ```
 
-`opkg update` lets opkg fetch the dependencies (`perl`, the `perlbase-*`
-modules it uses, `perl-io-socket-ssl`, `perl-net-ssleay`, `openssl-util`) from
-the release's own feeds. The package:
+Do not skip `opkg update`. Without the lists opkg cannot find the
+dependencies, and its error names them as missing and then adds a line saying
+the package is "incompatible with the architectures configured" - misleading:
+the architecture is right, the lists are empty. `opkg update` lets opkg fetch
+the dependencies (`perl`, the `perlbase-*` modules it uses,
+`perl-io-socket-ssl`, `perl-net-ssleay`, `openssl-util`) from the release's own
+feeds. The package:
 
 - installs the agent as `/usr/bin/ctrl-exec-agent` (and `cea`), its library in
   `/usr/lib/ctrl-exec`, and the executor as `/usr/sbin/ctrl-exec-executor` - a
@@ -184,6 +209,48 @@ off by default in `scripts.conf`) is a bash script: `opkg install bash` before
 enabling it. Moving a router from a tarball install to the package: run
 `./install.sh --uninstall` from the tarball first (it keeps the config and
 certificates), then install the package.
+
+#### Growing the root partition of an OpenWrt VM
+
+The stock x86/64 ext4 image has a root of 98 MB, too small for the agent.
+The procedure below was checked on an OpenWrt 24.10.4 x86/64 ext4 VM. It is
+done from the VM host, with the VM **shut down** - not paused: a paused guest
+still has the filesystem mounted, and qemu holds a write lock on the image.
+Keep a copy of the disk image first. Run the commands as root on the host.
+
+1. Check the image: `qemu-img info <disk>.qcow2`. The virtual size may
+   already be larger than the root partition; if so, skip this step.
+   Otherwise grow the disk (or use the VM manager's resize):
+
+   ```bash
+   qemu-img resize <disk>.qcow2 +1G
+   ```
+
+2. Attach the image to the host, look at the partitions (1 is `/boot`, 2 is
+   the root), grow partition 2 to the end of the disk, then check and grow
+   its filesystem, and detach:
+
+   ```bash
+   modprobe nbd max_part=8
+   qemu-nbd --connect=/dev/nbd0 <disk>.qcow2
+   parted /dev/nbd0 print
+   parted /dev/nbd0 resizepart 2 100%
+   e2fsck -f /dev/nbd0p2
+   resize2fs /dev/nbd0p2
+   qemu-nbd --disconnect /dev/nbd0
+   ```
+
+   For a raw image, attach it with `losetup -fP --show <disk>.img` (it prints
+   the loop device, whose partitions are `<loop>p1`, `<loop>p2`) and detach
+   with `losetup -d <loop>`. If `parted` offers to fix the GPT so that it uses
+   the whole disk, answer `Fix`.
+
+3. Boot the router. `df -h /` shows the larger root. Then run `opkg update`
+   and install the agent as above.
+
+A failed agent install may already have installed many of the Perl packages
+(they took the space). After the resize, `opkg install` again keeps them and
+adds the rest.
 
 #### The 7443 firewall rule on OpenWrt
 
@@ -616,6 +683,16 @@ Verify:
 ```bash
 curl -s http://localhost:7445/health | python3 -m json.tool
 ```
+
+### Next steps: the plugins
+
+Companion plugins save scripting around `ced`: `ctrl-exec-cli`, a ready client
+for the API (socket or TLS, JSON output, `wait`, timeouts); `ce-push-blob` and
+`ce-collect-blob` for file transfer; auth hooks for common identity systems;
+and agent scripts such as `nagios-check`, `log-review`, `config-deploy` and
+`openwrt`. They come from the ctrl-exec-plugins repository, its releases, and
+the Debian and OpenWrt plugin packages. Prefer a plugin, or a request for
+one, to working around `ced`. See PLUGINS.md.
 
 
 ## Network Topology and NAT
