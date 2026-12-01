@@ -497,6 +497,9 @@ sub _handle_connection ($conn, $peer, $config, $peer_uid = undef, $listener = un
     elsif ($path =~ m{^/status/([a-f0-9]+)$} && $method eq 'GET') {
         _handle_status($conn, $1, $peer, $auth_token, $config);
     }
+    elsif ($path =~ m{^/stop/([a-f0-9]+)$} && $method eq 'POST') {
+        _handle_stop($conn, $1, $peer, $auth_token, $config);
+    }
     else {
         _send_error($conn, 404, 'not found', "no route for $method $path");
     }
@@ -804,6 +807,7 @@ sub _handle_index ($conn, $config) {
             { method => 'GET',  path => '/audit'             },
             { method => 'POST', path => '/audit'             },
             { method => 'GET',  path => '/status/{reqid}'    },
+            { method => 'POST', path => '/stop/{reqid}'      },
             { method => 'GET',  path => '/openapi.json'      },
             { method => 'GET',  path => '/openapi-live.json' },
         ],
@@ -1021,6 +1025,77 @@ sub _handle_status ($conn, $reqid, $peer, $auth_token, $config) {
     _send_json($conn, 200, { ok => JSON::true, %public });
 }
 
+# POST /stop/<reqid>: stop an async run on the hosts the run store recorded for
+# it (T-125). The owner check is /status's: the auth hook gets action 'stop',
+# the reqid and the recorded submitter, and a denial is a 404 (never revealing
+# that the reqid exists). The reply is the run's record after the stop, with
+# the outcome per host under 'stop'. Sync runs are not stoppable (409): their
+# deadline covers them.
+sub _handle_stop ($conn, $reqid, $peer, $auth_token, $config) {
+
+    Exec::RunStore::purge();
+
+    my $record = Exec::RunStore::load($reqid);
+    unless ($record) {
+        _log_stop('INFO', 'not-found', $reqid, $peer, undef);
+        _send_error($conn, 404, 'not found', "no run for reqid $reqid");
+        return;
+    }
+
+    my $auth = Exec::Auth::check(
+        action    => 'stop',
+        reqid     => $reqid,
+        submitter => $record->{submitter},
+        token     => $auth_token,
+        source_ip => $peer,
+        peer_uid  => $PEER_UID,
+        caller    => 'api',
+        listener  => $LISTENER,
+        config    => $config,
+    );
+    unless ($auth->{ok}) {
+        _log_stop('WARNING', 'denied', $reqid, $peer, $record->{submitter});
+        _send_error($conn, 404, 'not found', "no run for reqid $reqid");
+        return;
+    }
+
+    if (($record->{mode} // '') ne 'async') {
+        _log_stop('INFO', 'sync', $reqid, $peer, $record->{submitter});
+        _send_error($conn, 409, 'not an async run',
+            'only async runs can be stopped by reqid; a sync run ends at its deadline');
+        return;
+    }
+
+    # The Engine forks grandchildren for the fan-out and reaps them with
+    # waitpid - guard the inherited SIGCHLD reaper (as /status does).
+    local $SIG{CHLD} = 'DEFAULT';
+    my $out = eval { Exec::RunStore::stop(reqid => $reqid, config => $config) };
+    unless ($out) {
+        _log_stop('ERR', 'error', $reqid, $peer, $record->{submitter});
+        _send_error($conn, 500, 'server error', 'cannot stop the run');
+        return;
+    }
+
+    _log_stop('INFO', 'served', $reqid, $peer, $record->{submitter});
+    my %public = %{ $out->{record} };
+    delete $public{submitter};
+    _send_json($conn, 200, { ok => JSON::true, %public, stop => $out->{stop} });
+}
+
+# Audit line for every POST /stop, as for /status reads.
+sub _log_stop ($level, $result, $reqid, $peer, $submitter) {
+    my $sub = ref $submitter eq 'HASH' ? ($submitter->{username} // '') : '';
+    $sub =~ s/[[:cntrl:]]/?/g;
+    Exec::Log::log_action($level, {
+        ACTION    => 'stop-run',
+        RESULT    => $result,
+        USER      => '(none)',
+        IP        => $peer,
+        REQID     => $reqid,
+        SUBMITTER => length $sub ? $sub : '(none)',
+    });
+}
+
 # Audit line for every GET /status read: who read which run, and the outcome
 # (served / denied / not-found / error). USER is the username the auth hook was
 # given - a GET carries none, so it is normally (none); IP identifies the caller.
@@ -1057,7 +1132,7 @@ sub _send_json ($conn, $status, $data) {
 }
 
 # Send the standard 403 auth-denial (with the hook's deny fields). Used by every
-# endpoint that gates on the auth hook except /status, which denies as 404.
+# endpoint that gates on the auth hook except /status and /stop, which deny as 404.
 sub _send_auth_denied ($conn, $auth, $config) {
     _send_json($conn, 403, {
         ok => JSON::false,

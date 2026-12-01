@@ -256,6 +256,55 @@
         }
       }
     },
+    "/stop/{reqid}": {
+      "post": {
+        "summary": "Stop an async run",
+        "description": "Stops an asynchronous run (async=true on /run) on every host it is still running on: each agent stops the script's process group with SIGTERM, then SIGKILL after the run's grace (5 seconds unless the run was given one). A stopped host is recorded as done with exit -1 and stopped=true, the output written until then kept. The reply is the run record after the stop, with the outcome per host under 'stop': stopped, stopping (asked, final result not written yet), finished (had already ended), unknown (the agent has no such run), unsupported (an agent without stop), not-running, or error. Only the submitter's run can be stopped: the auth hook is asked with action 'stop', as for /status, and an unauthorised request gets 404. A synchronous run is not stoppable (409): its deadline covers it.",
+        "operationId": "stopRun",
+        "parameters": [
+          {
+            "name": "reqid",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[a-f0-9]+$" },
+            "description": "The request id returned by POST /run with async=true.",
+            "example": "a1b2c3d4e5f60718"
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string" },
+            "description": "Optional 'Bearer <token>' credential, as for GET /status.",
+            "example": "Bearer mytoken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run record after the stop, plus the per-host outcome.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": true,
+                  "reqid": "a1b2c3d4e5f60718",
+                  "script": "pg-backup",
+                  "mode": "async",
+                  "complete": true,
+                  "pending": [],
+                  "hosts": {
+                    "db-02": { "status": "done", "exit": -1, "stopped": true, "error": "stopped by request", "stdout": "", "stderr": "" }
+                  },
+                  "stop": { "db-02": { "status": "stopped" } }
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The run is a synchronous run; only async runs are stopped by reqid." }
+        }
+      }
+    },
     "/discovery": {
       "get": {
         "summary": "Discover agents and capabilities",

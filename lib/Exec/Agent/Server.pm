@@ -132,6 +132,9 @@ sub handle_connection ($conn, $peer, $allowlist, $config, $revoked, $trusted, $p
     elsif ($method eq 'GET' && $path =~ m{^/result/([A-Za-z0-9_-]+)\z}) {
         handle_result($conn, $1, $peer, $config, $trusted, $peer_serial);
     }
+    elsif ($method eq 'POST' && $path =~ m{^/stop/([A-Za-z0-9_-]+)\z}) {
+        handle_stop($conn, $1, $peer, $config, $trusted, $peer_serial);
+    }
     elsif ($method eq 'POST' && $path eq '/rotate-serial') {
         handle_rotate_serial($conn, $body, $peer, $config, $trusted, $peer_serial, $peer_issuers);
     }
@@ -1160,6 +1163,40 @@ sub handle_result ($conn, $reqid, $peer, $config, $trusted, $peer_serial) {
         STATUS     => $record->{status} // 'unknown',
     });
     _send_json($conn, $record);
+}
+
+# Stop a running async run by reqid (T-125). The same gate as /result: the
+# trusted-serial check, and the run is looked up in the calling dispatcher's
+# own namespace and owner-checked, so another dispatcher's reqid is answered
+# exactly as an unknown one. The script's process group gets SIGTERM, then
+# SIGKILL after the run's grace (5 s unless the run was given one); the run's
+# record becomes status done, exit -1, stopped true. Sync runs have no reqid
+# here and are stopped by their deadline (T-124).
+#
+# Responses:
+#   200 { reqid, stop => 'stopped',  status => 'done', exit => -1, stdout, stderr, ... }
+#   200 { reqid, stop => 'stopping' }   asked; the final record is not written yet
+#   200 { reqid, stop => 'finished', status => 'done', exit, ... }  already ended
+#   404 { status => 'unknown' }         no such run for this dispatcher
+sub handle_stop ($conn, $reqid, $peer, $config, $trusted, $peer_serial) {
+    my $dispatcher = _require_dispatcher($conn, $peer, $peer_serial, $trusted, $reqid);
+    return unless defined $dispatcher;
+
+    my $r = Exec::Agent::AsyncRunner::stop($reqid, _async_runs_dir($config), $dispatcher);
+
+    Exec::Log::log_action(($r->{result} eq 'unknown' ? 'WARNING' : 'INFO'), {
+        ACTION     => 'stop',
+        PEER       => $peer,
+        DISPATCHER => $dispatcher,
+        REQID      => $reqid,
+        RESULT     => $r->{result},
+    });
+    if ($r->{result} eq 'unknown') {
+        _send_raw($conn, 404, encode_json({ status => 'unknown', reqid => $reqid }));
+        return;
+    }
+    _send_json($conn, { %{ $r->{record} // {} }, reqid => $reqid, stop => $r->{result},
+                        (defined $r->{error} ? (error => $r->{error}) : ()) });
 }
 
 # Resolve the agent-side async run store directory from config, with the

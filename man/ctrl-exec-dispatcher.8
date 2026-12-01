@@ -71,6 +71,19 @@ the exit status is 0 or 1, not the script's exit code; use
 .B \-\-json
 for each host's exit code.
 .TP
+.BI "stop " reqid
+Stop an asynchronous run on every host it is still running on: the agent sends
+SIGTERM to the script's process group, then SIGKILL after the run's grace
+(5 seconds unless the run had a deadline with
+.BR run_deadline_grace ),
+and records the host as done with exit \-1, a
+.B stopped
+marker and the output so far. Only the dispatcher that submitted the run can
+stop it. Each host's outcome is printed (stopped, stopping, finished, unknown,
+unsupported for an agent older than 0.14.14, not-running); the exit status is 1
+if any host was not stopped or finished. Async runs only: a sync run ends at
+its deadline.
+.TP
 .BI "ping " "host[:port] [host...]"
 Test mTLS connectivity and report certificate expiry and agent version.
 Through the API socket, as

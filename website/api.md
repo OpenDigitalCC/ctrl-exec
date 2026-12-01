@@ -22,6 +22,7 @@ Every host named in `/ping`, `/run`, and `/discovery` must be a **registered age
 | `POST` | `/run` | Run a script |
 | `GET` or `POST` | `/discovery` | List agents and their scripts |
 | `GET` | `/status/{reqid}` | Retrieve a stored run result |
+| `POST` | `/stop/{reqid}` | Stop an async run on the hosts it is running on |
 | `GET` | `/openapi.json` | Static OpenAPI spec |
 | `GET` | `/openapi-live.json` | Live OpenAPI spec |
 
@@ -42,6 +43,7 @@ Returns a JSON index of all endpoints, the API version, and spec URLs.
     { "method": "GET",  "path": "/discovery" },
     { "method": "POST", "path": "/discovery" },
     { "method": "GET",  "path": "/status/{reqid}" },
+    { "method": "POST", "path": "/stop/{reqid}" },
     { "method": "GET",  "path": "/openapi.json" },
     { "method": "GET",  "path": "/openapi-live.json" }
   ]

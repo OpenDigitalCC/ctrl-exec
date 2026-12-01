@@ -33,7 +33,7 @@ my %CODE_REASON = (
 # CLI use without a hook configured.
 #
 # Required opts:
-#   action    => 'run' | 'ping'
+#   action    => 'run' | 'ping' | ... ('status' and 'stop' check a stored run)
 #   config    => \%config          (may contain auth_hook path)
 #
 # Optional opts:
@@ -51,7 +51,7 @@ my %CODE_REASON = (
 #                                   loop. With 'caller' it reaches the hook as
 #                                   ENVEXEC_CALLER / ENVEXEC_LISTENER. The agent side
 #                                   passes neither, and neither variable is set)
-#   submitter => \%rec             ('status' only: the stored submitter; its
+#   submitter => \%rec             ('status' and 'stop' only: the stored submitter; its
 #                                   peer_uid reaches the hook as owner_peer_uid)
 #   dispatcher        => $str      (calling dispatcher's stable identity, default '')
 #   dispatcher_serial => $str      (calling dispatcher's cert serial, default '')
@@ -83,7 +83,7 @@ sub check (%opts) {
     my $caller    = $opts{caller}    // 'api';   # 'api' | 'cli'
     my $dispatcher        = $opts{dispatcher}        // '';
     my $dispatcher_serial = $opts{dispatcher_serial} // '';
-    # For result-access ('status') checks: the run id being read, and the
+    # For result-access ('status', 'stop') checks: the run id being read, and the
     # recorded submitter, so a hook can owner-gate (compare the caller to who
     # submitted the run).
     my $reqid     = $opts{reqid}     // '';

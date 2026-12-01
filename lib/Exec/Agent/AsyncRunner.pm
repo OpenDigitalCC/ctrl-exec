@@ -67,8 +67,9 @@ my $DEFAULT_TTL      = 86400;   # seconds; results older than this are purged
 #   deadline    => $sec       (T-124: stop the run this many seconds after it
 #                              starts; the record then has exit -1, timed_out
 #                              and the output written until then)
-#   grace       => $sec       (seconds between SIGTERM and SIGKILL at the
-#                              deadline; default 5)
+#   grace       => $sec       (seconds between SIGTERM and SIGKILL when the
+#                              run is stopped, at the deadline or by stop();
+#                              default 5)
 #
 # Returns a hashref:
 #   { ok => 1 }                       job spawned and recorded 'running'
@@ -121,8 +122,10 @@ sub submit (%opts) {
         script  => $script,
         owner   => $owner,
         started => $started,
+        (defined $opts{grace} ? (grace => $opts{grace}) : ()),
     });
 
+    my $stop_file = _stop_path($runs_dir, $owner, $reqid);
     my $spawned = _spawn_detached(sub {
         my $deadline = $opts{deadline};
         my $result = Exec::Agent::Runner::run_script(
@@ -130,8 +133,11 @@ sub submit (%opts) {
             { mode => $input_mode, input => $input, tmpdir => $opts{input_tmpdir},
               caller_name => $opts{caller_name},
               (defined $deadline
-                  ? (stop_at => Time::HiRes::time() + $deadline, grace => $opts{grace})
-                  : ()) },
+                  ? (stop_at => Time::HiRes::time() + $deadline)
+                  : ()),
+              grace => $opts{grace},
+              # A stop request (T-125) is a marker file beside the record.
+              stop_check => sub { -e $stop_file } },
             $opts{path},
         );
         my $stopped = $result->{stopped};
@@ -152,16 +158,55 @@ sub submit (%opts) {
             stdout   => $result->{stdout},
             stderr   => $result->{stderr},
             ($stopped
-                ? (timed_out => JSON::true,
-                   error     => Exec::Agent::Runner::stopped_error($stopped, $deadline))
+                ? (($stopped eq 'requested' ? (stopped => JSON::true) : (timed_out => JSON::true)),
+                   error => Exec::Agent::Runner::stopped_error($stopped, $deadline))
                 : ()),
         });
+        unlink $stop_file;
         # The lock is released when this grandchild exits and its inherited fd
         # closes. Reference it here so it stays open for the job's lifetime.
         undef $lock_fh;
     });
 
     return $spawned ? { ok => 1 } : { ok => 0, reason => 'error' };
+}
+
+# Stop a running async run (T-125). The same owner-scoped lookup and owner
+# gate as /result: a reqid that is not $owner's - or not here, or purged - is
+# 'unknown', never revealing that another dispatcher's run exists. The stop is
+# a marker file beside the record; the detached job looks for it, stops the
+# script's process group (SIGTERM, the run's grace - default 5 s - then
+# SIGKILL) and writes the final record: status done, exit -1, stopped true.
+# Waits for that record, at most the grace plus a few seconds.
+#
+# Returns { result => ..., record => ... }:
+#   unknown   no such run for this owner
+#   finished  the run had already ended (record returned; nothing was stopped)
+#   stopped   the run was stopped (the final record)
+#   stopping  asked, but the final record is not written yet
+sub stop ($reqid, $runs_dir = undef, $owner = undef) {
+    $runs_dir //= $DEFAULT_RUNS_DIR;
+    my $record = result($reqid, $runs_dir, $owner);
+    return { result => 'unknown' } unless $record && owned_by($record, $owner);
+    return { result => 'finished', record => $record }
+        unless ($record->{status} // '') eq 'running';
+
+    my $file = _stop_path($runs_dir, $owner, $reqid);
+    if (open my $fh, '>>', $file) { close $fh; chmod 0640, $file }
+    else { return { result => 'stopping', record => $record, error => "cannot record the stop: $!" } }
+
+    my $wait = ($record->{grace} // 5) + 4;
+    $wait = 30 if $wait > 30;
+    my $until = Time::HiRes::time() + $wait;
+    while (1) {
+        my $now = result($reqid, $runs_dir, $owner) // $record;
+        if (($now->{status} // '') ne 'running') {
+            return { result => ($now->{stopped} ? 'stopped' : 'finished'), record => $now };
+        }
+        last if Time::HiRes::time() >= $until;
+        Time::HiRes::sleep(0.1);
+    }
+    return { result => 'stopping', record => $record };
 }
 
 # Return the stored result record for a reqid, or undef if none. The store is
@@ -220,7 +265,7 @@ sub purge_expired ($runs_dir = undef, $ttl = undef) {
     for my $dir (@dirs) {
         opendir my $dh, $dir or next;
         while (my $entry = readdir $dh) {
-            next unless $entry =~ /^[A-Za-z0-9_-]+\.json\z/;
+            next unless $entry =~ /^[A-Za-z0-9_-]+\.(?:json|stop)\z/;
             my $path = "$dir/$entry";
             next unless (stat $path)[9] < $cutoff;
             $removed++ if unlink $path;
@@ -291,6 +336,11 @@ sub _record_path ($runs_dir, $owner, $reqid) {
     return (defined $owner && length $owner)
         ? "$runs_dir/$owner/$reqid.json"
         : "$runs_dir/$reqid.json";
+}
+
+# The stop-request marker of a run (T-125), beside its record.
+sub _stop_path ($runs_dir, $owner, $reqid) {
+    return _record_path($runs_dir, $owner, $reqid) =~ s/\.json\z/.stop/r;
 }
 
 sub _write_record ($runs_dir, $owner, $reqid, $record) {

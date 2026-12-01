@@ -286,6 +286,56 @@ ced wait "$reqid" --timeout 600
 
 ---
 
+### stop
+
+Stop an asynchronous run by its reqid.
+
+```bash
+ced stop <reqid>
+```
+
+`stop` asks every host the run store recorded for the run, and where it is
+still running, to end it: the agent stops the script's process group with
+SIGTERM, then SIGKILL after the run's grace (the `run_deadline_grace` the run was
+submitted with when it had a deadline, else 5 seconds). The host's record becomes `done` with
+`exit` -1, `stopped: true`, `error` "stopped by request" and the output
+written until then; `status` and `wait` show it like any finished host. The
+command prints each host's outcome, then the record:
+
+`stopped`
+: the run was stopped.
+
+`stopping`
+: the stop was asked for, but the agent has not written the final result yet
+  (a long grace). `ced status <reqid>` shows it when it has.
+
+`finished`
+: the run had already ended; nothing was stopped and its own result is kept.
+
+`unknown`
+: the agent holds no such run: it was purged (results live 24h), or the run
+  was submitted by another dispatcher. An agent answers another dispatcher's
+  reqid exactly as an unknown one.
+
+`unsupported`
+: an agent older than 0.14.14, which has no stop. The run goes on there; the
+  other hosts are still stopped.
+
+`not-running`
+: the host never ran it (`busy`, `error`) or its result expired.
+
+Only the dispatcher that submitted the run can stop it (the agent checks, as
+for `/result`). `--json` emits the record with the per-host outcomes under
+`stop`. Exit code is 0 when every host was stopped or had already finished,
+1 when any host was not (including `stopping`), or the reqid is unknown.
+
+Async runs only. A sync run has no reqid to stop by: its deadline
+(`run --timeout`, `run_deadline`) ends it, and `ced stop` on one says so and
+exits 1. Async runs are not available with the executor, so neither is stop
+there.
+
+---
+
 ### ping
 
 Test mTLS connectivity to one or more agents and report cert expiry and
@@ -1136,7 +1186,8 @@ Key settings:
   pass the same auth hook, which sees `source_ip` as `unix:<path>` and the
   caller's uid (from the kernel, `SO_PEERCRED`) as `peer_uid` /
   `ENVEXEC_PEER_UID`. A run started over the socket stores that uid with its
-  submitter; on `GET /status/{reqid}` the hook also gets it as `owner_peer_uid` /
+  submitter; on `GET /status/{reqid}` and `POST /stop/{reqid}` (hook action
+  `stop`) the hook also gets it as `owner_peer_uid` /
   `ENVEXEC_OWNER_PEER_UID` (null / empty for a run started over TCP or recorded
   before this), beside the current caller's `peer_uid`, so a hook can allow
   "same uid as the starter". It is for hooks only and is not in the status

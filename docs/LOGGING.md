@@ -756,6 +756,45 @@ Fields
 ACTION=status-read IP=192.0.2.9 REQID=a1b2c3d4e5f60001 RESULT=denied SUBMITTER=alice USER=(none)
 ```
 
+### stop-run
+
+Emitted by `ctrl-exec-api` for every `POST /stop/{reqid}`, after the `stop`
+auth check, as `status-read` is for a read. The caller sees `200` for `served`
+and the same generic `404` for `denied` and `not-found`; a sync run is `409`.
+
+Priority
+: INFO (`served`, `not-found`, `sync`), WARNING (`denied`), ERR (`error`)
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `stop-run` |
+| RESULT | string | `served`, `denied` (auth hook refused), `not-found`, `sync` (not an async run) or `error` |
+| USER | string | Always `(none)` |
+| IP | string | Source IP of the caller |
+| REQID | hex | The run being stopped |
+| SUBMITTER | string | Username recorded when the run was submitted, or `(none)` |
+
+```
+ACTION=stop-run IP=192.0.2.9 REQID=a1b2c3d4e5f60001 RESULT=served SUBMITTER=alice USER=(none)
+```
+
+### stop
+
+Emitted for each host of a stop. On the agent (`POST /stop/<reqid>`), INFO or,
+for a reqid that is not the calling dispatcher's, WARNING, with `PEER`,
+`DISPATCHER`, `REQID` and `RESULT` (`stopped`, `stopping`, `finished` or
+`unknown`; `unknown` also covers another dispatcher's run). On the dispatcher
+(`ced stop`, the API), one line per host with `TARGET`, `STATUS` (the same
+values, or `unsupported` for an agent without stop), `RTT` and `REQID`; a
+transport failure is ERR with `ERROR`. A run the agent stops also logs
+`ACTION=run-stopped REASON=requested` (WARNING) on the agent.
+
+```
+ACTION=stop DISPATCHER=ctrl-exec REQID=a1b2c3d4e5f60001 RESULT=stopped PEER=192.0.2.1
+```
+
 ### run-store-fail
 
 Emitted when the result of a `/run` operation cannot be written to the

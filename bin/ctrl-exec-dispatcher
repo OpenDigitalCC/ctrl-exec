@@ -33,6 +33,8 @@ our $VERSION = 'UNINSTALLED';
 my $CONFIG_PATH;
 my $PAIR_PORT   = 7444;
 my $API_ERROR;    # T-080: why a usable-looking API socket did not answer
+# T-125: a host's stop outcome that counts as success for `stop`'s exit status.
+my %STOP_OK = map { $_ => 1 } qw(stopped finished);
 our $PAIRING_PIDFILE = '/var/lib/ctrl-exec/pairing-mode.pid';
 
 main() unless caller;
@@ -83,6 +85,7 @@ sub main {
         'run'               => \&mode_run,
         'status'            => \&mode_status,
         'wait'              => \&mode_wait,
+        'stop'              => \&mode_stop,
         'ping'              => \&mode_ping,
         'audit'             => \&mode_audit,
         'pairing-mode'      => \&mode_pairing,
@@ -465,6 +468,55 @@ sub mode_wait ($opts, $reqid = undef) {
     exit 2 unless $record->{complete};
     my $any_fail = grep { _host_failed($_) } values %{ $record->{hosts} };
     exit($any_fail ? 1 : 0);
+}
+
+# Stop an async run on every host it is still running on (T-125). Each agent
+# checks that this dispatcher submitted the run. Exit 0 when every host was
+# stopped or had already finished; 1 when any host could not be (unknown,
+# unsupported - an agent older than stop - or error), or the reqid is unknown.
+# Sync runs end at their deadline and are refused here.
+sub mode_stop ($opts, $reqid = undef) {
+    die "Usage: ctrl-exec-dispatcher stop <reqid>\n" unless $reqid;
+
+    _require_readable_key();
+    my $config = _load_config();
+    my $out = eval {
+        Exec::RunStore::stop(reqid => $reqid, config => $config, port => $opts->{port});
+    };
+    unless ($out) {
+        if ($opts->{json}) {
+            print encode_json({ ok => 0, error => 'not found', reqid => $reqid }), "\n";
+        }
+        else {
+            print STDERR "No such request: $reqid\n";
+        }
+        exit 1;
+    }
+
+    if ($out->{sync}) {
+        my $why = "Request $reqid is a sync run: only async runs are stopped by reqid;"
+                . " a sync run ends at its deadline (--timeout / run_deadline).";
+        if ($opts->{json}) { print encode_json({ ok => 0, error => $why, reqid => $reqid }), "\n" }
+        else               { print STDERR "$why\n" }
+        exit 1;
+    }
+
+    my $stop = $out->{stop};
+    my $bad  = grep { !$STOP_OK{ $_->{status} // '' } } values %$stop;
+
+    if ($opts->{json}) {
+        print encode_json({ ok => ($bad ? 0 : 1), %{ $out->{record} }, stop => $stop }), "\n";
+    }
+    else {
+        printf "Stop %s\n", $reqid;
+        for my $host (sort keys %$stop) {
+            my $s = $stop->{$host};
+            printf "==> %s  [%s]\n", $host, $s->{status};
+            print "    $s->{error}\n" if defined $s->{error};
+        }
+        _format_status($out->{record});
+    }
+    exit($bad ? 1 : 0);
 }
 
 sub mode_ping ($opts, @hosts) {
@@ -1627,6 +1679,11 @@ Modes:
   wait <reqid> [--timeout <n>]
                              Poll an async run until complete (default 300s);
                              exit 0 all-ok, 1 some failed, 2 timed out
+  stop <reqid>               Stop an async run on every host it is still
+                             running on (TERM, the run's grace, KILL); a
+                             stopped host is done, exit -1, stopped. Async
+                             runs only: a sync run ends at its deadline.
+                             Exit 1 if any host could not be stopped
   ping <host>[:<port>] [<host>...]
                              Test mTLS connectivity to hosts
   audit [<host>...]          What this dispatcher can run on each agent

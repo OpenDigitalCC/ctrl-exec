@@ -121,7 +121,8 @@ sub load ($reqid, $runs_dir = undef) {
 #                connect to a resolved IP/port while keying by registry name)
 #
 # Per-host transitions when fetched:
-#   done    -> terminal, with exit/stdout/stderr
+#   done    -> terminal, with exit/stdout/stderr (and stopped / timed_out when
+#              the run was stopped, with the reason in error)
 #   running -> still pending (re-fetched next time)
 #   unknown -> expired (the agent purged the result, or never held it)
 #   error   -> transient fetch failure; status kept, fetch_error annotated
@@ -167,6 +168,11 @@ sub aggregate (%opts) {
                     # Confidential output (T-053) is returned by this call
                     # only; the record written below leaves it out.
                     ($f->{output_confidential} ? (output_confidential => JSON::true) : ()),
+                    # A run the agent stopped (T-125) or timed out (T-124) says so.
+                    ($f->{stopped}   ? (stopped   => JSON::true) : ()),
+                    ($f->{timed_out} ? (timed_out => JSON::true) : ()),
+                    (($f->{stopped} || $f->{timed_out}) && defined $f->{error}
+                        ? (error => $f->{error}) : ()),
                 );
             }
             elsif ($st eq 'running') {
@@ -188,6 +194,57 @@ sub aggregate (%opts) {
     _summarise($record);
     _write($runs_dir, $reqid, $record);
     return $record;
+}
+
+# Stop an async run on the hosts it is still running on (T-125): POST
+# /stop/<reqid> to every host whose state is pending (accepted or running),
+# then re-fetch the run (aggregate) so the stored record shows each host's
+# outcome - a stopped host is done with exit -1 and a stopped marker, the
+# output written until then kept. Hosts already finished, refused or expired
+# are not contacted. Sync runs are not stoppable here: their deadline (T-124)
+# covers them.
+#
+# Takes the same opts as aggregate(). Returns undef if there is no such reqid,
+# else { record => $aggregated, stop => { $host => { status, error? } } } where
+# a host's status is stopped | stopping | finished | unknown | unsupported |
+# error (Exec::Engine::stop_all), or not-running for a host with nothing to
+# stop; and sync => 1 when the run was a sync one (nothing done).
+sub stop (%opts) {
+    my $reqid    = $opts{reqid}  or croak "reqid required";
+    my $config   = $opts{config} or croak "config required";
+    my $runs_dir = $opts{runs_dir} // $DEFAULT_RUNS_DIR;
+    my $resolver = $opts{resolver} // \&_default_resolver;
+
+    my $record = load($reqid, $runs_dir) or return;
+    return { record => $record, stop => {}, sync => 1 }
+        unless ($record->{mode} // '') eq 'async';
+
+    my %stop;
+    my @pending;
+    for my $host (sort keys %{ $record->{hosts} }) {
+        my $st = $record->{hosts}{$host}{status} // '';
+        if    ($PENDING{$st}) { push @pending, $host }
+        elsif ($st eq 'done') { $stop{$host} = { status => 'finished' } }
+        else                  { $stop{$host} = { status => 'not-running', error => "host state is '$st'" } }
+    }
+
+    if (@pending) {
+        my @entries = map { { name => $_, target => $resolver->($_) } } @pending;
+        my $stopped = Exec::Engine::stop_all(
+            hosts  => \@entries,
+            config => $config,
+            reqid  => $reqid,
+            ($opts{port} ? (port => $opts{port}) : ()),
+        );
+        for my $s (@$stopped) {
+            my $host = $s->{host} // next;
+            $stop{$host} = { status => $s->{status} // 'error',
+                             (defined $s->{error} ? (error => $s->{error}) : ()) };
+        }
+    }
+
+    my $updated = aggregate(%opts) // $record;
+    return { record => $updated, stop => \%stop };
 }
 
 # Whether a per-host result carries the agent's confidential-output marker.

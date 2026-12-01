@@ -34,7 +34,7 @@ has request timeouts. Use it before writing `curl` calls; see PLUGINS.md.
 
 Endpoints: `GET /`, `GET /health`, `POST /ping`, `POST /run`,
 `GET /discovery`, `POST /discovery`, `GET /status/{reqid}`,
-`GET /openapi.json`, `GET /openapi-live.json`.
+`POST /stop/{reqid}`, `GET /openapi.json`, `GET /openapi-live.json`.
 
 The server listens on `api_bind`:`api_port` (default 127.0.0.1:7445), on a
 unix socket (`api_socket`, mode 0660, group `api_socket_group`), or on both;
@@ -97,6 +97,7 @@ endpoints and spec URLs programmatically.
     { "method": "GET",  "path": "/discovery"         },
     { "method": "POST", "path": "/discovery"         },
     { "method": "GET",  "path": "/status/{reqid}"    },
+    { "method": "POST", "path": "/stop/{reqid}"      },
     { "method": "GET",  "path": "/openapi.json"      },
     { "method": "GET",  "path": "/openapi-live.json" }
   ]
@@ -365,6 +366,34 @@ would have to be stored to be fetched later); that host is reported with
 `status` `error` and the reason in `error`. Run such scripts synchronously.
 The calling programme controls the polling cadence; there is no push or
 callback. The CLI `ced wait <reqid>` implements this poll loop.
+
+---
+
+### `POST /stop/{reqid}`
+
+Stops an asynchronous run (`"async": true` on `/run`) on every host it is
+still running on. Each agent stops the script's process group with SIGTERM,
+then SIGKILL after the run's grace (the `run_deadline_grace` it was submitted
+with when it had a deadline, else 5 seconds). A stopped host is recorded `done` with `exit` -1,
+`stopped: true`, `error` "stopped by request" and the output written until
+then. No body is needed.
+
+The reply is the run record as `GET /status/{reqid}` returns it, after the
+stop, plus `stop`: the outcome per host, one of `stopped`, `stopping` (asked;
+the agent's final result is not written yet - poll `/status`), `finished`
+(already ended; nothing stopped), `unknown` (the agent has no such run:
+purged, or another dispatcher's), `unsupported` (an agent older than 0.14.14,
+which has no stop), `not-running` (the host never ran it) or `error`.
+
+Authorisation is `/status`'s: the auth hook is called with action `stop`, the
+`reqid` and the recorded submitter (`ENVEXEC_ACTION=stop`, `ENVEXEC_REQID`,
+`ENVEXEC_SUBMITTER`), so it can allow only the submitter; a denial is a 404,
+as for `/status`, so the reqid's existence is not disclosed. On the agent only
+the dispatcher that submitted the run can stop it.
+
+Response (not found or not allowed): 404. A sync run: 409
+`{ ok: false, error: "not an async run" }` - a sync run is not stopped by
+reqid; its deadline (`timeout`, `run_deadline`) ends it.
 
 ---
 

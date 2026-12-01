@@ -184,6 +184,55 @@ sub result_all (%opts) {
     return \@results;
 }
 
+# Stop an async run on one or more hosts in parallel (T-125). Each host is sent
+# POST /stop/<reqid>; the agent checks that this dispatcher submitted the run
+# and stops its process group (SIGTERM, the run's grace, SIGKILL). Same opts as
+# result_all().
+#
+# Returns arrayref of result hashrefs, status being one of:
+#   stopped      the run was stopped (the agent's record is final)
+#   stopping     asked; the agent's final record is not written yet
+#   finished     the run had already ended; nothing was stopped
+#   unknown      the agent has no such run for this dispatcher (never run
+#                there, purged, or another dispatcher's)
+#   unsupported  the agent is older than the stop endpoint
+#   error        transport or other failure, with error
+sub stop_all (%opts) {
+    my $hosts  = $opts{hosts}  or croak "hosts required";
+    my $config = $opts{config} or croak "config required";
+    my $reqid  = $opts{reqid}  or croak "reqid required";
+    my $port   = $opts{port}   // $DEFAULT_PORT;
+
+    croak "hosts must be an arrayref" unless ref $hosts eq 'ARRAY';
+
+    my $max_hosts = $opts{max_hosts} // 500;
+    croak "too many hosts (max $max_hosts)" if @$hosts > $max_hosts;
+
+    my @entries = map { [ _host_entry($_) ] } @$hosts;
+
+    my $max_par = $opts{max_parallel} // $config->{max_parallel} // 64;
+    my $fanned  = _fan_out(\@entries, $max_par, sub ($name, $target) {
+        my ($host, $hport) = parse_host($target, $port);
+        return _stop_one(
+            name   => $name,
+            host   => $host,
+            port   => $hport,
+            reqid  => $reqid,
+            config => $config,
+        );
+    });
+
+    my @results;
+    for my $f (@$fanned) {
+        my $result = $f->{result}
+            // { status => 'error', error => 'no response from child' . _lost($f), reqid => $reqid };
+        _canonicalise($result, $f->{name});
+        push @results, $result;
+    }
+
+    return \@results;
+}
+
 # Ping one or more hosts in parallel.
 #
 # Required opts:
@@ -883,6 +932,59 @@ sub _result_one (%opts) {
     });
 
     return $result;
+}
+
+sub _stop_one (%opts) {
+    my $host   = $opts{host};
+    my $port   = $opts{port};
+    my $config = $opts{config};
+    my $reqid  = $opts{reqid};
+
+    require Time::HiRes;
+    my $t0 = Time::HiRes::time();
+    my $ua = _build_ua($config, $opts{name});
+
+    my $resp = eval {
+        $ua->post(
+            "https://$host:$port/stop/$reqid",
+            'Content-Type' => 'application/json',
+            Content        => '{}',
+        );
+    };
+
+    my $rtt = sprintf '%.0fms', (Time::HiRes::time() - $t0) * 1000;
+    my %base = (host => $host, reqid => $reqid, rtt => $rtt);
+
+    my $decoded = $resp ? _json_hash($resp->content) : undef;
+
+    if ($@ || !$resp || !$resp->is_success) {
+        if ($resp && $resp->code == 404) {
+            # An agent with the stop endpoint answers an unknown reqid with
+            # status 'unknown'; an older agent has no such route at all.
+            my $st = ($decoded && ($decoded->{status} // '') eq 'unknown') ? 'unknown' : 'unsupported';
+            Exec::Log::log_action('INFO', {
+                ACTION => 'stop', TARGET => "$host:$port", STATUS => $st, RTT => $rtt, REQID => $reqid,
+            });
+            return { %base, status => $st,
+                     ($st eq 'unsupported' ? (error => 'this agent does not support stop (upgrade it)') : ()) };
+        }
+
+        my $err = _identity_error($ua) // _classify_error($resp, $@, $host, $port, $config);
+        Exec::Log::log_action('ERR', {
+            ACTION => 'stop', TARGET => "$host:$port", ERROR => $err, RTT => $rtt, REQID => $reqid,
+        });
+        return { %base, status => 'error', error => $err };
+    }
+
+    unless ($decoded && defined $decoded->{stop}) {
+        return { %base, status => 'error', error => 'invalid response from the agent' };
+    }
+
+    Exec::Log::log_action('INFO', {
+        ACTION => 'stop', TARGET => "$host:$port", STATUS => $decoded->{stop}, RTT => $rtt, REQID => $reqid,
+    });
+    return { %base, status => $decoded->{stop},
+             (defined $decoded->{error} ? (error => $decoded->{error}) : ()) };
 }
 
 sub _ping_one (%opts) {

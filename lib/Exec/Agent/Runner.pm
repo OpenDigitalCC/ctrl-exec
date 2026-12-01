@@ -55,6 +55,9 @@ use Exec::Auth          qw();   # valid_caller_name
 #                     watch   => a handle (the caller's connection) that
 #                               becomes readable when the caller has gone; the
 #                               run is then stopped the same way
+#                     stop_check => a coderef polled while the run is going
+#                               (T-125); when it returns true the run is
+#                               stopped the same way (stopped => 'requested')
 #   $path         - the script's PATH (T-074): Exec::Agent::Config::script_path
 #                   of the agent's config; default DEFAULT_SCRIPT_PATH, the
 #                   fixed PATH. Never taken from the request.
@@ -67,7 +70,8 @@ use Exec::Auth          qw();   # valid_caller_name
 #   exit  0+    script exit code
 #   exit  126   killed by signal or exec failed
 #   exit  -1    fork or pipe failure (error in stderr), or the run was
-#               stopped: then also stopped => 'deadline' | 'caller-gone', and
+#               stopped: then also stopped => 'deadline' | 'caller-gone' |
+#               'requested', and
 #               stdout/stderr hold what the script wrote before it ended
 sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef, $in = undef,
                 $path = undef) {
@@ -111,10 +115,11 @@ sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef,
     $extra_env{ENVEXEC_CALLER_NAME} = $in->{caller_name}
         if Exec::Auth::valid_caller_name($in->{caller_name});
 
-    my %stop = (stop_at => $in->{stop_at}, grace => $in->{grace}, watch => $in->{watch});
+    my %stop = (stop_at => $in->{stop_at}, grace => $in->{grace}, watch => $in->{watch},
+                stop_check => $in->{stop_check});
     my $result = _run_forked($script_path, $args, $stdin_data, \%extra_env, $timeout,
                              $path // Exec::Agent::Config::DEFAULT_SCRIPT_PATH,
-                             (defined $stop{stop_at} || $stop{watch}) ? \%stop : undef);
+                             (defined $stop{stop_at} || $stop{watch} || $stop{stop_check}) ? \%stop : undef);
     # The directory goes whether the script exited, was killed by a signal or
     # failed to start.
     remove_tree($fields_dir) if defined $fields_dir;
@@ -198,6 +203,9 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path, 
 # (setsid) can hold the pipes open, and must not hold the run with them.
 use constant KILL_DRAIN => 1;
 
+# Seconds between looks at a stop_check (T-125).
+use constant STOP_POLL => 0.2;
+
 # The grace (seconds between SIGTERM and SIGKILL) when none is given.
 use constant DEFAULT_GRACE => 5;
 
@@ -214,6 +222,7 @@ sub _stop_group ($stop, $reason) {
 
 # The text a stopped run reports as its error (T-124).
 sub stopped_error ($reason, $deadline = undef) {
+    return 'stopped by request' if $reason eq 'requested';
     return $reason eq 'deadline'
         ? 'stopped at the deadline' . (defined $deadline ? " (${deadline}s)" : '')
         : 'stopped: the caller disconnected';
@@ -303,7 +312,8 @@ sub _write_stdin ($fh, $data, $timeout = undef) {
 # decodes executor output the same way.
 # Read two pipes to EOF concurrently (select), returning both decoded as UTF-8.
 # With $stop (T-124: stop_at, grace, watch, pid) the run is stopped at stop_at
-# or when watch becomes readable: SIGTERM to the group, SIGKILL after the
+# or when watch becomes readable, or when stop_check says so (polled every
+# STOP_POLL seconds): SIGTERM to the group, SIGKILL after the
 # grace, and reading ends KILL_DRAIN seconds after that whatever still holds
 # the pipes. $stop->{stopped} then says why.
 sub _slurp_pair_utf8 ($out_fh, $err_fh, $stop = undef) {
@@ -316,12 +326,17 @@ sub _slurp_pair_utf8 ($out_fh, $err_fh, $stop = undef) {
     $sel->add($watch) if $watch;
     my $phase = 'run';
     my $due   = $stop ? $stop->{stop_at} : undef;
+    my $check = $stop ? $stop->{stop_check} : undef;
     while ($open) {
+        if ($check && $phase eq 'run' && $check->()) {
+            ($phase, $due) = _stop_group($stop, 'requested');
+        }
         my $wait;
         if (defined $due) {
             $wait = $due - Time::HiRes::time();
             $wait = 0 if $wait < 0;
         }
+        $wait = STOP_POLL if $check && $phase eq 'run' && (!defined $wait || $wait > STOP_POLL);
         my @ready = $sel->can_read($wait);
         if (!@ready && defined $due && Time::HiRes::time() >= $due) {
             if    ($phase eq 'run')  { ($phase, $due) = _stop_group($stop, 'deadline') }

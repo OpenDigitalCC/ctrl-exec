@@ -864,6 +864,20 @@ Run deadline and process groups (T-124)
   of the connection it arrived on, which the agent's uid (`SO_PEERCRED`)
   opened.
 
+Stopping an async run (T-125)
+: `POST /stop/<reqid>` on the agent has the same gate as `/result`: the
+  trusted-serial check, then a lookup in the calling dispatcher's own run
+  namespace and the owner check. Another trusted dispatcher's reqid is
+  answered `404 unknown`, exactly as a reqid that never existed, and nothing
+  is stopped. The agent signals no process by number: the stop is a marker
+  file beside the run's own record, which the detached job (the agent's own
+  process, the parent of the script) looks for and answers by stopping its
+  script's process group, so there is no pid that could have been reused. The
+  API checks the stop through the auth hook (action `stop`, with the reqid and
+  recorded submitter, denied as 404 as for `/status`). Sync runs and the
+  executor path are unchanged: a stop reaches only runs the agent started
+  itself and records, and async runs are not available under the executor.
+
 Token logging
 : Tokens are never logged by the dispatcher or the agent. They appear in the
   hook's environment and in JSON stdin. Do not log environment variables within
@@ -1406,6 +1420,7 @@ limitations, Docker-specific notes), see SECURITY-OPERATIONS.md.
 | Lateral reconnaissance via capabilities | `/capabilities` restricted to the trusted-dispatcher map (per-dispatcher serial); hard deny on unknown serial; re-pair to activate |
 | Privilege map read by the wrong party (`/audit`) | Same trusted-serial gate as `/capabilities`, plus the agent hook's own action `audit`; each dispatcher sees only the scripts it may run; no secrets in the reply |
 | Script execution by non-current dispatcher cert | `/run`, `/ping`, and `/result` restricted to the trusted-dispatcher map (per-dispatcher serial); hard deny on unknown serial |
+| Cross-dispatcher stop of a run | `POST /stop/<reqid>` has `/result`'s gate: owner-scoped lookup, `404 unknown` to other dispatchers, nothing stopped (`ACTION=stop RESULT=unknown`) |
 | Cross-dispatcher result disclosure | Runs partitioned per owner; `GET /result/<reqid>` owner-gated, `404 unknown` to other dispatchers (`result-deny`, REASON=not-owner) |
 | Compromised dispatcher (or AI driving its API) | Bounded by each agent to the allowlisted, profiled and audited action set; cannot extend the allowlist, edit hook/config/trust, or erase audit |
 | RCE in the agent front-end (network-facing code) | Privilege separation: the front-end is unprivileged; only the small executor can act, and it runs only allowlisted scripts under their pinned profiles (re-derived from its own root-owned config) |

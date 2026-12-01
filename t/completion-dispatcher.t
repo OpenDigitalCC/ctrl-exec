@@ -34,7 +34,7 @@ sub complete {
     return [ sort grep { length } split /\n/, $out ];
 }
 
-my @modes = qw(run status wait ping audit pairing-mode list-requests approve deny ca-fingerprint
+my @modes = qw(run status wait stop ping audit pairing-mode list-requests approve deny ca-fingerprint
     setup-ca setup-ctrl-exec list-agents edit-agent list-locks rotate-cert
     serial-status unpair maintain doctor);
 
@@ -70,6 +70,9 @@ is_deeply(complete(words => ['ced', 'list-agents', '--ta']), ['--tags'], 'list-a
 is_deeply(complete(words => ['ced', 'doctor', '--f']), ['--fix'], 'doctor --fix');
 is_deeply(complete(words => ['ced', 'doctor', '--b']), ['--brief'], 'doctor --brief');
 is_deeply(complete(words => ['ced', 'wait', 'r1', '--ti']), ['--timeout'], 'wait --timeout');
+is_deeply(complete(words => ['ced', 'st']), [qw(status stop)], 'stop is a mode (T-125)');
+is_deeply(complete(words => ['ced', 'stop', '--']), [qw(--config --json --port --token --username --version)],
+    'stop takes the global options only');
 is_deeply(complete(words => ['ced', 'approve', 'r1', '--lookup-by', '']), [qw(hostname ip)],
     '--lookup-by values');
 is_deeply(complete(words => ['ced', 'approve', 'r1', '--lookup-by', 'i']), ['ip'], '--lookup-by prefix');
