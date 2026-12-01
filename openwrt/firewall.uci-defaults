@@ -14,10 +14,18 @@
 #
 # The rule names the zone wan, and fw4 prints "[!] Section ... option 'src'
 # specifies invalid value 'wan'" at every start on a router that has no such
-# zone: so the rule is added only when a zone named wan exists.
+# zone: so the rule is added only when a firewall zone (a section of type zone)
+# named wan exists.
+# True when the firewall has a ZONE named wan: a section of type zone whose
+# name option is 'wan' (not a rule or redirect that happens to be called wan).
+has_wan_zone() {
+    fw_show=$(uci -q show firewall)
+    zone_names=$(printf '%s\n' "$fw_show" | sed -n "s/^\(firewall\.[^.]*\)=zone$/\1.name='wan'/p")
+    [ -n "$zone_names" ] && printf '%s\n' "$fw_show" | grep -qxF "$zone_names"
+}
 [ "${PKG_UPGRADE}" = "1" ] && exit 0
 uci -q show firewall | grep -q "\.name='Allow-ctrl-exec-agent'" && exit 0
-uci -q show firewall | grep -q "^firewall\.[^.]*\.name='wan'$" || exit 0
+has_wan_zone || exit 0
 uci -q batch > /dev/null <<'EOF'
 set firewall.ctrl_exec_agent=rule
 set firewall.ctrl_exec_agent.name='Allow-ctrl-exec-agent'

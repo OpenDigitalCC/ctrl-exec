@@ -576,6 +576,14 @@ run_tests() {
 
 # --- OpenWRT firewall ---
 
+# True when the firewall has a ZONE named wan: a section of type zone whose
+# name option is 'wan' (not a rule or redirect that happens to be called wan).
+has_wan_zone() {
+    fw_show=$(uci -q show firewall)
+    zone_names=$(printf '%s\n' "$fw_show" | sed -n "s/^\(firewall\.[^.]*\)=zone$/\1.name='wan'/p")
+    [ -n "$zone_names" ] && printf '%s\n' "$fw_show" | grep -qxF "$zone_names"
+}
+
 # On OpenWRT, inbound TCP 7443 must be opened via UCI so the rule survives
 # fw4 restarts and reboots. A uci-defaults script is written and optionally
 # run immediately. The script self-removes after running.
@@ -594,15 +602,20 @@ install_openwrt_firewall() {
         info "OpenWRT: firewall rule Allow-ctrl-exec-agent already exists - left as it is."
         return 0
     fi
-    if ! uci -q show firewall 2>/dev/null | grep -q "^firewall\.[^.]*\.name='wan'$"; then
+    if ! (has_wan_zone) 2>/dev/null; then
         OPENWRT_NO_WAN=true
         info "OpenWRT: no wan zone in the firewall - no rule for port 7443 added."
         return 0
     fi
     cat > "$uci_defaults" << 'EOF'
 #!/bin/sh
+has_wan_zone() {
+    fw_show=$(uci -q show firewall)
+    zone_names=$(printf '%s\n' "$fw_show" | sed -n "s/^\(firewall\.[^.]*\)=zone$/\1.name='wan'/p")
+    [ -n "$zone_names" ] && printf '%s\n' "$fw_show" | grep -qxF "$zone_names"
+}
 uci -q show firewall | grep -q "\.name='Allow-ctrl-exec-agent'" && { rm -f /etc/uci-defaults/99-ctrl-exec-agent; exit 0; }
-uci -q show firewall | grep -q "^firewall\.[^.]*\.name='wan'$" || { rm -f /etc/uci-defaults/99-ctrl-exec-agent; exit 0; }
+has_wan_zone || { rm -f /etc/uci-defaults/99-ctrl-exec-agent; exit 0; }
 uci set firewall.ctrl_exec_agent=rule
 uci set firewall.ctrl_exec_agent.name='Allow-ctrl-exec-agent'
 uci set firewall.ctrl_exec_agent.src='wan'
