@@ -18,6 +18,7 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 - **Added** the dispatcher container takes `LOG_DEST` (`stderr` or `file:/absolute/path`) for the API's log lines, so the request ids are visible in `docker logs` with no syslog daemon; unset keeps syslog. (T-118, R-046)
 - **Fixed** the dispatcher container's entrypoint fixes the owner and mode of the `/var/lib/ctrl-exec` mount root as well as the four directories under it, so a bind mount made on the host no longer leaves the registry unreadable. (T-118, R-046)
 - **Changed** `docs/DOCKER.md` says `ced run` and `ced ping` inside the container reach the auth hook as caller `cli`, and its example hook allows it. (T-118, R-046)
+- **Fixed** an unreadable registry directory is reported as unreadable by the listing paths too, never as an empty registry: `ced list-agents` prints "cannot read the agent registry <path>" and exits 1, and the API's discovery and OpenAPI listing answer 500 `registry unreadable`; a registry directory that does not exist yet is still empty. (T-118, R-046)
 
 ## 0.14.11 — the dispatcher checks which agent it is talking to
 

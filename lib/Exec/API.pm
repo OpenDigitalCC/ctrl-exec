@@ -677,7 +677,7 @@ sub _handle_discovery ($conn, $peer, $body, $config) {
 
     # Default to all registered agents
     unless (ref $hosts eq 'ARRAY' && @$hosts) {
-        $hosts = Exec::Registry::list_hostnames();
+        $hosts = _hostnames_or_500($conn) or return;
     }
 
     unless (@$hosts) {
@@ -778,7 +778,7 @@ sub _handle_openapi_live ($conn, $peer, $config) {
         return;
     }
 
-    my $hostnames = Exec::Registry::list_hostnames();
+    my $hostnames = _hostnames_or_500($conn) or return;
 
     my $results = [];
     if (@$hostnames) {
@@ -1002,6 +1002,17 @@ sub _send_auth_denied ($conn, $auth, $config) {
         ok => JSON::false,
         %{ Exec::Auth::deny_fields($auth, $config) },
     });
+}
+
+# The registered host names, or a 500 "registry unreadable" sent and false when the
+# registry cannot be read (T-118): never an empty list for an unreadable one.
+sub _hostnames_or_500 ($conn) {
+    my $names = eval { Exec::Registry::list_hostnames() };
+    return $names if $names;
+    my $msg = $@ =~ s/\n\z//r;
+    Exec::Log::log_action('ERR', { ACTION => 'registry', RESULT => 'unreadable', ERROR => $msg });
+    _send_error($conn, 500, 'registry unreadable', $msg);
+    return;
 }
 
 # Resolve a host list to dispatch targets, or send a 404 and return false. On

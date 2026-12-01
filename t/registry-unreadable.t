@@ -65,6 +65,25 @@ sub restore { my ($r) = @_; chmod 0755, "$r/mount", "$r/mount/agents"; chmod 064
     restore($r);
 }
 
+# --- list_agents / list_hostnames: unreadable is an error, missing is empty ---
+{
+    my $r = fixture();
+    my $dir = "$r/mount/agents";
+    is_deeply [ map { $_->{hostname} } @{ Exec::Registry::list_agents(registry_dir => $dir) } ], ['agent-01'], 'list_agents: readable';
+    is_deeply Exec::Registry::list_hostnames(registry_dir => $dir), ['agent-01'], 'list_hostnames: readable';
+    is_deeply Exec::Registry::list_agents(registry_dir => "$r/missing/agents"), [], 'list_agents: a missing registry is empty';
+    is_deeply Exec::Registry::list_hostnames(registry_dir => "$r/missing/agents"), [], 'list_hostnames: a missing registry is empty';
+    for my $mode (["mount root", "$r/mount"], ["directory", $dir]) {
+        chmod 0, $mode->[1];
+        for my $fn (qw(list_agents list_hostnames)) {
+            my $got = eval { Exec::Registry->can($fn)->(registry_dir => $dir) };
+            ok !defined $got, "$fn: the $mode->[0] unreadable is not an empty list";
+            like $@, qr/^cannot read the agent registry \Q$dir\E: /, "$fn: the $mode->[0] unreadable names the path";
+        }
+        restore($r);
+    }
+}
+
 # --- the API: 500 naming the path, and 404 for an unknown name ---
 {
     my @sent;
@@ -83,7 +102,18 @@ sub restore { my ($r) = @_; chmod 0755, "$r/mount", "$r/mount/agents"; chmod 064
     is $sent[0][1], 'unknown agent', 'API: "unknown agent"';
 }
 
-# --- ced ping/run: the same message on stderr, exit 1 ---
+# --- the API's listing paths answer as resolve does ---
+{
+    my @sent;
+    no warnings 'redefine';
+    local *Exec::API::_send_error = sub ($conn, $status, $error, $detail = undef) { push @sent, [$status, $error, $detail] };
+    local *Exec::Registry::list_hostnames = sub { die "cannot read the agent registry /x/agents: Permission denied\n" };
+    ok !Exec::API::_hostnames_or_500(undef), 'API listing: no names';
+    is_deeply \@sent, [[500, 'registry unreadable', 'cannot read the agent registry /x/agents: Permission denied']],
+        'API listing: 500 "registry unreadable" with the path';
+}
+
+# --- ced ping/run/list-agents: the same message on stderr, exit 1 ---
 {
     my $r = fixture();
     my $d = "$r/etc/ctrl-exec-dispatcher";
@@ -96,7 +126,9 @@ package RegistryHere;
 use Exec::Registry ();
 my $real = \&Exec::Registry::resolve_dispatch;
 { no warnings 'redefine';
-  *Exec::Registry::resolve_dispatch = sub { $real->($_[0], registry_dir => $ENV{CE_TEST_REGISTRY}) }; }
+  *Exec::Registry::resolve_dispatch = sub { $real->($_[0], registry_dir => $ENV{CE_TEST_REGISTRY}) };
+  my $real_la = \&Exec::Registry::list_agents;
+  *Exec::Registry::list_agents = sub { $real_la->(registry_dir => $ENV{CE_TEST_REGISTRY}) }; }
 1;
 PM
     spew("$d/ctrl-exec.conf", "cert = $d/dispatcher.crt\nkey = $d/dispatcher.key\nca = $d/ca.crt\n"
@@ -120,6 +152,12 @@ PM
         is $rc, 1, "ced $verb->[0]: exit 1";
         like $err, qr/cannot read the agent registry \Q$r\E\/mount\/agents/, "ced $verb->[0]: names the registry";
         unlike $err, qr/unknown agent/, "ced $verb->[0]: not 'unknown agent'";
+    }
+    {
+        my ($out, $err, $rc) = ced('list-agents');
+        is $rc, 1, 'ced list-agents: exit 1';
+        like $err, qr/cannot read the agent registry \Q$r\E\/mount\/agents/, 'ced list-agents: names the registry';
+        unlike $out, qr/No registered agents/, 'ced list-agents: not "No registered agents"';
     }
     restore($r);
     my ($out, $err, $rc) = ced('ping', 'nope');

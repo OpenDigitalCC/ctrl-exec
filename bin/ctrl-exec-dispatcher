@@ -647,6 +647,8 @@ sub mode_list_agents ($opts) {
     my $agents = eval { Exec::Registry::list_agents() };
     if ($@) {
         my $err = $@;
+        # T-118: the registry (or a record) is unreadable: name the path, exit 1.
+        if ($err =~ /^cannot read the agent (?:registry|record) /) { print STDERR "Error: $err"; exit 1 }
         if ($err =~ /Permission denied/i) {
             die "Cannot access agent registry: permission denied.\nTry: sudo ctrl-exec-dispatcher list-agents\n";
         }

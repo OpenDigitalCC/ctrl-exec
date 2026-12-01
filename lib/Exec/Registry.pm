@@ -257,6 +257,8 @@ sub update_agent_tags (%opts) {
 sub list_agents (%opts) {
     my $dir = $opts{registry_dir} // $REGISTRY_DIR;
 
+    # T-118: a registry that cannot be read is an error, not an empty list.
+    if (defined(my $why = unreadable_registry($dir))) { die "$why\n" }
     return [] unless -d $dir;
 
     my @agents;
@@ -515,6 +517,7 @@ sub tags_match ($tags, $want) {
 # requests, and an on-disk index adds a consistency burden.)
 sub list_hostnames (%opts) {
     my $dir = $opts{registry_dir} // $REGISTRY_DIR;
+    if (defined(my $why = unreadable_registry($dir))) { die "$why\n" }
     return [] unless -d $dir;
 
     opendir my $dh, $dir or croak "Cannot open registry dir '$dir': $!";
