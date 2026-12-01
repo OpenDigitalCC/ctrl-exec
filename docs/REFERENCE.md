@@ -2506,6 +2506,12 @@ Both binaries log structured key=value records to syslog under the
 API server under `ctrl-exec-api`, and the agent under `ctrl-exec-agent`. Scripts themselves
 may log under any tag they choose.
 
+Where there is no syslog daemon (a container), set `CTRL_EXEC_LOG` in the
+process's environment: `stderr` writes the lines to standard error (what
+`docker logs` shows), `file:/absolute/path` appends them to a file, one line
+each as `<time> <tag>[<pid>]: <LEVEL> ACTION=... `. Unset, or `syslog`, is the
+syslog behaviour above. See DOCKER.md for the dispatcher container's `LOG_DEST`.
+
 All log entries use the `ACTION=<name>` field to identify the event type.
 The full action catalogue — fields, priorities, example lines, and
 alerting guidance — is in LOGGING.md.

@@ -13,12 +13,31 @@ use Carp qw(croak);
 
 my $ident = 'ctrl-exec';
 my $opened = 0;
+my $dest   = 'syslog';    # syslog | stderr | file
+my $file;                  # the path, when $dest is file
 
 # Call once at startup: init('ctrl-exec-agent') or init('ctrl-exec-dispatcher')
+#
+# Where the lines go is syslog unless CTRL_EXEC_LOG says otherwise (a container
+# has no syslog daemon; T-118): "stderr" (docker logs carries it) or
+# "file:/absolute/path" (appended, one line per entry). Anything else is
+# reported once on stderr and syslog is used.
 sub init ($program_name) {
     croak "program name required" unless $program_name;
     $ident = $program_name;
-    openlog($ident, 'pid,ndelay', _LOG_DAEMON);
+    ($dest, $file) = ('syslog', undef);
+    my $want = $ENV{CTRL_EXEC_LOG};
+    if (defined $want && length $want && $want ne 'syslog') {
+        if ($want eq 'stderr') { $dest = 'stderr' }
+        elsif ($want =~ m{^file:(/.+)$}) { ($dest, $file) = ('file', $1) }
+        else {
+            warn "$ident: CTRL_EXEC_LOG '$want' is not syslog, stderr or"
+               . " file:/absolute/path - using syslog\n";
+        }
+    }
+    if ($dest eq 'syslog') {
+        openlog($ident, 'pid,ndelay', _LOG_DAEMON);
+    }
     $opened = 1;
 }
 
@@ -37,13 +56,33 @@ sub log_action ($level, $fields) {
         map { _kv($_, $fields->{$_}) }
         sort keys %$fields;
 
-    if ($opened) {
+    if ($opened && $dest eq 'syslog') {
         syslog($priority, '%s', $msg);
+    }
+    elsif ($opened) {
+        _write_line($level, $msg);
     }
     else {
         # Fallback: write to stderr if syslog not initialised
         warn "$ident: $msg\n";
     }
+}
+
+# One line to stderr or the log file: time, ident[pid], level, then the message
+# as syslog would carry it. A file that cannot be written falls back to stderr.
+sub _write_line ($level, $msg) {
+    my @t = gmtime;
+    my $line = sprintf '%04d-%02d-%02dT%02d:%02d:%02dZ %s[%d]: %s %s' . "\n",
+        $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0], $ident, $$, uc($level // 'INFO'), $msg;
+    if ($dest eq 'file') {
+        if (open my $fh, '>>', $file) {
+            print {$fh} $line;
+            close $fh;
+            return;
+        }
+        $line = "$ident: cannot write log file $file: $!\n" . $line;
+    }
+    print STDERR $line;
 }
 
 sub _kv ($k, $v) {
