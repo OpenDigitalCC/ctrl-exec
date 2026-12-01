@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.14 — (unreleased)
+## 0.14.14 — stop an async run
+
+Upgrading from 0.14.13: nothing to do. Dispatcher auth hooks that list the actions they allow refuse the new `stop` action until it is added.
 
 - **Added** `ced stop <reqid>` and the API's `POST /stop/{reqid}` stop an async run: each agent that still has it running ends the script's process group (SIGTERM, then SIGKILL after the run's grace, 5s unless it had a deadline) and records the host as done with exit -1, `stopped` and the output so far. Only the dispatcher that submitted the run can stop it, as for its result; the API asks the auth hook with the new action `stop`, as it does `status`. An agent older than this reports `unsupported`, per host. Sync runs end at their deadline. A dispatcher-side hook that lists the actions it allows refuses `stop` until it is added. (T-125)
 
