@@ -551,6 +551,24 @@ With `--json`, returns an array of objects with fields:
 `serial`
 : Truncated hex serial of the agent's current certificate.
 
+`agent_cn`
+: The subject CN the agent's certificate must carry: the dispatcher refuses
+  an agent presenting another, in the TLS handshake and before sending
+  anything (0.14.11; *Agent identity* in `SECURITY.md`). Recorded at pairing,
+  kept by `edit-agent --rename`, set by `edit-agent --agent-cn`. Absent on an
+  entry registered before 0.14.11 until the next connection to its agent
+  records it.
+
+`agent_cn_source`
+: How `agent_cn` was recorded: `pairing`, `operator` (`--agent-cn`),
+  `registry-name` (an entry from before 0.14.11 whose agent presented the
+  entry's name) or `first-use` (one whose agent presented another name,
+  trusted on first use - deprecated, removed in 0.15.0; `doctor` lists these).
+
+In the text listing, a suffix `agent_cn=<cn>` shows a certificate name other
+than the entry's name (with `(first use)` when recorded that way), and
+`agent_cn=unrecorded` an entry not yet recorded.
+
 ---
 
 ### edit-agent
@@ -564,12 +582,21 @@ ced edit-agent <name> --ip 10.0.0.42
 ced edit-agent <name> --agent-port 7450 --lookup-by ip
 ced edit-agent old-name --rename new-name
 ced edit-agent <name> --read-timeout 900
+ced edit-agent <name> --agent-cn agent-01.example.com
 ```
 
 `--rename <new-name>`
 : Move the registry entry to a new canonical name. Fails if the new name is
   already in use or is not a valid name (letters, digits, `.`, `-`, `_`;
-  must start with a letter or digit).
+  must start with a letter or digit). The recorded `agent_cn` is kept: the
+  agent's certificate still carries its old name.
+
+`--agent-cn <cn>`
+: The certificate name (subject CN) this agent must present (0.14.11). Use it
+  when a connection is refused with `certificate name <cn> does not match
+  agent <name>` and `<cn>` is the right agent, or to confirm an identity
+  `doctor` reports as recorded by first use. Recorded with
+  `agent_cn_source operator`. 1-255 printable characters.
 
 `--ip <addr>`
 : Update the stored address used when `lookup_by = ip`.
@@ -597,7 +624,8 @@ ced edit-agent <name> --read-timeout 900
 
 `--json` prints the updated record. The agent's certificate is unaffected;
 renaming or re-addressing does not require the agent to re-pair, since mTLS
-validates the certificate against the CA rather than the connect address.
+validates the certificate against the CA and its name against the recorded
+`agent_cn`, not against the connect address or the entry's name.
 
 ---
 
@@ -847,7 +875,7 @@ Checks (the `check` id in `--json` in brackets):
 | CA and certificate | a fresh install with neither (note, `not-set-up`); `ca.crt` or the dispatcher certificate missing (problem, `ca-cert`, `dispatcher-cert`); the certificate expired or due and not rotated, within 30 days or `cert_renewal_days` (problem, `dispatcher-cert-expiry`); the certificate has no Authority Key Identifier (issued before 0.14 on an OpenSSL 1.1 host), so an agent that also trusts another CA with this CA's name refuses it - fix `rotate-cert` (note, `dispatcher-cert-no-aki`; see *Two CAs with one name* under `request-pairing`) |
 | Auth hook | `auth_hook` names a missing or non-executable file, so every request is denied (problem, `auth-hook-missing`, `auth-hook-not-executable`); the hook allows everything - after comments, nothing but `exit 0`, as the shipped example (problem, `auth-hook-allow-all`) |
 | API listener | settings `ctrl-exec-api` refuses (problem, `api-config`, with its reason); `api_socket` absent (note, `api-socket-absent`: the API is not running); the socket wider than 0660, or not in `api_socket_group` (problem, `api-socket-mode`, `api-socket-group`) |
-| Registry | an agent paired keeping a certificate another dispatcher's CA issued (`approve` pinned the CA), expiring within 30 days: this dispatcher never renews it (problem, `agent-cert-pinned-expiry`); any other agent whose certificate has expired (problem, `agent-cert-expired`) |
+| Registry | an agent paired keeping a certificate another dispatcher's CA issued (`approve` pinned the CA), expiring within 30 days: this dispatcher never renews it (problem, `agent-cert-pinned-expiry`); any other agent whose certificate has expired (problem, `agent-cert-expired`); an entry whose certificate name (`agent_cn`) is not yet recorded - registered before 0.14.11, recorded at the next connection (note, `agent-identity-unrecorded`); an entry whose `agent_cn` was trusted on first use, deprecated and removed in 0.15.0 - check it is the agent, then confirm it with `edit-agent <name> --agent-cn <cn>` or re-pair (note, `agent-identity-first-use`) |
 | Certificate rotation | a rotation interrupted before its new certificate was installed (problem, `rotation-unfinished`; `maintain` or `rotate-cert` finishes it); an agent that missed a rotation and refuses this dispatcher: `stale` (the overlap window closed), or `pending` with no previous certificate kept to reach it with, as a rotation before 0.14 left it (problem, `agent-missed-rotation`; pair it again). An agent `pending` within the overlap window is retried automatically and not reported |
 
 `--fix` also makes the changes that cannot lose data or widen access, and

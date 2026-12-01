@@ -84,6 +84,23 @@ sub cn_from_path ($path) {
     return length $cn ? $cn : undef;
 }
 
+# As cn_from_path, for a certificate held in a PEM string.
+sub cn_from_pem ($pem) {
+    return unless defined $pem && length $pem;
+    return cn_from_path(_pem_tempfile($pem));
+}
+
+# The subject CN of a Net::SSLeay X509 handle (a peer certificate during the
+# handshake), or undef when it has none. Used where no openssl subprocess may
+# run: inside a TLS verify callback.
+sub x509_cn ($x509) {
+    return unless $x509;
+    require IO::Socket::SSL;   # loads and initialises Net::SSLeay
+    my $name = Net::SSLeay::X509_get_subject_name($x509) or return;
+    my $cn = Net::SSLeay::X509_NAME_get_text_by_NID($name, Net::SSLeay::NID_commonName());
+    return (defined $cn && length $cn) ? $cn : undef;
+}
+
 # The public key (PEM) of a certificate ('x509') or a certificate request
 # ('req') held in a PEM string, or undef. Two values are compared to tell
 # whether a certificate and a CSR carry the same key.

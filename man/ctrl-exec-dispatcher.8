@@ -110,6 +110,16 @@ An agent with a per-agent read timeout shows
 at the end of its line, and a
 .B read_timeout
 field in the JSON.
+An agent whose certificate name differs from its registry name shows
+.BI agent_cn= cn
+(and
+.B "(first use)"
+when trusted on first use), one not yet recorded
+.BR agent_cn=unrecorded ;
+the JSON has
+.B agent_cn
+and
+.BR agent_cn_source .
 .TP
 .BI "edit-agent " name
 Edit a registered agent without re-pairing:
@@ -125,6 +135,10 @@ sets the seconds to wait for that agent's response instead of the global
 (a positive whole number; anything else is refused;
 .B default
 removes it).
+.BI \-\-agent-cn " cn"
+sets the certificate name (subject CN) the agent must present; the
+dispatcher refuses any other in the TLS handshake, before sending anything.
+A rename keeps it.
 .TP
 .BI "unpair " hostname
 Remove a paired agent from the registry and log

@@ -45,6 +45,15 @@ my $DEFAULT_PORT = 7443;
 #   agent_ca     => $pem   the CA that issued the agent's certificate
 #   agent_ca_fpr => $hex   its SHA-256 fingerprint
 # A record written without them (an ordinary pairing, or a re-pair) has none.
+#
+# Optional agent identity (T-109):
+#   agent_cn        => $str   the subject CN of the agent's certificate, which
+#       the dispatcher requires the agent to present on every connection
+#       (Exec::Engine); defaults to the registry name when absent
+#   agent_cn_source => $str   how it was recorded: 'pairing', 'operator'
+#       (edit-agent --agent-cn), 'registry-name' (an older record whose agent
+#       presented its registry name) or 'first-use' (deprecated, see
+#       Exec::Engine::$IDENTITY_FIRST_USE)
 sub register_agent (%opts) {
     my $hostname = $opts{hostname} or croak "hostname required";
     valid_agent_name($hostname)
@@ -79,8 +88,38 @@ sub register_agent (%opts) {
         $record->{agent_ca}     = $opts{agent_ca};
         $record->{agent_ca_fpr} = $opts{agent_ca_fpr} // '';
     }
+    if (defined $opts{agent_cn} && length $opts{agent_cn}) {
+        valid_agent_cn($opts{agent_cn})
+            or croak "invalid agent_cn '$opts{agent_cn}'";
+        $record->{agent_cn}        = $opts{agent_cn};
+        $record->{agent_cn_source} = $opts{agent_cn_source} // 'pairing';
+    }
 
     write_atomic("$dir/$hostname.json", encode_json($record));
+}
+
+# Record the identity (certificate CN) of an agent whose record has none, under
+# the registry lock (T-109). Compare-and-set: a record that already carries an
+# agent_cn is left as it is. Returns the agent_cn the record holds afterwards
+# (the one given, or the one another process recorded first), or undef when
+# the agent is not registered.
+sub record_agent_cn (%opts) {
+    my $hostname = $opts{hostname} or croak "hostname required";
+    my $cn       = $opts{agent_cn};
+    croak "agent_cn required" unless defined $cn && length $cn;
+    my $dir      = $opts{registry_dir} // $REGISTRY_DIR;
+    my $path     = "$dir/$hostname.json";
+
+    return unless -f $path;
+    return _locked($dir, sub {
+        my $record = eval { decode_json(slurp($path)) } or return;
+        my $have = $record->{agent_cn};
+        return $have if defined $have && length $have;
+        $record->{agent_cn}        = $cn;
+        $record->{agent_cn_source} = $opts{source} // 'registry-name';
+        write_atomic($path, encode_json($record));
+        return $cn;
+    });
 }
 
 # Update serial tracking fields for an existing agent record.
@@ -352,6 +391,10 @@ sub remove_agent (%opts) {
 #   lookup_by => $str       'ip' | 'hostname' (normalised)
 #   read_timeout => $int|'default'  seconds to wait for this agent (positive
 #       integer, else croak); 'default' removes the field (global applies)
+#   agent_cn  => $str       the certificate CN this agent must present (T-109);
+#       recorded with agent_cn_source 'operator'
+# A rename keeps agent_cn: the agent's certificate is unchanged, so it still
+# presents the CN it was recorded with.
 sub edit_agent (%opts) {
     my $hostname = $opts{hostname} or croak "hostname required";
     my $dir      = $opts{registry_dir} // $REGISTRY_DIR;
@@ -375,6 +418,13 @@ sub edit_agent (%opts) {
                     or croak "invalid read_timeout '$opts{read_timeout}' - a positive whole number of seconds";
                 $record->{read_timeout} = int($opts{read_timeout});
             }
+        }
+
+        if (defined $opts{agent_cn}) {
+            valid_agent_cn($opts{agent_cn})
+                or croak "invalid agent certificate name '$opts{agent_cn}'";
+            $record->{agent_cn}        = $opts{agent_cn};
+            $record->{agent_cn_source} = 'operator';
         }
 
         my $new = $opts{new_name};
@@ -459,6 +509,14 @@ sub _norm_lookup_by ($v) {
 # reject a hostile agent-supplied hostname before it becomes a filename.
 sub valid_agent_name ($name) {
     return defined $name && $name =~ /^[A-Za-z0-9][A-Za-z0-9._-]*\z/;
+}
+
+# True when $v can be an agent certificate CN to record (T-109): a printable
+# string of 1-255 characters. Wider than valid_agent_name, since a CN recorded
+# from a certificate already in use (an older name such as 'host..') must be
+# accepted as it is.
+sub valid_agent_cn ($v) {
+    return defined $v && !ref $v && $v =~ /\A[\x21-\x7e](?:[\x20-\x7e]{0,253}[\x21-\x7e])?\z/ ? 1 : 0;
 }
 
 # True when $v is a usable per-agent read timeout: a positive whole number of

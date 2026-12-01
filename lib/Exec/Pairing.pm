@@ -548,6 +548,12 @@ sub approve_request (%opts) {
     # Extract cert expiry for the registry record
     my $expiry = _cert_expiry_from_pem($cert_pem);
 
+    # The identity the dispatcher requires this agent to present (T-109): the
+    # CN of the certificate it will use - the one just signed (its CSR's CN,
+    # the request's hostname), or the one it keeps, which another dispatcher
+    # issued under the name it was paired with there.
+    my $agent_cn = Exec::CertInfo::cn_from_pem($cert_pem);
+
     # Write approval response - the waiting child process reads this
     my $resp_file = "$pairing_dir/$reqid.approved";
     _write_file($resp_file, encode_json({
@@ -578,6 +584,8 @@ sub approve_request (%opts) {
                                 : ''),
         ($pin_ca ? (agent_ca     => $req->{agent_ca},
                     agent_ca_fpr => $req->{agent_ca_fpr}) : ()),
+        (defined $agent_cn && Exec::Registry::valid_agent_cn($agent_cn)
+            ? (agent_cn => $agent_cn, agent_cn_source => 'pairing') : ()),
     );
 
     $log_fn->({ ACTION => 'pair-approve', AGENT => $req->{hostname}, REQID => $reqid,
@@ -586,8 +594,8 @@ sub approve_request (%opts) {
 
     # Report exactly what was registered and how the dispatcher will reach it,
     # then how to change it without re-pairing. edit-agent only rewrites the
-    # registry record - dispatch auth is CA-based (the agent cert CN is not
-    # checked), so renaming or switching to IP needs no new certificate.
+    # registry record, and a rename keeps the recorded certificate CN (T-109),
+    # so renaming or switching to IP needs no new certificate.
     my $name = $req->{hostname};
     my $addr = ($lookup_by eq 'hostname') ? $name : ($ip // '?');
     print "Approved '$name' ($reqid). Cert delivered on next poll.\n";
@@ -595,6 +603,8 @@ sub approve_request (%opts) {
     print "$_\n" for kept_cert_lines($req, $pin_ca);
     printf "  Registered:  %s   lookup_by=%s   addr=%s:%s\n",
         $name, $lookup_by, $addr, ($port // '?');
+    print "  Certificate: $agent_cn (the name this agent must present)\n"
+        if defined $agent_cn && $agent_cn ne $name;
     print "  Registered by IP: $name does not resolve here.\n" if $by_ip_default;
     if (length($req->{source_ip} // '') || $req->{reverse_confirmed}) {
         print "  If this dispatcher cannot reach it by that, fix without re-pairing:\n";

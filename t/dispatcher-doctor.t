@@ -71,8 +71,11 @@ sub ids { return [ map { $_->{check} } @{ $_[0] } ] }
 
 sub agent_record {
     my ($x, $name, $expiry, %extra) = @_;
+    # As pairing writes it from 0.14.11, with the agent's certificate name
+    # (T-109; doctor's notes on entries without one are in engine-agent-identity.t).
     spew("$x->{root}/agents/$name.json", encode_json({ hostname => $name, ip => '192.0.2.1',
-        paired => '2026-01-01T00:00:00Z', expiry => $expiry, reqid => 'r', %extra }));
+        paired => '2026-01-01T00:00:00Z', expiry => $expiry, reqid => 'r',
+        agent_cn => $name, agent_cn_source => 'pairing', %extra }));
 }
 
 sub expiry_in_days {

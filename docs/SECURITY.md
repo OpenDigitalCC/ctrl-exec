@@ -94,6 +94,63 @@ that CA, pinned in that agent's registry entry at pairing (*Pairing with
 another dispatcher*, below). Only redundant instances of one dispatcher (HA)
 share a CA.
 
+### Agent identity (0.14.11)
+
+The CA check alone says only that the CA certified the agent, not that it is
+the agent the dispatcher meant: before 0.14.11 any agent holding a
+certificate from the same CA, answering at another agent's address (an
+address moved, a stale DNS name or registry `ip`), received that agent's runs
+- script, arguments, token, confidential input and caller name.
+
+From 0.14.11 the dispatcher also checks, on every connection to an agent, that
+the subject CN of the agent's certificate is the identity of the registry
+entry it addressed: the entry's `agent_cn`, or its name when the address is
+not a registry entry. The check runs in the TLS handshake (a verify callback,
+after the CA check), so an agent that fails it is sent nothing: the handshake
+is aborted before the request is written. Every connection goes through it -
+run (sync and async), async result fetch, ping and `maintain`, discovery
+(capabilities), the rotation broadcast and both renewal requests, from `ced`
+and the API alike. A refusal is the run's error, naming the entry and the
+certificate name, and is logged at ERR (`ACTION=agent-identity
+RESULT=refused`, with `AGENT`, `CN` and `REASON`); nothing falls back to
+sending.
+
+`agent_cn` is recorded at pairing - the CN of the certificate signed, which is
+the name the agent requested (`request-pairing --name` included), or of the
+certificate a keep-certificate agent keeps, which another dispatcher issued
+under the name it was paired with there. A rename (`edit-agent --rename`)
+keeps it: the certificate still carries it. Renewal binds the CSR to it, so a
+renamed agent renews (before 0.14.11 its renewal was refused). An operator
+sets it with `edit-agent <name> --agent-cn <cn>`.
+
+An entry registered before 0.14.11 has no `agent_cn`, and the registry held
+nothing that identified the agent's certificate, so its identity is recorded,
+in place, at the first connection to it:
+
+- the agent presents the entry's name (every agent paired, renewed or re-paired
+  under that name): recorded with no warning;
+- the agent presents another registered agent's name, or another entry's
+  recorded `agent_cn`: refused, never recorded - an address that has moved
+  between registered agents;
+- the agent presents another name (an agent renamed with `edit-agent
+  --rename`, or a keep-certificate agent paired under a name other than its
+  certificate's): **trusted on first use** - recorded (`agent_cn_source
+  first-use`) and logged at WARNING (`ACTION=agent-identity
+  RESULT=recorded-first-use`), then checked strictly like any other entry.
+
+Trust on first use is the one exposure left: a certificate holder from the same
+CA that is not registered here, at such an entry's address at that first
+connection, would get that run and be recorded (the real agent is then
+refused, which shows). It is what 0.14.10 did on every connection, now once.
+`ced doctor` lists every entry recorded by first use, to confirm with
+`edit-agent <name> --agent-cn <cn>` or re-pair, and every entry not yet
+recorded.
+
+**Trust on first use is deprecated and removed in 0.15.0.** From then on such
+an entry is refused with: `certificate name <cn> does not match agent <name>;
+if this is the right agent run: ced edit-agent <name> --agent-cn <cn> (or
+re-pair)`. The switch is `$Exec::Engine::IDENTITY_FIRST_USE`.
+
 In a container the same split holds: the API runs as the unprivileged
 `ctrl-exec` user and cannot read the CA key, which only root operations
 (`setup-ca`, `pairing-mode`, `approve`, `rotate-cert`, `maintain`) can. See
@@ -341,6 +398,10 @@ generating or protecting new key material.
 
 The dispatcher only renews certs for hosts in its registry. An agent that has
 been unpaired cannot receive a renewal.
+
+The renewal connection passes the agent identity check (*Agent identity*,
+above), and the CSR's CN must be the identity checked: the entry's `agent_cn`,
+else its name.
 
 
 ## Certificate Roles
@@ -1282,6 +1343,7 @@ limitations, Docker-specific notes), see SECURITY-OPERATIONS.md.
 | --- | --- |
 | Unauthenticated agent connection | mTLS on port 7443, both sides verify CA |
 | Rogue dispatcher connecting to agent | Agent verifies dispatcher cert against CA |
+| Another agent of the same CA answering at an agent's address | Dispatcher checks the certificate CN against the entry's recorded `agent_cn` in the TLS handshake, before sending anything (0.14.11); entries from before 0.14.11 trusted on first use (deprecated, removed in 0.15.0), never as another registered agent |
 | Pairing replay or misrouting | Nonce verified before cert storage |
 | Pairing CSR injection / social engineering | 6-digit pairing code verified by operator on both sides |
 | Pairing relay (man in the middle on the pairing port) | Verified pairing (`--dispatcher-fingerprint`): the agent refuses a listener whose certificate does not chain to the dispatcher's CA, or (0.14) is marked by that CA as an agent certificate, before sending its CSR. Without it, the v2 pairing code bound to the dispatcher certificate the agent saw; a relay shows mismatching codes (limits under *Pairing code verification*) |

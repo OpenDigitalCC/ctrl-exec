@@ -393,9 +393,11 @@ subtest 'B refuses this agent presenting a certificate from another CA' => sub {
     is $r->{status}, 'error', 'refused under the pinned CA' or diag explain $r;
 
     # Control: the same impostor under an entry with no pin is accepted, so the
-    # refusal above is the pin.
+    # refusal above is the pin. The entry records the impostor's certificate
+    # name (T-109): without it the impostor, presenting the name of another
+    # registered agent ($NAME), is refused by the identity check instead.
     Exec::Registry::register_agent(hostname => 'plain-entry', ip => '127.0.0.1',
-        registry_dir => $B->{config}{registry_dir});
+        agent_cn => $NAME, registry_dir => $B->{config}{registry_dir});
     $r = ping_from($B, 'plain-entry', "127.0.0.1:$iport");
     is $r->{status}, 'ok', 'an unpinned entry trusts B\'s own CA (control)' or diag explain $r;
 

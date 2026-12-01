@@ -236,10 +236,10 @@ sub sign_csr (%opts) {
     # self-signatures, confirm the CSR is self-consistent, and - when the caller
     # supplies expected_cn - bind the subject CN to that identity.
     # By design, pairing does NOT pass expected_cn (renewal does): at pairing the
-    # operator approves an unknown CSR after verifying a code + host/IP, and trust
-    # is keyed on the cert SERIAL and the out-of-band dispatcher_id, never the CN -
-    # so the CN is intentionally unconstrained there. If any future feature keys
-    # trust or attribution on the agent cert CN, bind it at pairing too.
+    # operator approves an unknown CSR after verifying a code + host/IP. The CN
+    # is the request's hostname (the agent makes both from one name), and the
+    # dispatcher records the signed certificate's CN as the identity it requires
+    # that agent to present from then on (T-109, Exec::Engine).
     _validate_csr($csr_path, $expected_cn);
 
     my $cert_tmp  = File::Temp->new(SUFFIX => '.crt', DIR => $ca_dir, UNLINK => 1);

@@ -255,6 +255,7 @@ sub _registry_checks ($config) {
             . ' agents were not checked.', 'sudo ctrl-exec-dispatcher doctor');
     }
     my $agents = eval { Exec::Registry::list_agents(registry_dir => $dir) } // [];
+    push @f, _identity_checks($agents);
     for my $a (@$agents) {
         my $h    = $a->{hostname} // '?';
         my $days = _days_left($a->{expiry});
@@ -277,6 +278,36 @@ sub _registry_checks ($config) {
                 . " $a->{expiry}, so this dispatcher can no longer reach it.",
                 "re-pair it: on $h: sudo ctrl-exec-agent request-pairing --dispatcher <this-host>,"
                 . ' then: sudo ctrl-exec-dispatcher approve <reqid>');
+        }
+    }
+    return @f;
+}
+
+# The agent identity each registry entry requires (T-109). An entry registered
+# before 0.14.11 has none until the dispatcher next connects to its agent; one
+# whose agent presented a name other than the entry's was recorded by trust on
+# first use, which is deprecated (Exec::Engine::$IDENTITY_FIRST_USE): review it.
+# Both are notes - the entries work.
+sub _identity_checks ($agents) {
+    require Exec::Engine;
+    no warnings 'once';
+    my $gone = $Exec::Engine::IDENTITY_FIRST_USE_REMOVED_IN;
+    my @f;
+    for my $a (@$agents) {
+        my $h  = $a->{hostname} // next;
+        my $cn = $a->{agent_cn};
+        if (!defined $cn || !length $cn) {
+            push @f, Exec::Doctor::note('agent-identity-unrecorded', "Agent '$h' has no recorded"
+                . ' certificate name: it is recorded at the next connection to it (ping, run).'
+                . ' A name other than the agent\'s is trusted on first use, which is deprecated'
+                . " and removed in $gone; after that it is refused.",
+                "sudo ctrl-exec-dispatcher ping $h");
+        }
+        elsif (($a->{agent_cn_source} // '') eq 'first-use') {
+            push @f, Exec::Doctor::note('agent-identity-first-use', "Agent '$h' presented the"
+                . " certificate name '$cn', recorded by trust on first use (deprecated, removed"
+                . " in $gone): check '$cn' is this agent, then confirm it.",
+                "sudo ctrl-exec-dispatcher edit-agent $h --agent-cn $cn (or re-pair if it is not)");
         }
     }
     return @f;

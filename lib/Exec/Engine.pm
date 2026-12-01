@@ -16,6 +16,15 @@ use Exec::DispatcherConfig qw();
 
 my $DEFAULT_PORT = 7443;
 
+# T-109: trust on first use for agents registered before 0.14.11. A registry
+# entry with no recorded agent_cn whose agent presents a certificate CN other
+# than the entry's name has that CN recorded at the first connection (logged
+# WARNING, ACTION=agent-identity RESULT=recorded-first-use) and is checked
+# strictly from then on. DEPRECATED: 0.15.0 sets this to 0, and such an entry is
+# then refused with the edit-agent --agent-cn instruction (_identity_verdict).
+our $IDENTITY_FIRST_USE            = 1;
+our $IDENTITY_FIRST_USE_REMOVED_IN = '0.15.0';
+
 # Run a script on one or more hosts in parallel.
 # Each host gets a forked child; results are collected via pipes.
 #
@@ -586,8 +595,11 @@ sub _dispatch_one (%opts) {
             };
         }
 
-        my $err;
-        if ($resp && $resp->code == 403) {
+        my $err = _identity_error($ua);
+        if (defined $err) {
+            # refused in the handshake: nothing was sent (T-109)
+        }
+        elsif ($resp && $resp->code == 403) {
             my $body = _json_hash($resp->content) // {};
             $err = 'forbidden: ' . ($body->{error} // $resp->status_line);
         }
@@ -693,7 +705,7 @@ sub _result_one (%opts) {
             };
         }
 
-        my $err = _classify_error($resp, $@, $host, $port, $config);
+        my $err = _identity_error($ua) // _classify_error($resp, $@, $host, $port, $config);
         Exec::Log::log_action('ERR', {
             ACTION => 'result',
             TARGET => "$host:$port",
@@ -748,9 +760,10 @@ sub _ping_one (%opts) {
     my $rtt = sprintf '%.0fms', (Time::HiRes::time() - $t0) * 1000;
 
     if ($@ || !$resp || !$resp->is_success) {
-        my $err = ($resp && $resp->code == 413)
+        my $at  = $@;
+        my $err = _identity_error($ua) // (($resp && $resp->code == 413)
             ? 'request too large'
-            : _classify_error($resp, $@, $host, $port, $config);
+            : _classify_error($resp, $at, $host, $port, $config));
         Exec::Log::log_action('ERR', {
             ACTION => 'ping',
             TARGET => "$host:$port",
@@ -795,8 +808,10 @@ sub _capabilities_one (%opts) {
     my $rtt = sprintf '%.0fms', (Time::HiRes::time() - $t0) * 1000;
 
     if ($@ || !$resp || !$resp->is_success) {
-        my $err = _transport_error($@ || ($resp ? $resp->status_line : 'no response'),
-                                   $host, $port, $config);
+        my $at  = $@;
+        my $err = _identity_error($ua)
+            // _transport_error($at || ($resp ? $resp->status_line : 'no response'),
+                                $host, $port, $config);
         Exec::Log::log_action('ERR', {
             ACTION => 'capabilities',
             TARGET => "$host:$port",
@@ -960,7 +975,7 @@ sub _rotate_one (%opts) {
     my $rtt = sprintf '%.0fms', (Time::HiRes::time() - $t0) * 1000;
 
     if ($@ || !$resp || !$resp->is_success) {
-        my $err = _classify_error($resp, $@, $host, $port, $config);
+        my $err = _identity_error($ua) // _classify_error($resp, $@, $host, $port, $config);
         return { host => $host, status => 'error', exit => -1, error => $err, rtt => $rtt };
     }
 
@@ -977,6 +992,11 @@ sub _rotate_one (%opts) {
 # alone - never a bundle shared by every agent, so one agent's CA cannot vouch
 # for another agent. $name is the agent's registry name; undef, or a name with
 # no registry entry, uses the dispatcher's CA as before.
+#
+# The certificate's subject CN must then be the identity of the entry $name
+# (T-109, _identity_verdict): its recorded agent_cn, or $name itself when it is
+# not a registry entry. Every connection to an agent is made with a UA from
+# here, so every one is checked; callers read a refusal with _identity_error.
 sub _build_ua ($config, $name = undef) {
     require LWP::UserAgent;
     require IO::Socket::SSL;
@@ -1003,15 +1023,158 @@ sub _build_ua ($config, $name = undef) {
         Exec::TLS::hardening(),
     );
 
+    # The agent's identity (T-109): after the CA check, the certificate's
+    # subject CN must be the identity of the registry entry addressed. The
+    # check runs in the handshake, so a refused agent is sent nothing - LWP
+    # writes the request only once the connection is up.
+    my $identity = _identity_state($config, $name);
+
     my $ua = LWP::UserAgent->new(
         ssl_opts => {
             %ca,
             SSL_verify_mode => 0x01,
-            verify_hostname => 0,   # verified by CA, not hostname
+            verify_hostname => 0,   # the CN is checked by the callback below
+            (defined $identity
+                ? (SSL_verify_callback => sub ($ok, $store, $certname, $err, $cert, $depth) {
+                       return $ok unless $ok && $depth == 0;
+                       return _identity_verdict($config, $identity,
+                           Exec::CertInfo::x509_cn($cert));
+                   })
+                : ()),
         },
         timeout => _read_timeout($config, $name),
     );
+    $ua->{exec_identity} = $identity;
     return $ua;
+}
+
+# The identity state for a connection to agent $name, which the verify
+# callback reads and updates:
+#   { name, expected }      the CN required: the entry's agent_cn, or its name
+#                           when it is not a registry entry
+#   { name, unrecorded }    a registry entry with no agent_cn (registered before
+#                           0.14.11): decided at the first connection
+# 'refused' is set to the error when the callback refuses. Undef (no check)
+# only when no name is given, which no caller in this module does.
+sub _identity_state ($config, $name) {
+    return unless defined $name && length $name;
+    require Exec::Registry;
+    my $rec = Exec::Registry::valid_agent_name($name)
+        ? eval { Exec::Registry::get_agent(hostname => $name,
+                     registry_dir => $config->{registry_dir}) }
+        : undef;
+    return { name => $name, expected => $name } unless ref $rec eq 'HASH';
+    my $cn = $rec->{agent_cn};
+    return { name => $name, expected => $cn } if defined $cn && !ref $cn && length $cn;
+    return { name => $name, unrecorded => 1 };
+}
+
+# Decide whether the agent presenting certificate CN $cn may receive this
+# connection's request. Returns 1 to go on, 0 to refuse (the handshake fails;
+# $state->{refused} carries the error, logged at ERR). An entry with no recorded
+# identity gets one here, in place.
+sub _identity_verdict ($config, $state, $cn) {
+    my $name = $state->{name};
+    $cn //= '';
+
+    if (defined $state->{expected}) {
+        return 1 if length $cn && $cn eq $state->{expected};
+        my $why = $state->{expected} eq $name
+            ? "certificate name '$cn' does not match agent '$name'"
+            : "certificate name '$cn' does not match agent '$name' (recorded '$state->{expected}')";
+        return _identity_refuse($state, $cn, 'mismatch', $why
+            . "; if this is the right agent run: ced edit-agent $name --agent-cn $cn"
+            . ' (or re-pair)');
+    }
+
+    # A registry entry recorded before 0.14.11. Its agent presenting the
+    # entry's name is the pairing invariant: record it silently.
+    return _identity_record($config, $state, $cn, 'registry-name') if length $cn && $cn eq $name;
+
+    return _identity_refuse($state, $cn, 'no-cn', "the certificate of agent '$name' has no name (CN)")
+        unless length $cn;
+
+    # Another registered agent at this entry's address (an address that moved
+    # between agents, R-044): never recorded, even at first use.
+    if (defined(my $other = _agent_known_as($config, $cn, $name))) {
+        return _identity_refuse($state, $cn, 'other-agent',
+            "certificate name '$cn' is registered agent '$other', not agent '$name'"
+            . " - check the address of '$name' (ced edit-agent $name --ip <addr>)");
+    }
+
+    unless ($IDENTITY_FIRST_USE) {
+        return _identity_refuse($state, $cn, 'unrecorded',
+            "certificate name '$cn' does not match agent '$name'; if this is the right agent run:"
+            . " ced edit-agent $name --agent-cn $cn (or re-pair)");
+    }
+    return _identity_record($config, $state, $cn, 'first-use');
+}
+
+# Record $cn as the identity of the unrecorded entry in $state, then judge the
+# connection against what the record holds (another process may have recorded
+# a different CN first). A registry that cannot be written (an API user without
+# group write) leaves the entry unrecorded and the connection is judged as if
+# it had been recorded; a later connection records it.
+sub _identity_record ($config, $state, $cn, $source) {
+    my $name = $state->{name};
+    my $held = eval { Exec::Registry::record_agent_cn(hostname => $name, agent_cn => $cn,
+        source => $source, registry_dir => $config->{registry_dir}) };
+    my $failed = $@;
+    $held //= $cn;
+    delete $state->{unrecorded};
+    $state->{expected} = $held;
+    return _identity_verdict($config, $state, $cn) if $held ne $cn;
+
+    if ($source eq 'first-use') {
+        Exec::Log::log_action('WARNING', {
+            ACTION => 'agent-identity',
+            RESULT => 'recorded-first-use',
+            AGENT  => $name,
+            CN     => $cn,
+            NOTE   => "trusted on first use: deprecated, removed in $IDENTITY_FIRST_USE_REMOVED_IN;"
+                    . " if this is not the right agent: ced edit-agent $name --agent-cn <cn> or re-pair",
+        });
+    }
+    if ($failed) {
+        chomp $failed;
+        Exec::Log::log_action('WARNING', {
+            ACTION => 'agent-identity', RESULT => 'not-recorded', AGENT => $name,
+            CN => $cn, ERROR => $failed,
+        });
+    }
+    return 1;
+}
+
+sub _identity_refuse ($state, $cn, $reason, $error) {
+    $state->{refused} = $error;
+    Exec::Log::log_action('ERR', {
+        ACTION => 'agent-identity',
+        RESULT => 'refused',
+        REASON => $reason,
+        AGENT  => $state->{name},
+        CN     => $cn,
+        ERROR  => $error,
+    });
+    return 0;
+}
+
+# The registry entry other than $self whose name or recorded agent_cn is $cn,
+# or undef.
+sub _agent_known_as ($config, $cn, $self) {
+    my $agents = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
+    for my $a (@$agents) {
+        my $h = $a->{hostname} // next;
+        next if $h eq $self;
+        return $h if $h eq $cn || ($a->{agent_cn} // '') eq $cn;
+    }
+    return;
+}
+
+# The identity error of a request made with $ua, when the verify callback
+# refused the agent, else undef. Read before classifying a failed request.
+sub _identity_error ($ua) {
+    my $s = eval { $ua->{exec_identity} };
+    return ref $s eq 'HASH' ? $s->{refused} : undef;
 }
 
 # Seconds to wait for agent $name: its registry record's read_timeout (T-094)
@@ -1096,7 +1259,7 @@ sub _renew_one (%opts) {
         STATUS => 'starting',
     });
 
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $name);
 
     # Request CSR from agent
     my $resp = $ua->post(
@@ -1104,22 +1267,25 @@ sub _renew_one (%opts) {
         'Content-Type' => 'application/json',
         Content        => encode_json({ reqid => $reqid }),
     );
+    if (defined(my $iderr = _identity_error($ua))) { die "renew refused: $iderr\n" }
     die "renew request failed: " . $resp->status_line unless $resp->is_success;
 
     my $data = _json_hash($resp->content)
         or die "invalid JSON in renew response";
     my $csr_pem = $data->{csr} or die "no CSR in renew response";
 
-    # Sign the CSR, binding the subject CN to the agent's known identity (its
-    # registry name == its cert CN by the pairing invariant). This stops a
-    # compromised agent returning a CSR for a different identity and having it
-    # signed - the renewal would then fail closed rather than mint a cert that
-    # impersonates another host.
+    # Sign the CSR, binding the subject CN to the agent's known identity: the
+    # CN recorded in its registry entry (T-109), else its registry name (the
+    # pairing invariant). The connection above has just checked the agent
+    # presented that CN, and a renamed agent keeps its CN, so it renews too.
+    # This stops a compromised agent returning a CSR for a different identity
+    # and having it signed - the renewal would then fail closed rather than
+    # mint a cert that impersonates another host.
     my $cert_pem = Exec::CA::sign_csr(
         csr_pem     => $csr_pem,
         ca_dir      => $config->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
         days        => Exec::CA::cert_days($config),
-        expected_cn => $name,
+        expected_cn => ($ua->{exec_identity} // {})->{expected} // $name,
     );
     my $ca_pem = Exec::CA::read_ca_cert(
         ca_dir => $config->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
@@ -1135,6 +1301,7 @@ sub _renew_one (%opts) {
             reqid => $reqid,
         }),
     );
+    if (defined(my $iderr = _identity_error($ua))) { die "renew refused: $iderr\n" }
     die "renew-complete failed: " . $resp2->status_line unless $resp2->is_success;
 
     # Extract new expiry and update registry by the canonical name (not the

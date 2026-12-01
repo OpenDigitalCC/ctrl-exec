@@ -51,6 +51,7 @@ sub main {
         'read-timeout=s' => \$opts{read_timeout},
         'ip=s'        => \$opts{ip},
         'rename=s'    => \$opts{rename},
+        'agent-cn=s'  => \$opts{agent_cn},
         'tags=s'      => \$opts{tags},
         'async'       => \$opts{async},
         'input-file=s'  => \$opts{input_file},
@@ -681,7 +682,7 @@ sub mode_list_agents ($opts) {
     printf "%s\n", '-' x 112;
     for my $a (@$agents) {
         my $days = _days_until_expiry($a->{expiry});
-        printf "%-30s  %-16s  %-5s  %-8s  %-22s  %-24s  %s%s\n",
+        printf "%-30s  %-16s  %-5s  %-8s  %-22s  %-24s  %s%s%s\n",
             $a->{hostname}  // '?',
             $a->{ip}        // '?',
             $a->{port}      // 7443,
@@ -689,8 +690,20 @@ sub mode_list_agents ($opts) {
             $a->{paired}    // '?',
             $a->{expiry}    // '?',
             (defined $days ? $days : '?'),
+            _agent_cn_suffix($a),
             (defined $a->{read_timeout} ? "  read_timeout=$a->{read_timeout}s" : '');
     }
+}
+
+# The list-agents text suffix for an agent's recorded certificate name (T-109):
+# shown when it is not the registry name, was recorded by first use, or is not
+# recorded yet; nothing for the usual case (recorded, equal to the name).
+sub _agent_cn_suffix ($a) {
+    my $cn = $a->{agent_cn};
+    return '  agent_cn=unrecorded' unless defined $cn && length $cn;
+    my $src = $a->{agent_cn_source} // '';
+    return '' if $cn eq ($a->{hostname} // '') && $src ne 'first-use';
+    return "  agent_cn=$cn" . ($src eq 'first-use' ? ' (first use)' : '');
 }
 
 sub mode_pairing ($opts, $action = undef) {
@@ -1339,19 +1352,24 @@ sub mode_unpair ($opts, $hostname = undef) {
 sub mode_edit_agent ($opts, $name = undef) {
     die "Usage: ctrl-exec-dispatcher edit-agent <name> "
       . "[--rename <new>] [--ip <addr>] [--agent-port <n>] [--lookup-by ip|hostname] "
-      . "[--read-timeout <n>|default]\n"
+      . "[--read-timeout <n>|default] [--agent-cn <cn>]\n"
         unless $name;
 
     my %changes;
     $changes{new_name}  = $opts->{rename}     if defined $opts->{rename};
+    $changes{agent_cn}  = $opts->{agent_cn}   if defined $opts->{agent_cn};
     $changes{ip}        = $opts->{ip}         if defined $opts->{ip};
     $changes{port}      = $opts->{agent_port} if defined $opts->{agent_port};
     $changes{lookup_by} = $opts->{lookup_by}  if defined $opts->{lookup_by};
     $changes{read_timeout} = $opts->{read_timeout} if defined $opts->{read_timeout};
 
     die "Nothing to change. Pass at least one of "
-      . "--rename, --ip, --agent-port, --lookup-by, --read-timeout.\n"
+      . "--rename, --ip, --agent-port, --lookup-by, --read-timeout, --agent-cn.\n"
         unless %changes;
+
+    if (defined $changes{agent_cn} && !Exec::Registry::valid_agent_cn($changes{agent_cn})) {
+        die "--agent-cn must be the agent certificate's name (CN): 1-255 printable characters\n";
+    }
 
     if (defined $changes{read_timeout} && $changes{read_timeout} ne 'default'
         && !Exec::Registry::valid_read_timeout($changes{read_timeout})) {
@@ -1386,6 +1404,7 @@ sub mode_edit_agent ($opts, $name = undef) {
         (defined $changes{port}     ? (PORT        => $record->{port})   : ()),
         (defined $changes{lookup_by}? (LOOKUP_BY   => $record->{lookup_by}) : ()),
         (defined $changes{read_timeout} ? (READ_TIMEOUT => $record->{read_timeout} // 'default') : ()),
+        (defined $changes{agent_cn} ? (AGENT_CN => $record->{agent_cn}) : ()),
     });
 
     if ($opts->{json}) {
@@ -1400,6 +1419,8 @@ sub mode_edit_agent ($opts, $name = undef) {
     printf "  lookup_by: %s\n", $record->{lookup_by} // 'hostname';
     printf "  read_timeout: %s\n", defined $record->{read_timeout} ? "$record->{read_timeout}s" : 'default'
         if defined $changes{read_timeout};
+    printf "  agent_cn:  %s\n", $record->{agent_cn} // ''
+        if defined $changes{agent_cn} || defined $changes{new_name};
 }
 
 sub usage {
@@ -1454,7 +1475,9 @@ Modes:
                              [--rename <new>] [--ip <addr>]
                              [--agent-port <n>] [--lookup-by ip|hostname]
                              [--read-timeout <n>|default]
-  list-locks                 Show currently held script locks
+                             [--agent-cn <cn>] the certificate name (CN)
+                             this agent must present
+  list-locks                Show currently held script locks
   rotate-cert                Rotate dispatcher certificate and broadcast new serial
   maintain                   One maintenance pass (ping/renew, rotate, expire, purge);
                              exit 1 if any phase failed
