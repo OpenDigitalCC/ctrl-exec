@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.13 — (unreleased)
+## 0.14.13 — a capability audit, and runs that stop at their deadline
+
+Upgrading from 0.14.12: nothing to do. The run deadline is off unless `run_deadline = on` is set or a caller passes a timeout. Agent hooks that list the actions they allow refuse the new `audit` action until it is added.
 
 - **Added** a capability audit: `ced audit [<host>...] [--json]` and the API's `/audit` say, per agent (default: every registered agent) and per script this dispatcher may run, the user, capabilities, writable paths, no_new_privileges, input and output it runs with, as the executor itself resolves them, or that the executor refuses it and why; with whether the executor is in use and a summary of the entries that run as root or keep capabilities. The agent answers on a new `GET /audit`, gated as discovery and asked of its auth hook as action `audit`; an agent without it is reported, not an error, so the reader learns what it can already do without seeing anything secret. (T-123, R-053)
 - **Added** a run deadline that reaches the agent, so a script does not keep running after its caller gave up: with the dispatcher's `run_deadline = on`, or a caller's `ced run --timeout <n>` / API `timeout`, each agent stops the run at its deadline (SIGTERM to the script's process group, SIGKILL after `run_deadline_grace`, default 5s) and returns exit -1 with `timed_out` and the output so far; a caller that disconnects stops the run too, and the API stops its workers when its client leaves. Off by default: an estate that sets nothing behaves as before, and older agents ignore the deadline. Through the executor the agent asks for the stop on its own connection; the frame is unchanged. (T-124, R-046)
