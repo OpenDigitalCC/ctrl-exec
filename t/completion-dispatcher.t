@@ -56,6 +56,9 @@ is_deeply(complete(words => ['ced', 'edit-agent', 'alpha', '--read-timeout', '']
 is_deeply(complete(words => ['ced', 'edit-agent', 'alpha', '--read-timeout', '300', '--l']), ['--lookup-by'],
     'the --read-timeout value is not taken as a host');
 is_deeply(complete(words => ['ced', 'run', '--as']), ['--async'], 'run --async');
+is_deeply(complete(words => ['ced', 'run', '--ti']), ['--timeout'], 'run --timeout (T-124)');
+is_deeply(complete(words => ['ced', 'run', '--timeout', '30', 'al']), ['alpha'],
+    'the run --timeout value is not taken as a host');
 is_deeply(complete(words => ['ced', 'run', '--inp']), [qw(--input-field --input-file --input-json)],
     'run input options');
 is_deeply(complete(words => ['ced', 'run', 'alpha', 'deploy', '--input-file', "$tmp/sc"]), ["$tmp/scripts.conf"],

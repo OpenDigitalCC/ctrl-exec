@@ -587,6 +587,14 @@ sub _handle_run ($conn, $peer, $body, $config) {
     my $token    = $req->{token}    // '';
     my $async    = $req->{async} ? 1 : 0;
 
+    # The caller's run timeout (T-124): seconds after which each agent stops
+    # the run. It can shorten the dispatcher's own deadline, never lengthen it.
+    my $timeout = $req->{timeout};
+    if (defined $timeout && !Exec::Engine::valid_run_timeout($timeout)) {
+        _send_error($conn, 400, 'bad request', 'timeout must be a positive whole number of seconds');
+        return;
+    }
+
     my $auth = Exec::Auth::check(
         action    => 'run',
         script    => $script,
@@ -642,6 +650,12 @@ sub _handle_run ($conn, $peer, $body, $config) {
         # The caller's name comes only from the hook's result (T-101), never
         # from the request: no field of $req is read for it.
         (defined $auth->{caller_name} ? (caller_name => $auth->{caller_name}) : ()),
+        (defined $timeout ? (timeout => $timeout) : ()),
+        # With a run deadline in force (T-124), a caller that goes away stops
+        # the run: the fan-out workers are stopped, their agent connections
+        # close, and each agent stops its run. An async submit returns at once.
+        ((!$async && (defined $timeout || Exec::Engine::run_deadline_on($config)))
+            ? (watch => $conn) : ()),
     );
 
     if ($async) {

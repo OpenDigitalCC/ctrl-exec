@@ -47,6 +47,14 @@ our $IDENTITY_FIRST_USE_REMOVED_IN = '0.15.0';
 #   caller_name => $name       (T-101: the caller the dispatcher's auth hook
 #                               named, from Exec::Auth::check's result only;
 #                               sent as the body's own 'caller_name' field)
+#   timeout  => $sec            (T-124: the caller's run timeout, a positive
+#                               whole number; sends each agent a run deadline
+#                               (see run_deadline_for) even when the
+#                               dispatcher's run_deadline is off)
+#   watch    => $fh             (T-124: the caller's connection; when it
+#                               becomes readable the caller has gone and the
+#                               fan-out workers are stopped, which closes
+#                               their agent connections)
 #
 # Returns arrayref of result hashrefs. Synchronous (default):
 #   { host, addr, script, exit, stdout, stderr, reqid, rtt }
@@ -72,6 +80,9 @@ sub dispatch_all (%opts) {
     croak "hosts must be an arrayref" unless ref $hosts eq 'ARRAY';
     croak "args must be an arrayref"  unless ref $args  eq 'ARRAY';
     croak "input must be a hashref"   if defined $input && ref $input ne 'HASH';
+    my $timeout = $opts{timeout};
+    croak "timeout must be a positive whole number of seconds"
+        if defined $timeout && !valid_run_timeout($timeout);
 
     my $max_hosts = $opts{max_hosts} // 500;
     croak "too many hosts (max $max_hosts)" if @$hosts > $max_hosts;
@@ -102,8 +113,9 @@ sub dispatch_all (%opts) {
             async    => $async,
             (defined $input ? (input => $input) : ()),
             (defined $caller_name ? (caller_name => $caller_name) : ()),
+            run_deadline_for($config, $name, $timeout, $async),
         );
-    });
+    }, $opts{watch});
 
     my @results;
     for my $f (@$fanned) {
@@ -498,7 +510,13 @@ sub gen_reqid () {
 # a result hashref, JSON-encoded over a pipe. Returns an arrayref of
 # { name => $name, target => $target, result => $decoded_or_undef } in completion
 # order; callers supply their own fallback for an undef result and canonicalise.
-sub _fan_out ($entries, $max, $worker) {
+#
+# $watch (T-124, optional): the caller's connection. When it becomes readable
+# the caller has gone: the workers still running get SIGTERM (their agent
+# connections close, and an agent given a run deadline stops the run), hosts
+# not yet started are not started, and each such host is reported with the
+# failure 'the caller disconnected'.
+sub _fan_out ($entries, $max, $worker, $watch = undef) {
     $max = 1 unless $max && $max >= 1;
 
     # Preload the HTTP/TLS stack ONCE in the parent so every forked worker
@@ -547,9 +565,24 @@ sub _fan_out ($entries, $max, $worker) {
         # good. So read whatever arrives from any open pipe, and reap a worker
         # only once its pipe has reached EOF (it has finished writing).
         my $sel = IO::Select->new(map { $_->{fh} } values %pipes);
+        $sel->add($watch) if $watch;
         my @ready = $sel->can_read;
         next unless @ready;          # EINTR: look again
         for my $fh (@ready) {
+            if ($watch && $fh == $watch) {
+                # Nothing more is due from the caller once its request is
+                # read: readable means it closed the connection.
+                $watch = undef;
+                Exec::Log::log_action('WARNING', {
+                    ACTION => 'caller-gone', RUNNING => scalar(keys %pipes),
+                    NOT_STARTED => scalar(@pending),
+                });
+                kill 'TERM', keys %pipes;
+                push @out, map { { name => $_->[0], target => $_->[1], result => undef,
+                                   failure => 'the caller disconnected' } } @pending;
+                @pending = ();
+                next;
+            }
             my ($pid) = grep { $pipes{$_}{fh} == $fh } keys %pipes;
             next unless defined $pid;
             my $n = sysread $fh, my $chunk, 65536;
@@ -668,6 +701,10 @@ sub _dispatch_one (%opts) {
     $body{async} = JSON::true if $async;
     $body{input} = $opts{input} if defined $opts{input};
     $body{caller_name} = $opts{caller_name} if defined $opts{caller_name};
+    if (defined $opts{deadline}) {
+        $body{deadline}       = $opts{deadline};
+        $body{deadline_grace} = $opts{deadline_grace};
+    }
     my $payload = encode_json(\%body);
 
     my $resp = eval {
@@ -1308,6 +1345,73 @@ sub _read_timeout ($config, $name) {
         USING  => "${global}s (global read_timeout)",
     });
     return $global;
+}
+
+# --- run deadline (T-124) ---
+#
+# A run's deadline travels to the agent in the /run body ('deadline', whole
+# seconds from when the agent receives it, and 'deadline_grace'), and the agent
+# stops the run there: SIGTERM to the script's process group, SIGKILL after the
+# grace. It is sent only when the dispatcher's run_deadline is on, or the caller
+# gave a timeout; otherwise nothing is sent and a run outlives the dispatcher's
+# read timeout as it always has.
+
+use constant {
+    DEFAULT_RUN_DEADLINE_GRACE => 5,
+    MAX_RUN_DEADLINE_GRACE     => 300,
+    RUN_DEADLINE_MARGIN        => 2,    # seconds for the stopped reply to arrive
+};
+
+# A caller's run timeout: a positive whole number of seconds.
+sub valid_run_timeout ($v) {
+    return defined $v && !ref $v && $v =~ /\A[0-9]{1,9}\z/ && $v >= 1 ? 1 : 0;
+}
+
+# True when the dispatcher's run_deadline is on. Values: off (the default) or
+# on; anything else is logged and read as off.
+sub run_deadline_on ($config) {
+    my $v = lc($config->{run_deadline} // 'off');
+    return 1 if $v eq 'on';
+    return 0 if $v eq 'off';
+    Exec::Log::log_action('WARNING', {
+        ACTION => 'run-deadline-invalid', VALUE => $v, USING => 'off',
+    });
+    return 0;
+}
+
+# The grace in seconds between SIGTERM and SIGKILL: run_deadline_grace, a
+# whole number 0..300, default 5; anything else is logged and the default used.
+sub run_deadline_grace ($config) {
+    my $v = $config->{run_deadline_grace};
+    return DEFAULT_RUN_DEADLINE_GRACE unless defined $v && length $v;
+    return 0 + $v if $v =~ /\A[0-9]{1,3}\z/ && $v <= MAX_RUN_DEADLINE_GRACE;
+    Exec::Log::log_action('WARNING', {
+        ACTION => 'run-deadline-grace-invalid', VALUE => $v,
+        USING  => DEFAULT_RUN_DEADLINE_GRACE . 's',
+    });
+    return DEFAULT_RUN_DEADLINE_GRACE;
+}
+
+# The deadline for one agent's run, as _dispatch_one options: (deadline =>
+# $sec, deadline_grace => $sec), or () when none is sent.
+#   sync:  sent when run_deadline is on or the caller gave $timeout. The
+#          deadline is the dispatcher's wait for this agent (_read_timeout)
+#          less the grace and RUN_DEADLINE_MARGIN, so the stopped reply arrives
+#          before the dispatcher gives up; a caller's timeout can shorten it,
+#          never lengthen it. At least 1.
+#   async: sent only with the caller's $timeout (an async run has no read
+#          timeout to follow); the deadline is $timeout.
+sub run_deadline_for ($config, $name, $timeout, $async) {
+    if ($async) {
+        return () unless defined $timeout;
+        return (deadline => 0 + $timeout, deadline_grace => run_deadline_grace($config));
+    }
+    return () unless defined $timeout || run_deadline_on($config);
+    my $grace = run_deadline_grace($config);
+    my $d = _read_timeout($config, $name) - $grace - RUN_DEADLINE_MARGIN;
+    $d = $timeout if defined $timeout && $timeout < $d;
+    $d = 1 if $d < 1;
+    return (deadline => int($d), deadline_grace => $grace);
 }
 
 # The CA certificate (PEM) pinned in agent $name's registry entry, or undef

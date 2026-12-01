@@ -289,6 +289,9 @@ sub mode_run ($opts, @args) {
     my $username = $opts->{username} // $ENV{USER} // '';
     my $token    = $opts->{token}    // $ENV{ENVEXEC_TOKEN} // '';
     my ($input, $iv) = _load_run_input($opts, $config);
+    # --timeout (T-124): each agent stops the run after this many seconds.
+    die "Error: --timeout must be a positive whole number of seconds.\n"
+        if defined $opts->{timeout} && !Exec::Engine::valid_run_timeout($opts->{timeout});
 
     # T-080: no readable key but a usable API socket - the API runs the hook
     # and the lock, and the agents. Same output and exit codes as below.
@@ -298,6 +301,7 @@ sub mode_run ($opts, @args) {
             hosts => $hosts, script => $script, args => $script_args,
             username => $username, token => $token,
             (defined $input ? (input => $input) : ()),
+            (defined $opts->{timeout} ? (timeout => $opts->{timeout}) : ()),
         });
         if ($d) {
             my $results = $d->{results} // [];
@@ -351,6 +355,7 @@ sub mode_run ($opts, @args) {
             reqid    => $reqid,
             async    => 1,
             (defined $auth->{caller_name} ? (caller_name => $auth->{caller_name}) : ()),
+            (defined $opts->{timeout} ? (timeout => $opts->{timeout}) : ()),
         );
         Exec::RunStore::record_async(
             reqid => $reqid, script => $script, dispatch_results => $results,
@@ -378,6 +383,7 @@ sub mode_run ($opts, @args) {
         (defined $input ? (input => $input) : ()),
         # Only from the hook's result (T-101); no option or argument sets it.
         (defined $auth->{caller_name} ? (caller_name => $auth->{caller_name}) : ()),
+        (defined $opts->{timeout} ? (timeout => $opts->{timeout}) : ()),
     );
 
     if ($opts->{json}) {
@@ -1607,6 +1613,8 @@ Modes:
                              Run a script on one or more hosts
                              [--async] submit detached; returns a reqid to
                              poll with status/wait (for long-running jobs)
+                             [--timeout <n>] each agent stops the run after
+                             n seconds (never later than run_deadline would)
                              [--input-file <file|->] send the file (or stdin)
                              as the script's confidential input, field
                              'input' or [--input-field <name>] (input=raw,
