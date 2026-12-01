@@ -5,6 +5,8 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.14 — (unreleased)
+
 ## 0.14.13 — a capability audit, and runs that stop at their deadline
 
 Upgrading from 0.14.12: nothing to do. The run deadline is off unless `run_deadline = on` is set or a caller passes a timeout. Agent hooks that list the actions they allow refuse the new `audit` action until it is added.
