@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.10 — (unreleased)
+## 0.14.10 — the agent as an OpenWrt package
+
+Upgrading from 0.14.9: nothing to do on Debian and tarball hosts. On OpenWrt 24.10 the agent can now be installed with opkg from ctrl-exec-agent_0.14.10_x86_64.ipk (a tarball install is removed first with install.sh --uninstall; see INSTALL.md). The OpenWrt 7443 firewall rule is added disabled for new installs; existing rules are untouched.
 
 - **Added** an OpenWrt package of the agent for OpenWrt 24.10 x86/64, `ctrl-exec-agent_<version>_x86_64.ipk` (+ `.sha256`), built by `make-release.sh` beside the debs, so a router gets the agent with the privileged executor prebuilt (static, musl) and per-script profiles without a compiler on the router: procd init scripts for the agent and the executor, the service user, configs seeded only where absent, the firewall rule for TCP 7443 (disabled) on a fresh install, and sysupgrade keeping the config, state and scripts. `make-release.sh` checks the package's version and that it contains the executor; without docker or the builder image the package is skipped with a warning (`--no-openwrt` skips it on purpose), a failed build stops the cut. `openwrt/test-ipk.sh` installs and exercises it in `openwrt/rootfs:x86-64-24.10.4`. (T-103, R-042)
 - **Fixed** on OpenWrt the agent's state (the trusted-dispatcher map) is kept on flash by the package, in `/etc/ctrl-exec-agent/state` with `/var/lib/ctrl-exec-agent` linked to it at install and at every boot: `/var` is in RAM there, so after a reboot the agent refused every dispatcher. A tarball install on OpenWrt is unchanged. (T-103)
