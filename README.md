@@ -137,7 +137,9 @@ executor prebuilt: copy it with `scp -O` (dropbear has no sftp), run
 `opkg update` (or LuCI *Update lists*) first, then
 `opkg install ./ctrl-exec-agent_<version>_x86_64.ipk`; it needs about 25 MB
 free, so grow a stock VM's 98 MB root first. Then pair it (see *OpenWrt
-package* in `INSTALL.md`).
+package* in `INSTALL.md`). On OpenWrt 25.12 and later (apk) the same package
+is `ctrl-exec-agent_<version>_x86_64.apk`: `apk update`, then
+`apk add --allow-untrusted ./ctrl-exec-agent_<version>_x86_64.apk`.
 
 **Option B - tarball (any platform, including Alpine/OpenWrt).** Clone the repo
 on each host and run the installer for that host's role:

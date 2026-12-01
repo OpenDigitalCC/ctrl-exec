@@ -1,17 +1,21 @@
 #!/bin/bash
-# openwrt/build-ipk.sh - build the ctrl-exec-agent OpenWrt package (.ipk) for
-# the variant in openwrt/target.conf (T-103). make-release.sh runs it beside
-# the .deb build; it can also be run on its own from any directory.
+# openwrt/build-ipk.sh - build the ctrl-exec-agent OpenWrt packages for the
+# variant in openwrt/target.conf: the .ipk for opkg (OpenWrt 24.10, T-103) and
+# the .apk for apk-tools 3 (OpenWrt 25.12 and later, T-129), both from the one
+# staged tree. make-release.sh runs it beside the .deb build; it can also be
+# run on its own from any directory.
 #
 # Usage: openwrt/build-ipk.sh <version> <dist-dir>
 #
-# Writes <dist-dir>/ctrl-exec-agent_<version>_<arch>.ipk and its .sha256 (which
-# names the bare file, like the tarball's). The executor is compiled from
-# src/ctrl-exec-executor.c in the builder container (openwrt/build-executor.sh:
-# static, musl); everything else is staged from the source tree here.
+# Writes <dist-dir>/ctrl-exec-agent_<version>_<arch>.ipk and .apk, each with a
+# .sha256 (which names the bare file, like the tarball's). The executor is
+# compiled from src/ctrl-exec-executor.c in the builder container
+# (openwrt/build-executor.sh: static, musl); everything else is staged from
+# the source tree here. The .apk is written by `apk mkpkg` in
+# OWRT_APK_BUILD_IMAGE, unsigned (install it with apk add --allow-untrusted).
 #
 # Exit status: 0 built; 3 the build tooling is not here (no docker, no daemon,
-# or the builder image is not pulled - nothing is pulled from here); anything
+# or a builder image is not pulled - nothing is pulled from here); anything
 # else, the build failed.
 #
 # The package, as installed on the router:
@@ -25,7 +29,12 @@
 #   /etc/init.d/ctrl-exec-{agent,executor}     procd init scripts
 #   /etc/uci-defaults/99-ctrl-exec-agent       the firewall rule for TCP 7443
 #   /lib/upgrade/keep.d/ctrl-exec-agent        what sysupgrade keeps
-# The maintainer scripts are openwrt/postinst, postinst-pkg and prerm.
+# The .ipk's maintainer scripts are openwrt/postinst, postinst-pkg and prerm.
+# The .apk carries the same files plus what OpenWrt's apk packages carry in
+# /lib/apk/packages: ctrl-exec-agent.list (the files; default_postinst and
+# default_prerm find the init and uci-defaults scripts in it) and .rusers (the
+# service user, for add_group_and_user). Its scripts are written from
+# openwrt/apk-post-install (with postinst-pkg inlined) and apk-pre-deinstall.
 
 set -euo pipefail
 
@@ -68,6 +77,8 @@ docker info >/dev/null 2>&1 \
     || skip "the docker daemon is not reachable - cannot build the executor for OpenWrt"
 docker image inspect "$OWRT_BUILD_IMAGE" >/dev/null 2>&1 \
     || skip "builder image $OWRT_BUILD_IMAGE is not present; pull it first: docker pull $OWRT_BUILD_IMAGE"
+docker image inspect "$OWRT_APK_BUILD_IMAGE" >/dev/null 2>&1 \
+    || skip "apk builder image $OWRT_APK_BUILD_IMAGE is not present; pull it first: docker pull $OWRT_APK_BUILD_IMAGE"
 
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
@@ -178,3 +189,71 @@ owrt_tar "$ipk" "$W" ./debian-binary ./data.tar.gz ./control.tar.gz
 hash=$(sha256sum "$ipk" | awk '{print $1}')
 echo "$hash  $(basename "$ipk")" > "$ipk.sha256"
 echo "build-ipk: $ipk ($(du -h "$ipk" | cut -f1))"
+
+# --- the .apk (OpenWrt 25.12 and later, T-129) -----------------------------
+# The same files, plus OpenWrt's package metadata in /lib/apk/packages.
+A="$W/apk"
+mkdir -p "$A/scripts" "$A/out"
+cp -a "$R" "$A/root"
+mkdir -p "$A/root/lib/apk/packages"
+printf '%s\n' "$REQUIRE_USER" > "$A/root/lib/apk/packages/$PKG.rusers"
+# The .list names every file and link the package installs, itself excepted,
+# as OpenWrt writes it.
+find "$A/root" ! -type d -printf '/%P\n' | LC_ALL=C sort > "$W/apk.list"
+mv "$W/apk.list" "$A/root/lib/apk/packages/$PKG.list"
+find "$A/root/lib" -type d -exec chmod 0755 {} +
+chmod 0644 "$A/root/lib/apk/packages/$PKG.rusers" "$A/root/lib/apk/packages/$PKG.list"
+grep -qx "/etc/init.d/$PKG" "$A/root/lib/apk/packages/$PKG.list" \
+    || die "the .apk file list does not name /etc/init.d/$PKG"
+
+# post-install: apk-post-install with postinst-pkg in place of @POSTINST_PKG@;
+# post-upgrade: the same with PKG_UPGRADE=1. pre-deinstall: apk-pre-deinstall;
+# pre-upgrade: the same with PKG_UPGRADE=1.
+sed -e "/^@POSTINST_PKG@\$/{r $HERE/postinst-pkg" -e 'd}' \
+    "$HERE/apk-post-install" > "$A/scripts/post-install"
+grep -q '^AGENT_USER=ctrl-exec-agent$' "$A/scripts/post-install" \
+    || die "could not inline postinst-pkg into the apk post-install script"
+sed '1a export PKG_UPGRADE=1' "$A/scripts/post-install" > "$A/scripts/post-upgrade"
+cp "$HERE/apk-pre-deinstall" "$A/scripts/pre-deinstall"
+sed '1a export PKG_UPGRADE=1' "$A/scripts/pre-deinstall" > "$A/scripts/pre-upgrade"
+chmod 0755 "$A/scripts/"*
+
+# apk's depends: the same packages, space separated.
+apk_depends=$(printf '%s' "$DEPENDS" | tr ',' ' ' | tr -s ' ')
+apk_depends=${apk_depends# }
+
+echo "build-ipk: writing the .apk in $OWRT_APK_BUILD_IMAGE"
+# The tree is copied inside the container and given to root there, so the
+# package records root:root without root or fakeroot on the host.
+# shellcheck disable=SC2016  # the sh -c script expands its own variables
+docker run --rm --pull never --network none --cpus 1 --memory 512m \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -v "$A/root:/in/root:ro" -v "$A/scripts:/in/scripts:ro" -v "$A/out:/out" \
+    "$OWRT_APK_BUILD_IMAGE" sh -c '
+        set -e
+        cp -a /in/root /tmp/root
+        chown -R 0:0 /tmp/root
+        apk mkpkg "$@" --files /tmp/root --output /out/pkg.apk
+        chown "$HOST_UID:$HOST_GID" /out/pkg.apk' sh \
+    --info "name:$PKG" \
+    --info "version:$version" \
+    --info "arch:$OWRT_ARCH" \
+    --info "description:ctrl-exec agent with the privileged executor (OpenWrt $OWRT_APK_RELEASE)" \
+    --info "license:AGPL-3.0-only" \
+    --info "origin:$PKG" \
+    --info "url:$HOMEPAGE" \
+    --info "maintainer:$MAINTAINER" \
+    --info "depends:$apk_depends" \
+    --script post-install:/in/scripts/post-install \
+    --script post-upgrade:/in/scripts/post-upgrade \
+    --script pre-deinstall:/in/scripts/pre-deinstall \
+    --script pre-upgrade:/in/scripts/pre-upgrade \
+    || die "apk mkpkg failed"
+[[ -s "$A/out/pkg.apk" ]] || die "apk mkpkg wrote no package"
+
+apk="$dist/${PKG}_${version}_${OWRT_ARCH}.apk"
+cp "$A/out/pkg.apk" "$apk"
+chmod 0644 "$apk"
+hash=$(sha256sum "$apk" | awk '{print $1}')
+echo "$hash  $(basename "$apk")" > "$apk.sha256"
+echo "build-ipk: $apk ($(du -h "$apk" | cut -f1))"

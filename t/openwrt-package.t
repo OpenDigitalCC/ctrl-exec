@@ -9,6 +9,11 @@
 # package and install.sh render; the package's JSON shim is install.sh's; and
 # install.sh names 24.10 and its packages correctly. The package itself is
 # installed and exercised in the OpenWrt image by openwrt/test-ipk.sh.
+#
+# T-129: the .apk for OpenWrt 25.12+ beside it. Its release check reads the
+# package through openwrt/read-apk.sh (apk-tools 3 in docker), which is faked
+# here with a dump laid out as the real one writes it; the real package is
+# read, installed and exercised by openwrt/test-apk.sh.
 use strict;
 use warnings;
 use Test::More;
@@ -31,7 +36,7 @@ sub fn {
 }
 my $helpers = join "\n",
     'die() { echo "$*" >&2; exit 1; }', 'info() { echo "$*"; }', 'warn() { echo "WARN $*"; }',
-    'DRY_RUN=1', fn('check_ipk'), 'OPENWRT_SKIPPED=""', fn('build_openwrt');
+    'DRY_RUN=1', fn('check_ipk'), fn('check_apk'), 'OPENWRT_SKIPPED=""', fn('build_openwrt');
 
 my $tmp = tempdir(CLEANUP => 1);
 sub run_bash {
@@ -61,6 +66,40 @@ sub make_ipk {
     return ($d, "$d/dist/$name");
 }
 my $elf = "\x7fELF" . ("\0" x 60);
+
+# An .apk as openwrt/build-ipk.sh writes it, as openwrt/read-apk.sh reads it:
+# the package file (its bytes are not read here) and, beside it in
+# <name>.dump/, what read-apk.sh would write - adbdump.txt and data/. The
+# fake read-apk.sh in <dir>/openwrt copies that dump.
+my %all_scripts = map { $_ => 1 } qw(post-install post-upgrade pre-deinstall pre-upgrade);
+my $list_ok = "/etc/init.d/ctrl-exec-agent\n/etc/init.d/ctrl-exec-executor\n/usr/bin/ctrl-exec-agent\n";
+sub fake_read_apk {
+    my ($dir, $exit) = @_;
+    make_path("$dir/openwrt");
+    spew("$dir/openwrt/read-apk.sh", defined $exit ? "exit $exit\n" : qq{cp -R "\$1.dump/." "\$2/"\n});
+}
+sub make_apk {
+    my (%o) = @_;
+    my $d = $o{dir} // tempdir(DIR => $tmp);
+    my $name = $o{name} // "ctrl-exec-agent_$o{version}_$o{arch}.apk";
+    my $dump = "$d/dist/$name.dump";
+    make_path("$dump/data/usr/sbin", "$dump/data/lib/apk/packages");
+    spew("$d/dist/$name", "ADBd\0not read here\n");
+    my %s = %{ $o{scripts} // \%all_scripts };
+    spew("$dump/adbdump.txt", join '',
+        "#%SCHEMA: 676B6370\n# ADB block, size: 1, compat: 0, ver: 0\ninfo:\n",
+        "  name: " . ($o{pkg} // 'ctrl-exec-agent') . "\n  version: $o{version}\n",
+        "  description: ctrl-exec agent\n  arch: $o{arch}\n  depends: # 1 items\n    - perl\n",
+        "paths: # 1 items\n  - name: usr/sbin\n    files: # 1 items\n      - name: ctrl-exec-executor\n",
+        "scripts:\n", map({ "  $_: |\n    #!/bin/sh\n    default_postinst\n" } sort keys %s));
+    if (defined $o{exe}) {
+        spew("$dump/data/usr/sbin/ctrl-exec-executor", $o{exe});
+        chmod 0755, "$dump/data/usr/sbin/ctrl-exec-executor";
+    }
+    spew("$dump/data/lib/apk/packages/ctrl-exec-agent.list", $o{list}) if defined $o{list};
+    fake_read_apk($d) unless $o{dir};
+    return ($d, "$d/dist/$name");
+}
 
 # --- the release check of the .ipk ---
 {
@@ -93,15 +132,81 @@ my $elf = "\x7fELF" . ("\0" x 60);
     isnt $rc, 0, 'check fails when the file name and the control file disagree on the architecture';
 }
 
+# --- the release check of the .apk (T-129) ---
+my %apk_ok = (version => '9.9.9', arch => 'x86_64', exe => $elf, list => $list_ok);
+{
+    my ($d, $apk) = make_apk(%apk_ok);
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    is $rc, 0, 'apk check passes: right name, version and architecture, executor, scripts, file list' or diag $out;
+    like $out, qr/ctrl-exec-agent_9\.9\.9_x86_64\.apk is version 9\.9\.9 \(x86_64\), contains the executor, its scripts and its file list/,
+        'the apk check says what it verified';
+
+    ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.10");
+    isnt $rc, 0, 'apk check fails when the package version is not the release version';
+    like $out, qr/has version '9\.9\.9', expected '9\.9\.10'/, 'the failure names both versions';
+}
+{
+    my ($d, $apk) = make_apk(%apk_ok, pkg => 'ctrl-exec-plugin-openwrt');
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, 'apk check fails when the package is another package';
+    like $out, qr/has name 'ctrl-exec-plugin-openwrt'/, 'the failure names it';
+}
+{
+    my ($d, $apk) = make_apk(%apk_ok, arch => 'aarch64_generic', name => 'ctrl-exec-agent_9.9.9_x86_64.apk');
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, 'apk check fails when the file name and the metadata disagree on the architecture';
+    like $out, qr/named for another version or architecture/, 'the failure says so';
+}
+{
+    my ($d, $apk) = make_apk(%apk_ok, exe => undef);
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, 'apk check fails when the package has no executor';
+    like $out, qr{lacks usr/sbin/ctrl-exec-executor}, 'the failure names the missing executor';
+
+    ($d, $apk) = make_apk(%apk_ok, exe => "#!/bin/sh\n");
+    ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, 'apk check fails when the executor is not an ELF binary';
+    like $out, qr/not an executable ELF binary/, 'the failure says so';
+}
+for my $s (sort keys %all_scripts) {
+    my %s = %all_scripts;
+    delete $s{$s};
+    my ($d, $apk) = make_apk(%apk_ok, scripts => \%s);
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, "apk check fails when the $s script is missing";
+    like $out, qr/has no \Q$s\E script/, 'the failure names the script';
+}
+for my $c (['no file list', undef], ['a file list without the init scripts', "/usr/bin/ctrl-exec-agent\n"]) {
+    my ($what, $list) = @$c;
+    my ($d, $apk) = make_apk(%apk_ok, list => $list);
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, "apk check fails with $what (OpenWrt would not start the services)";
+    like $out, qr{no lib/apk/packages/ctrl-exec-agent\.list naming its init scripts}, 'the failure says why it matters';
+}
+{
+    my ($d, $apk) = make_apk(%apk_ok);
+    fake_read_apk($d, 1);
+    my ($rc, $out) = run_bash($d, "check_apk '$apk' 9.9.9");
+    isnt $rc, 0, 'apk check fails when the package cannot be read';
+    like $out, qr/is not a readable \.apk/, 'and says so';
+}
+
 # --- build_openwrt: tooling missing skips, a failed build stops the cut ---
+# $make: 0 nothing, 1 the .ipk and the .apk, 'ipk' the .ipk only.
 sub with_builder {
-    my ($exit, $make_ipk) = @_;
+    my ($exit, $make) = @_;
     my $d = tempdir(DIR => $tmp);
     make_path("$d/openwrt", "$d/dist");
     my $body = "#!/bin/bash\necho 'builder ran'\n";
-    if ($make_ipk) {
+    if ($make) {
         my (undef, $ipk) = make_ipk(version => '9.9.9', arch => 'x86_64', exe => $elf);
         $body .= "cp '$ipk' \"\$2/\"\n";
+    }
+    if ($make && $make ne 'ipk') {
+        # The fake .apk and its dump go straight into dist/, as the build
+        # would leave the package there.
+        make_apk(%apk_ok, dir => $d);
+        fake_read_apk($d);
     }
     spew("$d/openwrt/build-ipk.sh", $body . "exit $exit\n");
     return $d;
@@ -110,7 +215,7 @@ sub with_builder {
     my $d = with_builder(3);
     my ($rc, $out) = run_bash($d, 'build_openwrt dist 9.9.9; echo "skipped=$OPENWRT_SKIPPED"');
     is $rc, 0, 'tooling missing (exit 3): the cut carries on' or diag $out;
-    like $out, qr/WARN OpenWrt package NOT built/, 'and warns that this release has no .ipk';
+    like $out, qr/WARN OpenWrt packages NOT built/, 'and warns that this release has no .ipk or .apk';
     like $out, qr/skipped=build tooling not here/, 'and the summary can say why';
 }
 {
@@ -124,14 +229,47 @@ sub with_builder {
     my ($rc, $out) = run_bash($d, 'build_openwrt dist 9.9.9');
     is $rc, 0, 'a good build passes the release check' or diag $out;
     like $out, qr/Release check: ctrl-exec-agent_9\.9\.9_x86_64\.ipk/, 'the check ran on the built package';
+    like $out, qr/Release check: ctrl-exec-agent_9\.9\.9_x86_64\.apk/, 'and on the built .apk';
 }
 {
     my $d = with_builder(0);
     my ($rc, $out) = run_bash($d, 'build_openwrt dist 9.9.9');
     isnt $rc, 0, 'a build that leaves no .ipk stops the cut';
 }
+{
+    my $d = with_builder(0, 'ipk');
+    my ($rc, $out) = run_bash($d, 'build_openwrt dist 9.9.9');
+    isnt $rc, 0, 'a build that leaves no .apk stops the cut';
+    like $out, qr/no ctrl-exec-agent_9\.9\.9_\*\.apk/, 'and names the missing .apk';
+}
 like $mr, qr/^\s+--no-openwrt\)\n\s+BUILD_OPENWRT=0/m, '--no-openwrt skips the package';
 like $mr, qr/ctrl-exec-agent_"\$\{VERSION\}"_\*\.ipk \\\n/, 'a dry run removes the .ipk it built';
+like $mr, qr/ctrl-exec-agent_"\$\{VERSION\}"_\*\.apk \\\n/, 'and the .apk';
+like $mr, qr/git add "\$DIST_DIR"\/ctrl-exec-agent_"\$\{VERSION\}"_\*\.apk /, 'the release commit carries the .apk';
+
+# --- the .apk's scripts (T-129): OpenWrt 25.12's own, in the .ipk's order ---
+{
+    my $pi = slurp("$root/openwrt/apk-post-install");
+    my @order = map { index($pi, $_) } ('export pkgname="ctrl-exec-agent"', "\nadd_group_and_user\n",
+        '. ./99-ctrl-exec-agent', "\n\@POSTINST_PKG\@\n", "\ndefault_postinst\n", 'doctor --brief');
+    ok !(grep { $_ < 0 } @order), 'apk post-install: pkgname, the user, the firewall rule, postinst-pkg, default_postinst, doctor'
+        or diag "@order";
+    is_deeply \@order, [sort { $a <=> $b } @order], 'apk post-install: in that order (the .ipk\'s: rule, postinst-pkg, services)';
+    like $pi, qr/^\(\n\@POSTINST_PKG\@\n\)$/m, 'apk post-install: postinst-pkg is inlined in a subshell, as default_postinst sources it';
+    like $pi, qr/\[ "\$\{PKG_UPGRADE\}" = "1" \]/, 'apk post-install: doctor only after an upgrade';
+    my $pd = slurp("$root/openwrt/apk-pre-deinstall");
+    like $pd, qr/^export pkgname="ctrl-exec-agent"\ndefault_prerm$/m, 'apk pre-deinstall: OpenWrt\'s default_prerm for the package';
+    my $b = slurp("$root/openwrt/build-ipk.sh");
+    for my $s (qw(post-install post-upgrade pre-deinstall pre-upgrade)) {
+        like $b, qr{--script $s:/in/scripts/$s}, "build-ipk.sh puts the $s script in the .apk";
+    }
+    like $b, qr/^sed '1a export PKG_UPGRADE=1' "\$A\/scripts\/post-install" > "\$A\/scripts\/post-upgrade"$/m,
+        'post-upgrade is post-install with PKG_UPGRADE=1';
+    like $b, qr/^sed '1a export PKG_UPGRADE=1' "\$A\/scripts\/pre-deinstall" > "\$A\/scripts\/pre-upgrade"$/m,
+        'pre-upgrade is pre-deinstall with PKG_UPGRADE=1';
+    like $b, qr{lib/apk/packages/\$PKG\.rusers}, 'the .apk carries the service user for add_group_and_user';
+    like $b, qr{lib/apk/packages/\$PKG\.list}, 'and the file list default_postinst reads';
+}
 
 # --- the procd init scripts are templates ---
 for my $t ([ 'ctrl-exec-agent', qr{^AGENT_BIN="/usr/bin/ctrl-exec-agent"$}m ],
@@ -260,7 +398,9 @@ like slurp("$root/openwrt/postinst-pkg"), qr/uci set firewall\.ctrl_exec_agent\.
 my $tc = slurp("$root/openwrt/target.conf");
 like $tc, qr/^OWRT_ARCH=x86_64$/m, 'target.conf names the architecture';
 like $tc, qr/^OWRT_TEST_IMAGE=openwrt\/rootfs:x86-64-24\.10\.4$/m, 'and the image the package is checked in';
-for my $f (qw(build-ipk.sh test-ipk.sh)) {
+like $tc, qr/^OWRT_APK_BUILD_IMAGE=alpine:3\.24$/m, 'the .apk builder: apk-tools 3 with mkpkg';
+like $tc, qr/^OWRT_APK_TEST_IMAGE=openwrt\/rootfs:x86-64-25\.12\.6$/m, 'and the 25.12 image the .apk is checked in';
+for my $f (qw(build-ipk.sh test-ipk.sh read-apk.sh test-apk.sh)) {
     like slurp("$root/openwrt/$f"), qr{^source "\$HERE/target\.conf"$}m, "openwrt/$f reads target.conf";
 }
 

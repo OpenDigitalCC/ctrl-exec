@@ -122,10 +122,18 @@ pairing (see *Initial Setup*).
 
 ### OpenWrt package
 
-Each release carries the agent as an OpenWrt package for OpenWrt 24.10 on
-x86/64 (opkg), with the privileged executor already built:
-`ctrl-exec-agent_<version>_x86_64.ipk`, and a `.sha256` that names the bare file.
-Tested on OpenWrt 24.10.4 r28959-29397011cc, x86/64.
+Each release carries the agent as an OpenWrt package for x86/64, with the
+privileged executor already built, in both package formats, each with a
+`.sha256` that names the bare file:
+
+| OpenWrt | Package manager | File |
+|---|---|---|
+| 24.10 and earlier | opkg | `ctrl-exec-agent_<version>_x86_64.ipk` |
+| 25.12 and later | apk (apk-tools 3) | `ctrl-exec-agent_<version>_x86_64.apk` |
+
+Both hold the same files and do the same on install. Tested on OpenWrt
+24.10.4 r28959-29397011cc (`.ipk`) and 25.12.6 r33311-981c978eff (`.apk`),
+x86/64. The steps below are written for opkg; the apk commands follow them.
 
 Check the free space first. The agent needs about 25 MB on the root
 filesystem, almost all of it Perl and its modules, and a stock x86/64 image
@@ -162,7 +170,24 @@ the package is "incompatible with the architectures configured" - misleading:
 the architecture is right, the lists are empty. `opkg update` lets opkg fetch
 the dependencies (`perl`, the `perlbase-*` modules it uses,
 `perl-io-socket-ssl`, `perl-net-ssleay`, `openssl-util`) from the release's own
-feeds. The package:
+feeds.
+
+On OpenWrt 25.12 and later, which use apk instead of opkg, copy the `.apk`
+and its `.sha256` the same way and install it with:
+
+```bash
+cd /tmp
+sha256sum -c ctrl-exec-agent_<version>_x86_64.apk.sha256
+apk update
+apk add --allow-untrusted ./ctrl-exec-agent_<version>_x86_64.apk
+```
+
+The package is not signed with a key the router trusts (only packages from
+the OpenWrt feeds are), so apk refuses it with `UNTRUSTED signature` unless
+`--allow-untrusted` is given; the `.sha256` check above is what vouches for
+the file. The dependencies are the same packages, from the 25.12 feeds.
+
+The package:
 
 - installs the agent as `/usr/bin/ctrl-exec-agent` (and `cea`), its library in
   `/usr/lib/ctrl-exec`, and the executor as `/usr/sbin/ctrl-exec-executor` - a
@@ -205,11 +230,31 @@ ctrl-exec-agent` stops and disables the services and removes the package's
 files; the config, certificates, state, scripts and firewall rule stay, so a
 later install carries on where it left off.
 
+With apk the same is `apk add --allow-untrusted ./<newer>.apk` (it stops the
+services, replaces the files, starts them again and runs doctor) and `apk del
+ctrl-exec-agent` (the same files stay).
+
 The demonstrator script (`/opt/ctrl-exec-scripts/ctrl-exec-demonstrator.sh`,
-off by default in `scripts.conf`) is a bash script: `opkg install bash` before
-enabling it. Moving a router from a tarball install to the package: run
-`./install.sh --uninstall` from the tarball first (it keeps the config and
-certificates), then install the package.
+off by default in `scripts.conf`) is a bash script: `opkg install bash` (or
+`apk add bash`) before enabling it. Moving a router from a tarball install to
+the package: run `./install.sh --uninstall` from the tarball first (it keeps
+the config and certificates), then install the package.
+
+#### Upgrading a router from OpenWrt 24.10 to 25.12
+
+A sysupgrade from 24.10 to 25.12 that keeps the settings keeps `/etc/config`
+(the firewall rule as you left it) and what the package lists in
+`/lib/upgrade/keep.d`: `/etc/ctrl-exec-agent/` (config, certificates and the
+agent's state, so its pairing) and `/opt/ctrl-exec-scripts/`. It does not keep
+packages installed with opkg: the new image has no agent, and opkg packages
+cannot be installed on 25.12. After the sysupgrade, install the `.apk` as
+above. It finds the kept config and leaves it alone (it seeds only what is
+missing, adds no second firewall rule, and makes the state link again),
+creates the `ctrl-exec-agent` user with the same ids as before (9443), so the
+kept files keep their owner, and enables and starts both services: the agent
+carries on with its pairing, with no new request-pairing. Install the openwrt
+plugin's `.apk` too, if the router had the plugin; its scripts in
+`/opt/ctrl-exec-scripts` and their `scripts.conf` entries are kept.
 
 #### Growing the root partition of an OpenWrt VM
 
@@ -442,8 +487,10 @@ sudo ./install.sh --agent --run-tests
 `t/auth.t` and `t/pairing-ctrl-exec.t` require `libjson-perl` / `perl-json`
 and are skipped automatically if not available.
 
-The OpenWrt package is checked in the OpenWrt image (docker, network for the
-feeds): `openwrt/test-ipk.sh dist/ctrl-exec-agent_<version>_x86_64.ipk`.
+The OpenWrt packages are checked in the OpenWrt images (docker, network for
+the feeds): `openwrt/test-ipk.sh dist/ctrl-exec-agent_<version>_x86_64.ipk`
+(24.10) and `openwrt/test-apk.sh dist/ctrl-exec-agent_<version>_x86_64.apk`
+(25.12; it also builds the next version to test the upgrade).
 
 
 ## Initial Setup

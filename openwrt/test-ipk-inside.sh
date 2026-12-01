@@ -1,8 +1,11 @@
 #!/bin/sh
 # openwrt/test-ipk-inside.sh - checks the ctrl-exec-agent package in the
-# OpenWrt image (T-103). Runs INSIDE the container that openwrt/test-ipk.sh
-# starts: $1 is the package, $2 the same package with a higher version (the
-# upgrade). Needs network for `opkg update` (downloads.openwrt.org).
+# OpenWrt image (T-103, T-129). Runs INSIDE the container that
+# openwrt/test-ipk.sh or openwrt/test-apk.sh starts: $1 is the package, $2 the
+# same package with a higher version (the upgrade), $3 its format: ipk (opkg,
+# 24.10; the default) or apk (apk-tools 3, 25.12+). The checks are the same
+# for both; only the package manager's commands differ (the pm_ functions).
+# Needs network for the feeds (downloads.openwrt.org).
 #
 # What a container cannot show: procd does not run here, so no service is
 # started by procd; the init scripts' own start_service code is run directly
@@ -11,6 +14,31 @@ set -u
 
 IPK=$1
 IPK_UP=$2
+FMT=${3:-ipk}
+case "$FMT" in
+    ipk)
+        pm_update()  { opkg update; }
+        pm_install() { opkg install "$1"; }
+        pm_remove()  { opkg remove ctrl-exec-agent; }
+        pm_installed() { opkg status ctrl-exec-agent | grep -q installed; }
+        pm_version() { opkg info ctrl-exec-agent | sed -n 's/^Version: //p' | head -n 1; }
+        pm_deps()    { opkg info ctrl-exec-agent | sed -n 's/^Depends: //p' | tr -d ' ' | tr ',' ' '; }
+        pm_dep_installed() { opkg info "$1" | grep -q '^Status: .* installed'; }
+        pm_dep_version()   { opkg info "$1" | sed -n 's/^Version: //p' | head -n 1; }
+        ;;
+    apk)
+        # A package file is not signed by a key the router trusts.
+        pm_update()  { apk update; }
+        pm_install() { apk add --allow-untrusted "$1"; }
+        pm_remove()  { apk del ctrl-exec-agent; }
+        pm_installed() { apk info -e ctrl-exec-agent; }
+        pm_version() { apk query --fields version --installed ctrl-exec-agent | sed -n 's/^Version: //p' | head -n 1; }
+        pm_deps()    { apk info -R ctrl-exec-agent | sed '1d; /^$/d' | tr '\n' ' '; }
+        pm_dep_installed() { apk info -e "$1"; }
+        pm_dep_version()   { apk query --fields version --installed "$1" | sed -n 's/^Version: //p' | head -n 1; }
+        ;;
+    *) echo "unknown package format: $FMT" >&2; exit 2 ;;
+esac
 PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "ok   - $*"; }
@@ -46,8 +74,8 @@ mkdir -p /var/lock /var/run /tmp/.uci
 mkdir -p /var/lib/ctrl-exec-agent
 echo "0123abcd dispatcher-pre" > /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
 
-echo "== opkg update"
-opkg update > /tmp/opkg-update.log 2>&1 || { cat /tmp/opkg-update.log; nok "opkg update"; exit 1; }
+echo "== $FMT: update the package lists"
+pm_update > /tmp/pm-update.log 2>&1 || { cat /tmp/pm-update.log; nok "package list update"; exit 1; }
 
 # NO_WAN_ZONE=1: a router with no wan zone. Delete the zone(s) named wan; the
 # package must then add no firewall rule (T-117).
@@ -59,9 +87,10 @@ if [ -n "${NO_WAN_ZONE:-}" ]; then
     check "the image's wan zone is gone" sh -c '! uci -q show firewall | grep -q "\.name=.wan.$"'
 fi
 
-echo "== opkg install $IPK"
-if opkg install "$IPK" > /tmp/install.log 2>&1; then ok "opkg install"; else nok "opkg install"; fi
+echo "== install $IPK ($FMT)"
+if pm_install "$IPK" > /tmp/install.log 2>&1; then ok "$FMT install"; else nok "$FMT install"; fi
 cat /tmp/install.log
+VER_A=$(pm_version)
 
 # fw4's own check of the firewall config: it must not call our rule invalid
 # (src 'wan' with no wan zone). A disabled rule is reported as ignored, which is
@@ -81,16 +110,21 @@ fi
 
 
 echo "== Depends: each from the feeds, installed"
-deps=$(opkg info ctrl-exec-agent | sed -n 's/^Depends: //p' | tr -d ' ' | tr ',' ' ')
+deps=$(pm_deps)
+check "the package declares its dependencies" [ -n "$deps" ]
 for d in $deps; do
-    v=$(opkg info "$d" | sed -n 's/^Version: //p' | head -n 1)
-    if opkg info "$d" | grep -q '^Status: .* installed'; then
+    v=$(pm_dep_version "$d")
+    if pm_dep_installed "$d" > /dev/null 2>&1; then
         ok "dependency $d $v installed"
     else
         nok "dependency $d not installed"
     fi
 done
-opkg info ctrl-exec-agent | grep -E '^(Package|Version|Architecture|Depends|Status):'
+echo "ctrl-exec-agent $VER_A installed"
+if [ "$FMT" = apk ]; then
+    check "apk: the file list OpenWrt reads is installed" grep -qx /etc/init.d/ctrl-exec-agent /lib/apk/packages/ctrl-exec-agent.list
+    check "apk: the service user file is installed" grep -qx 'ctrl-exec-agent=9443:ctrl-exec-agent=9443' /lib/apk/packages/ctrl-exec-agent.rusers
+fi
 
 echo "== files and modes"
 expect_mog /usr/bin/ctrl-exec-agent          "755 root:root"
@@ -174,7 +208,7 @@ done
 /usr/bin/ctrl-exec-agent --version > /tmp/ver.txt 2>&1
 cat /tmp/ver.txt
 check "agent --version is the package version" \
-    grep -qx "ctrl-exec-agent $(opkg info ctrl-exec-agent | sed -n 's/^Version: //p')" /tmp/ver.txt
+    grep -qx "ctrl-exec-agent $VER_A" /tmp/ver.txt
 /usr/bin/ctrl-exec-agent self-check > /tmp/self-check.txt 2>&1
 SC=$?
 cat /tmp/self-check.txt
@@ -221,9 +255,10 @@ echo "== remove, then install again: config intact"
 echo "# t103 operator edit" >> /etc/ctrl-exec-agent/agent.conf
 cp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
 cp /etc/ctrl-exec-agent/scripts.conf /tmp/scripts.conf.before
-opkg remove ctrl-exec-agent > /tmp/remove.log 2>&1
+pm_remove > /tmp/remove.log 2>&1
 cat /tmp/remove.log
-check "package removed" sh -c '! opkg status ctrl-exec-agent | grep -q installed'
+pm_not_installed() { ! pm_installed > /dev/null 2>&1; }
+check "package removed" pm_not_installed
 check "agent binary gone" [ ! -e /usr/bin/ctrl-exec-agent ]
 check "init scripts gone" [ ! -e /etc/init.d/ctrl-exec-agent ]
 check "agent.conf kept after remove" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
@@ -231,7 +266,7 @@ check "state kept after remove" grep -q dispatcher-pre /etc/ctrl-exec-agent/stat
 check "firewall rule kept after remove" [ "$(rules)" = 1 ]
 check "firewall rule unchanged by remove" \
     rule_as_before
-if opkg install "$IPK" > /tmp/reinstall.log 2>&1; then ok "reinstall"; else nok "reinstall"; fi
+if pm_install "$IPK" > /tmp/reinstall.log 2>&1; then ok "reinstall"; else nok "reinstall"; fi
 cat /tmp/reinstall.log
 check "agent.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
 check "scripts.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/scripts.conf /tmp/scripts.conf.before
@@ -242,19 +277,29 @@ check "the reinstall does not print the disabled-rule hint" sh -c "! grep -q 'is
 expect_mog /etc/ctrl-exec-agent/agent.conf "640 root:ctrl-exec-agent"
 
 echo "== upgrade"
-if opkg install "$IPK_UP" > /tmp/upgrade.log 2>&1; then ok "upgrade"; else nok "upgrade"; fi
+if pm_install "$IPK_UP" > /tmp/upgrade.log 2>&1; then ok "upgrade"; else nok "upgrade"; fi
 cat /tmp/upgrade.log
-check "upgraded version installed" opkg info ctrl-exec-agent
+VER_B=$(pm_version)
+check "upgraded version installed ($VER_A -> $VER_B)" sh -c '[ -n "$1" ] && [ "$1" != "$2" ]' sh "$VER_B" "$VER_A"
 check "agent.conf unchanged by upgrade" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
 check "still one firewall rule after upgrade" [ "$(rules)" = 1 ]
 check "the operator's rule unchanged by upgrade" \
     rule_as_before
 check "upgrade ran doctor" grep -qi 'doctor\|problem\|note\|pair' /tmp/upgrade.log
 check "state link kept" [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
-opkg info ctrl-exec-agent | grep -E '^(Version|Status):'
+# test-apk.sh's upgrade is a real build of the next version; test-ipk.sh's is
+# the same files under a higher control Version, so only the apk one can show
+# the new agent in place.
+if [ "$FMT" = apk ]; then
+    check "the agent reports the upgraded version" sh -c '/usr/bin/ctrl-exec-agent --version | grep -qx "ctrl-exec-agent $1"' sh "$VER_B"
+fi
+check "init scripts still enabled after upgrade" sh -c '[ -L /etc/rc.d/S95ctrl-exec-agent ] && [ -L /etc/rc.d/S94ctrl-exec-executor ]'
+leftover=$(find /etc /lib/apk /usr -name '*.apk-new' -o -name '*-opkg' 2> /dev/null)
+check "the upgrade left no .apk-new / -opkg copies${leftover:+: $leftover}" [ -z "$leftover" ]
+check "the upgrade left no uci-defaults script to run at boot" [ ! -e /etc/uci-defaults/99-ctrl-exec-agent ]
 
 echo "== an earlier install's enabled rule (anonymous, no src_ip) is left as it is"
-opkg remove ctrl-exec-agent > /tmp/remove2.log 2>&1
+pm_remove > /tmp/remove2.log 2>&1
 uci delete firewall.ctrl_exec_agent
 uci add firewall rule > /dev/null
 uci set firewall.@rule[-1].name='Allow-ctrl-exec-agent'
@@ -264,7 +309,7 @@ uci set firewall.@rule[-1].proto='tcp'
 uci set firewall.@rule[-1].target='ACCEPT'
 uci commit firewall
 rule_state > /tmp/rule.old
-if opkg install "$IPK" > /tmp/install3.log 2>&1; then ok "install over an earlier rule"; else nok "install over an earlier rule"; fi
+if pm_install "$IPK" > /tmp/install3.log 2>&1; then ok "install over an earlier rule"; else nok "install over an earlier rule"; fi
 check "still one firewall rule" [ "$(rules)" = 1 ]
 check "no named rule added beside it" sh -c '! uci -q get firewall.ctrl_exec_agent'
 old_rule_same() { [ "$(rule_state)" = "$(cat /tmp/rule.old)" ]; }

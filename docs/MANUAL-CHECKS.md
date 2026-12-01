@@ -339,8 +339,9 @@ Fail
 OpenWrt-specific. Confirms the agent and (with the OpenWrt package) the
 executor run under procd, survive a restart and a reboot, run a script through
 the executor, and log to the ring buffer readable via `logread`. The package's
-container check (`openwrt/test-ipk.sh`) covers everything here except what
-needs procd, a paired dispatcher and a reboot.
+container checks (`openwrt/test-ipk.sh` for the `.ipk` on 24.10,
+`openwrt/test-apk.sh` for the `.apk` on 25.12) cover everything here except
+what needs procd, a paired dispatcher and a reboot.
 
 ```bash
 # On the OpenWrt agent, when the dispatcher is on the WAN side: the 7443 rule is

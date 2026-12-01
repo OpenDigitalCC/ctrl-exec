@@ -1,0 +1,18 @@
+#!/bin/sh
+# ctrl-exec-agent pre-deinstall for the OpenWrt apk package (OpenWrt 25.12 and
+# later, T-129): OpenWrt's own apk pre-deinstall. default_prerm stops the init
+# scripts listed in /lib/apk/packages/ctrl-exec-agent.list and, on removal,
+# disables them. Config, certificates, agent state, scripts and the firewall
+# rule are left in place, as openwrt/prerm leaves them for the .ipk.
+#
+# openwrt/build-ipk.sh also writes this as the pre-upgrade script, with
+# PKG_UPGRADE=1 exported first: apk runs no pre-deinstall on an upgrade, and
+# without it the services would keep running the old code; default_prerm then
+# stops them without disabling them, as opkg does on an .ipk upgrade, and the
+# post-upgrade script starts them again.
+[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+# shellcheck disable=SC1091  # the router's own /lib/functions.sh
+. "${IPKG_INSTROOT}/lib/functions.sh"
+export root="${IPKG_INSTROOT}"
+export pkgname="ctrl-exec-agent"
+default_prerm

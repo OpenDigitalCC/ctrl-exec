@@ -8,14 +8,15 @@
 #       Bumps VERSION, creates git tag, generates sbom.json. Also builds the
 #       versioned .deb packages (ctrl-exec-common, ctrl-exec-agent, ctrl-exec)
 #       from debian/ into dist/, keeping debian/changelog in step with the
-#       release version, and the OpenWrt package of the agent
-#       (ctrl-exec-agent_<version>_<arch>.ipk, openwrt/build-ipk.sh). By default
+#       release version, and the OpenWrt packages of the agent
+#       (ctrl-exec-agent_<version>_<arch>.ipk for opkg and .apk for OpenWrt
+#       25.12+, openwrt/build-ipk.sh). By default
 #       it then commits the release and pushes the
 #       branch and tag; --no-auto stops after building and prints the manual git
 #       steps instead. --no-deb skips the .deb build; it is also skipped
 #       gracefully when debian/ or dpkg-buildpackage is absent. --no-openwrt
-#       skips the .ipk; it is also skipped, with a warning, when docker or the
-#       builder image (openwrt/target.conf) is absent. --dry-run builds
+#       skips the .ipk and .apk; they are also skipped, with a warning, when
+#       docker or a builder image (openwrt/target.conf) is absent. --dry-run builds
 #       everything to verify it (allowing an uncommitted tree), then restores the
 #       tree and removes the artifacts - no version bump, tag, commit, or push.
 #
@@ -159,6 +160,50 @@ check_ipk() {
     info "Release check: $(basename "$ipk") is version $want ($arch) and contains the executor."
 }
 
+# Guard for the OpenWrt 25.12+ package (T-129), as check_ipk: an .apk is an
+# apk-tools 3 (ADB) file, read by openwrt/read-apk.sh (apk adbdump and apk
+# extract, in the builder image). Checks the name, the version against the
+# release, the architecture against the file name, the executor (an
+# executable ELF file), the four scripts, and the file list in
+# /lib/apk/packages that OpenWrt's default_postinst reads to enable and start
+# the init scripts - without it the package installs but its services never
+# start.
+check_apk() {
+    local apk="$1" want="$2" t name got arch exe s list
+    t=$(mktemp -d)
+    _apk_fail() {
+        rm -rf "$t"
+        die "Release check failed: $1 Nothing committed, tagged or pushed."
+    }
+    bash openwrt/read-apk.sh "$apk" "$t" >/dev/null 2>&1 && [[ -s "$t/adbdump.txt" ]] \
+        || _apk_fail "$apk is not a readable .apk (openwrt/read-apk.sh could not read it)."
+    # The info block's own fields are indented two spaces (file entries more).
+    name=$(sed -n 's/^  name: //p' "$t/adbdump.txt" | head -n 1)
+    got=$(sed -n 's/^  version: //p' "$t/adbdump.txt" | head -n 1)
+    arch=$(sed -n 's/^  arch: //p' "$t/adbdump.txt" | head -n 1)
+    [[ "$name" == ctrl-exec-agent ]] \
+        || _apk_fail "$apk has name '${name:-<missing>}', expected 'ctrl-exec-agent'."
+    [[ "$got" == "$want" ]] \
+        || _apk_fail "$apk has version '${got:-<missing>}', expected '$want'."
+    [[ "$(basename "$apk")" == "ctrl-exec-agent_${want}_${arch}.apk" ]] \
+        || _apk_fail "$apk is named for another version or architecture than its metadata says (ctrl-exec-agent $want $arch)."
+    exe="$t/data/usr/sbin/ctrl-exec-executor"
+    [[ -e "$exe" ]] \
+        || _apk_fail "$apk lacks usr/sbin/ctrl-exec-executor (the prebuilt executor)."
+    [[ -x "$exe" && "$(head -c 4 "$exe" | od -An -c | tr -d ' ')" == '177ELF' ]] \
+        || _apk_fail "$apk has a usr/sbin/ctrl-exec-executor that is not an executable ELF binary."
+    for s in post-install post-upgrade pre-deinstall pre-upgrade; do
+        grep -q "^  $s:" "$t/adbdump.txt" \
+            || _apk_fail "$apk has no $s script."
+    done
+    list="$t/data/lib/apk/packages/ctrl-exec-agent.list"
+    grep -qx /etc/init.d/ctrl-exec-agent "$list" 2>/dev/null \
+        && grep -qx /etc/init.d/ctrl-exec-executor "$list" \
+        || _apk_fail "$apk has no lib/apk/packages/ctrl-exec-agent.list naming its init scripts (OpenWrt would not enable or start them)."
+    rm -rf "$t"
+    info "Release check: $(basename "$apk") is version $want ($arch), contains the executor, its scripts and its file list."
+}
+
 # Build the OpenWrt package of the agent into $1=dist dir for release version
 # $2 (openwrt/build-ipk.sh, for the variant in openwrt/target.conf), then check
 # it. Modelled on build_debs: skipped with a warning when the build tooling is
@@ -167,7 +212,7 @@ check_ipk() {
 # build fails - a broken package must not ship.
 OPENWRT_SKIPPED=""
 build_openwrt() {
-    local dist="$1" version="$2" rc=0 ipk old n=0 removed=0
+    local dist="$1" version="$2" rc=0 ipk apk old n=0 m=0 removed=0
     if [[ ! -f openwrt/build-ipk.sh ]]; then
         warn "No openwrt/ directory - skipping the OpenWrt package."
         OPENWRT_SKIPPED="no openwrt/ directory"
@@ -178,8 +223,8 @@ build_openwrt() {
     case "$rc" in
         0) ;;
         3)
-            warn "OpenWrt package NOT built: its build tooling is not here (see above)."
-            warn "The tarball and the .debs are still produced; this release has no .ipk."
+            warn "OpenWrt packages NOT built: their build tooling is not here (see above)."
+            warn "The tarball and the .debs are still produced; this release has no .ipk or .apk."
             OPENWRT_SKIPPED="build tooling not here"
             return 0 ;;
         *)
@@ -192,10 +237,18 @@ build_openwrt() {
     done
     [[ "$n" -gt 0 ]] \
         || die "Release check failed: no ctrl-exec-agent_${version}_*.ipk in $dist after the OpenWrt build. Nothing committed, tagged or pushed."
+    for apk in "$dist"/ctrl-exec-agent_"${version}"_*.apk; do
+        [[ -e "$apk" ]] || continue
+        check_apk "$apk" "$version"
+        m=$((m + 1))
+    done
+    [[ "$m" -gt 0 ]] \
+        || die "Release check failed: no ctrl-exec-agent_${version}_*.apk in $dist after the OpenWrt build. Nothing committed, tagged or pushed."
 
     # Prune stale-version packages, as for the .debs.
     if [[ "$DRY_RUN" -ne 1 ]]; then
-        for old in "$dist"/ctrl-exec-agent_*.ipk "$dist"/ctrl-exec-agent_*.ipk.sha256; do
+        for old in "$dist"/ctrl-exec-agent_*.ipk "$dist"/ctrl-exec-agent_*.ipk.sha256 \
+                   "$dist"/ctrl-exec-agent_*.apk "$dist"/ctrl-exec-agent_*.apk.sha256; do
             [[ -e "$old" ]] || continue
             case "$old" in
                 *_"${version}"_*) continue ;;
@@ -204,7 +257,7 @@ build_openwrt() {
             git rm --cached --quiet --ignore-unmatch "$old" 2>/dev/null || true
             removed=$((removed + 1))
         done
-        [[ "$removed" -gt 0 ]] && info "Pruned $removed stale .ipk artefact(s) from $dist/"
+        [[ "$removed" -gt 0 ]] && info "Pruned $removed stale .ipk/.apk artefact(s) from $dist/"
     fi
     return 0
 }
@@ -567,7 +620,9 @@ cleanup() {
               "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.buildinfo \
               "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.changes \
               "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk \
-              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256 2>/dev/null || true
+              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256 \
+              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk \
+              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk.sha256 2>/dev/null || true
         [[ -n "$SNAP_DIR" ]] && rm -rf "$SNAP_DIR"
     fi
     rm -rf "$STAGE_DIR" 2>/dev/null || true
@@ -762,7 +817,7 @@ if [[ "$BUILD_DEBS" -eq 1 ]] && compgen -G "$DIST_DIR/ctrl-exec*_${VERSION}_*.de
     echo "             $DIST_DIR/ctrl-exec-dispatcher_${VERSION}_all.deb"
 fi
 if [[ -z "$OPENWRT_SKIPPED" ]]; then
-    for f in "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk; do
+    for f in "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk; do
         if [[ -e "$f" ]]; then echo "  OpenWrt:   $f (+ .sha256)"; fi
     done
 else
@@ -780,7 +835,7 @@ echo "    ./make-release.sh --brand <name> --from $TARBALL"
 echo ""
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    info "DRY RUN: build of $VERSION succeeded (tarball + .deb + .ipk as listed above). Nothing kept."
+    info "DRY RUN: build of $VERSION succeeded (tarball + .deb + .ipk + .apk as listed above). Nothing kept."
 elif [[ "$AUTO" -eq 1 ]]; then
     info "Auto mode: committing the release..."
     git add -u                             # stages tarball/deb deletions from git rm above
@@ -789,6 +844,7 @@ elif [[ "$AUTO" -eq 1 ]]; then
     [[ "$BUILD_DEBS" -eq 1 ]] && git add "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb 2>/dev/null
     if [[ -z "$OPENWRT_SKIPPED" ]]; then
         git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256
+        git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk.sha256
     fi
     git commit -m "release: $VERSION"
     if [[ "$TAG_SKIP" -eq 0 ]]; then
@@ -827,6 +883,7 @@ else
     fi
     if [[ -z "$OPENWRT_SKIPPED" ]]; then
         echo "       git add $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk.sha256"
+        echo "       git add $DIST_DIR/ctrl-exec-agent_${VERSION}_*.apk $DIST_DIR/ctrl-exec-agent_${VERSION}_*.apk.sha256"
     fi
     echo "       git commit -m 'release: $VERSION'"
     echo ""

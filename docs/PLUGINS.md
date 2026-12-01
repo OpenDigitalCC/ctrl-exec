@@ -31,9 +31,11 @@ protocol and the agent script protocol.
   `/usr/share/ctrl-exec/plugins/`; copy what you want from there to its
   place (an agent script to the agent's scripts directory and into
   `scripts.conf`, an auth hook to the path `auth_hook` names).
-- The OpenWrt package `ctrl-exec-plugin-openwrt_<version>_all.ipk` installs
-  the `openwrt` agent scripts on a router. The agent itself is the separate
-  `ctrl-exec-agent` package (see *OpenWrt package* in INSTALL.md).
+- The OpenWrt package `ctrl-exec-plugin-openwrt_<version>_all.ipk` (OpenWrt
+  24.10, opkg) or `ctrl-exec-plugin-openwrt_<version>_all.apk` (25.12 and
+  later, apk) installs the `openwrt` agent scripts on a router. The agent
+  itself is the separate `ctrl-exec-agent` package (see *OpenWrt package* in
+  INSTALL.md).
 
 The plugins are versioned and released separately from ctrl-exec.
 

@@ -1,0 +1,50 @@
+#!/bin/sh
+# ctrl-exec-agent post-install for the OpenWrt apk package (OpenWrt 25.12 and
+# later, T-129). openwrt/build-ipk.sh writes it into the .apk with
+# openwrt/postinst-pkg inlined at the @POSTINST_PKG@ line, and writes the
+# post-upgrade script as this one with PKG_UPGRADE=1 exported first.
+#
+# The start is OpenWrt's own apk post-install (as 25.12's packages carry it):
+# export root and pkgname, then add_group_and_user, which creates the service
+# user from /lib/apk/packages/ctrl-exec-agent.rusers. The rest is what
+# openwrt/postinst does for the .ipk, in the same order: the package's
+# uci-defaults script (the firewall rule), postinst-pkg, then default_postinst,
+# which enables (fresh install only) and starts the init scripts it finds in
+# /lib/apk/packages/ctrl-exec-agent.list. default_postinst sources a
+# postinst-pkg only from opkg's info directory, hence the inlining.
+[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+# shellcheck disable=SC1091  # the router's own /lib/functions.sh
+. "${IPKG_INSTROOT}/lib/functions.sh"
+export root="${IPKG_INSTROOT}"
+export pkgname="ctrl-exec-agent"
+add_group_and_user
+
+# The firewall rule, run the way default_postinst runs a uci-defaults script
+# and at the point it runs it under opkg: before postinst-pkg, which says how
+# to open the rule. default_postinst then finds the script gone.
+if [ -z "${IPKG_INSTROOT}" ] && [ -f /etc/uci-defaults/99-ctrl-exec-agent ]; then
+    mkdir -p /tmp/.uci
+    ( cd /etc/uci-defaults && . ./99-ctrl-exec-agent ) && rm -f /etc/uci-defaults/99-ctrl-exec-agent
+fi
+
+# openwrt/postinst-pkg, in a subshell as default_postinst sources it.
+(
+@POSTINST_PKG@
+)
+
+default_postinst
+rc=$?
+
+# After an upgrade, once the services are started again, print what doctor
+# finds (T-055), as openwrt/postinst does: report only, never --fix, and never
+# a reason to fail the install. Give the executor's socket a few seconds.
+if [ -z "${IPKG_INSTROOT}" ] && [ "${PKG_UPGRADE}" = "1" ]; then
+    n=0
+    while [ ! -S /run/ctrl-exec-agent/exec.sock ] && [ "$n" -lt 5 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    /usr/bin/ctrl-exec-agent doctor --brief || true
+fi
+exit "$rc"
