@@ -7,6 +7,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.15 — (unreleased)
 
+- **Fixed** an async run whose job is gone (agent crash, host reboot, job killed from outside) is closed instead of staying `running` until the result expires: the agent records the job's pid and start time, and the first `/result` or `/stop` that finds it gone writes the host as done with exit -1, `lost: true`, the error "the run ended without a result" and any output written; `ced stop` then reports it `finished`. Records from an older agent are left as they are. (T-128)
+
 ## 0.14.14 — stop an async run
 
 Upgrading from 0.14.13: nothing to do. Dispatcher auth hooks that list the actions they allow refuse the new `stop` action until it is added.

@@ -311,6 +311,11 @@ command prints each host's outcome, then the record:
 
 `finished`
 : the run had already ended; nothing was stopped and its own result is kept.
+  A run whose job had vanished (agent crash, host reboot, the job killed from
+  outside) is reported here too: the agent closes such a run as `done`, `exit`
+  -1, `lost: true`, `error` "the run ended without a result", keeping any output
+  written, the first time its result or a stop is asked for. `status` and
+  `wait` show it like any finished host.
 
 `unknown`
 : the agent holds no such run: it was purged (results live 24h), or the run

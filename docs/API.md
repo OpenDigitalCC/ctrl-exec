@@ -381,7 +381,9 @@ then. No body is needed.
 The reply is the run record as `GET /status/{reqid}` returns it, after the
 stop, plus `stop`: the outcome per host, one of `stopped`, `stopping` (asked;
 the agent's final result is not written yet - poll `/status`), `finished`
-(already ended; nothing stopped), `unknown` (the agent has no such run:
+(already ended; nothing stopped - this includes a run whose job had vanished,
+recorded `done` with `exit` -1, `lost: true` and `error` "the run ended without
+a result"), `unknown` (the agent has no such run:
 purged, or another dispatcher's), `unsupported` (an agent older than 0.14.14,
 which has no stop), `not-running` (the host never ran it) or `error`.
 

@@ -127,6 +127,20 @@ sub submit (%opts) {
 
     my $stop_file = _stop_path($runs_dir, $owner, $reqid);
     my $spawned = _spawn_detached(sub {
+        # T-128: say what this job is, so a reader can tell it is gone. The pid
+        # alone is not enough (a pid is reused); its start time makes it unique.
+        my $start = _proc_start($$);
+        if (defined $start) {
+            _write_record($runs_dir, $owner, $reqid, {
+                reqid   => $reqid,
+                status  => 'running',
+                script  => $script,
+                owner   => $owner,
+                started => $started,
+                (defined $opts{grace} ? (grace => $opts{grace}) : ()),
+                job_pid => $$, job_start => $start,
+            });
+        }
         my $deadline = $opts{deadline};
         my $result = Exec::Agent::Runner::run_script(
             $script_path, $args, $context, $timeout,
@@ -220,7 +234,58 @@ sub result ($reqid, $runs_dir = undef, $owner = undef) {
     $runs_dir //= $DEFAULT_RUNS_DIR;
     my $file = _record_path($runs_dir, $owner, $reqid);
     return unless -f $file;
-    return eval { decode_json(scalar slurp_maybe($file)) };
+    my $rec = eval { decode_json(scalar slurp_maybe($file)) };
+    return $rec unless ref $rec eq 'HASH';
+    return _close_if_lost($rec, $runs_dir, $owner, $reqid);
+}
+
+# T-128: a record still 'running' whose detached job is gone (agent crash, host
+# reboot, job killed from outside) is closed as done, exit -1 and lost, keeping
+# the fields it has. The job is identified by the pid and /proc start time it
+# recorded; a pid that is now another process (different start time) is gone.
+# A record without those fields (an older agent's, or one read before the job
+# wrote them) is left as it is.
+sub _close_if_lost ($rec, $runs_dir, $owner, $reqid) {
+    return $rec unless ($rec->{status} // '') eq 'running';
+    my ($pid, $start) = ($rec->{job_pid}, $rec->{job_start});
+    return $rec unless defined $pid && $pid =~ /^\d+\z/ && defined $start && length $start;
+    return $rec unless -r '/proc/self/stat';   # no /proc: cannot tell, so do not close
+    return $rec if (_proc_start($pid) // '') eq $start;
+
+    # The job may have written its result between the read and the check.
+    my $file = _record_path($runs_dir, $owner, $reqid);
+    my $now  = eval { decode_json(scalar slurp_maybe($file)) };
+    return $now unless ref $now eq 'HASH' && ($now->{status} // '') eq 'running';
+
+    my %lost = (
+        %$now,
+        status   => 'done',
+        finished => _now(),
+        exit     => -1,
+        lost     => JSON::true,
+        error    => 'the run ended without a result',
+    );
+    delete @lost{qw(job_pid job_start)};
+    _write_record($runs_dir, $owner, $reqid, \%lost);
+    unlink _stop_path($runs_dir, $owner, $reqid);
+    Exec::Log::log_action('WARNING', {
+        ACTION => 'run-lost', SCRIPT => $now->{script} // '', REQID => $reqid,
+    });
+    return \%lost;
+}
+
+# The start time of a process (field 22 of /proc/<pid>/stat, clock ticks since
+# boot), or undef when there is no such process, it is a zombie, or /proc is not
+# readable. The comm field may hold spaces and parens, so parse after the last ')'.
+sub _proc_start ($pid) {
+    open my $fh, '<', "/proc/$pid/stat" or return;
+    my $st = <$fh>;
+    close $fh;
+    return unless defined $st && $st =~ /\A.*\)\s+(\S)\s+(.*)\z/s;
+    my ($state, $rest) = ($1, $2);
+    return if $state eq 'Z' || $state eq 'X';
+    my @f = split ' ', $rest;    # fields 4 onward: starttime (22) is index 18
+    return $f[18];
 }
 
 # True if a run record belongs to the dispatcher whose stable identity is $id.

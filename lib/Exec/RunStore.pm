@@ -171,7 +171,9 @@ sub aggregate (%opts) {
                     # A run the agent stopped (T-125) or timed out (T-124) says so.
                     ($f->{stopped}   ? (stopped   => JSON::true) : ()),
                     ($f->{timed_out} ? (timed_out => JSON::true) : ()),
-                    (($f->{stopped} || $f->{timed_out}) && defined $f->{error}
+                    # A run whose job vanished (T-128) is closed by the agent as lost.
+                    ($f->{lost}      ? (lost      => JSON::true) : ()),
+                    (($f->{stopped} || $f->{timed_out} || $f->{lost}) && defined $f->{error}
                         ? (error => $f->{error}) : ()),
                 );
             }
