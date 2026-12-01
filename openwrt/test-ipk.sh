@@ -1,0 +1,52 @@
+#!/bin/bash
+# openwrt/test-ipk.sh - install and check the ctrl-exec-agent package in the
+# OpenWrt image named in openwrt/target.conf (T-103).
+#
+# Usage: openwrt/test-ipk.sh <ctrl-exec-agent_<version>_<arch>.ipk>
+#
+# Starts one constrained, throwaway container (--cpus 1 --memory 512m, --rm)
+# and runs openwrt/test-ipk-inside.sh in it: install with the dependencies from
+# the release's feeds (opkg update inside the container needs network), files
+# and modes, the executor running a script under its profile, self-check and
+# doctor, remove + reinstall, and an upgrade to the same package with a higher
+# version (made here). The run through the executor needs a mount namespace,
+# so the container gets CAP_SYS_ADMIN with AppArmor unconfined (DOCKER.md).
+# The image is not pulled from here: exit 3 when it is not present.
+
+set -euo pipefail
+
+HERE=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=openwrt/target.conf
+source "$HERE/target.conf"
+
+[[ $# -eq 1 && -f "$1" ]] || { echo "usage: openwrt/test-ipk.sh <package.ipk>" >&2; exit 2; }
+ipk=$(cd -P "$(dirname "$1")" && pwd)/$(basename "$1")
+
+if ! docker image inspect "$OWRT_TEST_IMAGE" >/dev/null 2>&1; then
+    echo "test-ipk: image $OWRT_TEST_IMAGE is not present; pull it first: docker pull $OWRT_TEST_IMAGE" >&2
+    exit 3
+fi
+
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+mkdir -p "$W/pkg" "$W/up/outer" "$W/up/control"
+cp "$ipk" "$W/pkg/a.ipk"
+
+# The upgrade: the same package, its Version's last number plus one.
+tar -xzf "$ipk" -C "$W/up/outer"
+tar -xzf "$W/up/outer/control.tar.gz" -C "$W/up/control"
+ver=$(sed -n 's/^Version: //p' "$W/up/control/control")
+up_ver="${ver%.*}.$(( ${ver##*.} + 1 ))"
+sed -i "s/^Version: .*/Version: $up_ver/" "$W/up/control/control"
+tar --format=gnu --numeric-owner --owner=0 --group=0 --sort=name \
+    -cf - -C "$W/up/control" . | gzip -9n > "$W/up/outer/control.tar.gz"
+tar --format=gnu --numeric-owner --owner=0 --group=0 --sort=name \
+    -cf - -C "$W/up/outer" ./debian-binary ./data.tar.gz ./control.tar.gz \
+    | gzip -9n > "$W/pkg/b.ipk"
+chmod -R a+rX "$W/pkg"
+
+echo "test-ipk: $(basename "$ipk") (upgrade to $up_ver) in $OWRT_TEST_IMAGE"
+docker run --rm --pull never --cpus 1 --memory 512m \
+    --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+    -v "$W/pkg:/pkg:ro" -v "$HERE:/t:ro" \
+    "$OWRT_TEST_IMAGE" /bin/sh /t/test-ipk-inside.sh /pkg/a.ipk /pkg/b.ipk

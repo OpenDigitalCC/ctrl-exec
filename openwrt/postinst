@@ -1,0 +1,25 @@
+#!/bin/sh
+# The standard OpenWrt package postinst: default_postinst creates the service
+# user (Require-User in the control file), runs the package's uci-defaults
+# script, sources postinst-pkg, then enables (fresh install only) and starts
+# the package's init scripts.
+[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+# shellcheck disable=SC1091  # the router's own /lib/functions.sh
+. "${IPKG_INSTROOT}/lib/functions.sh"
+default_postinst "$0" "$@"
+rc=$?
+
+# After an upgrade, once the services are started again, print what doctor
+# finds (T-055): report only, never --fix, and never a reason to fail the
+# install. procd starts the executor in the background: give its socket a few
+# seconds to appear first.
+if [ -z "${IPKG_INSTROOT}" ] && [ "${PKG_UPGRADE}" = "1" ]; then
+    n=0
+    while [ ! -S /run/ctrl-exec-agent/exec.sock ] && [ "$n" -lt 5 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    /usr/bin/ctrl-exec-agent doctor --brief || true
+fi
+exit "$rc"

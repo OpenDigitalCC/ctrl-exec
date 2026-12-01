@@ -336,30 +336,43 @@ Fail
 
 ## 11. OpenWrt — procd Restart and logread
 
-OpenWrt-specific. Confirms the agent runs under procd, survives a restart, and
-logs to the ring buffer readable via `logread`.
+OpenWrt-specific. Confirms the agent and (with the OpenWrt package) the
+executor run under procd, survive a restart and a reboot, run a script through
+the executor, and log to the ring buffer readable via `logread`. The package's
+container check (`openwrt/test-ipk.sh`) covers everything here except what
+needs procd, a paired dispatcher and a reboot.
 
 ```bash
 # On the OpenWrt agent
+/etc/init.d/ctrl-exec-executor status      # OpenWrt package
 /etc/init.d/ctrl-exec-agent restart
 sleep 3
 /etc/init.d/ctrl-exec-agent status
+ctrl-exec-agent self-check                 # "Executor: OK" with the package
 
 # From the dispatcher host
 sudo ced ping <openwrt-agent>
+sudo ced run <openwrt-agent> <script>      # a script in its scripts.conf
+
+# On the OpenWrt agent: reboot, then from the dispatcher ping again
+reboot
 
 # On the OpenWrt agent
-logread | grep ctrl-exec-agent | tail -10
+logread | grep ctrl-exec | tail -20
 ```
 
 Pass
-: Status shows running. Ping succeeds. `ACTION=ping` entry appears in `logread`
-  output.
+: Both services show running. Ping succeeds before and after the reboot (the
+  trusted-dispatcher map survived it). The run returns the script's output.
+  `ACTION=ping` and the run appear in `logread` output.
 
 Fail
 : Agent does not start. Check `/etc/init.d/ctrl-exec-agent` script for correct
   interpreter path. OpenWrt may have Perl in a non-standard location — verify
   with `which perl` and ensure the shebang line in `ctrl-exec-agent` matches.
+  Ping refused after the reboot: check that `/var/lib/ctrl-exec-agent` links to
+  `/etc/ctrl-exec-agent/state` (OpenWrt package). The run fails naming the
+  executor: check `/etc/init.d/ctrl-exec-executor status` and `logread`.
 
 
 ## When to Run These Checks

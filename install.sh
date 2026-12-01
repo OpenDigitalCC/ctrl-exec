@@ -9,7 +9,7 @@
 #   ./install.sh --uninstall    Remove installed files (preserves config/certs)
 #   ./install.sh --run-tests    Run test suite from the source directory
 #
-# Supported platforms: Debian/Ubuntu (apt), Alpine Linux (apk), OpenWrt 25.x (apk), OpenWrt 23.x and older (opkg)
+# Supported platforms: Debian/Ubuntu (apt), Alpine Linux (apk), OpenWrt 25.12 and later (apk), OpenWrt 24.10 and older (opkg)
 
 set -euo pipefail
 
@@ -222,7 +222,7 @@ detect_platform() {
         PKG_INSTALL_CMD="apt install"
         info "Platform: Debian/Ubuntu (apt)"
     else
-        die "Unsupported platform. Supported: Debian/Ubuntu (apt), Alpine Linux (apk), OpenWrt 25.x (apk), OpenWrt 23.x and older (opkg).
+        die "Unsupported platform. Supported: Debian/Ubuntu (apt), Alpine Linux (apk), OpenWrt 25.12 and later (apk), OpenWrt 24.10 and older (opkg).
      For RPM-based systems, install dependencies manually and copy files directly.
      See DEVELOPER.md for file locations."
     fi
@@ -308,7 +308,10 @@ install_service_unit() {
     elif [[ "$HAS_PROCD" == true ]]; then
         local init_script="/etc/init.d/ctrl-exec-agent"
         info "Installing procd init script $init_script..."
-        safe_install 755 "$SOURCE_DIR/etc/ctrl-exec-agent.init" "$init_script"
+        # A template like the systemd units: @BINDIR@ -> this install's prefix.
+        sh "$SOURCE_DIR/etc/systemd/render-unit" "$BIN_DIR" "$SBIN_DIR" \
+            "$SOURCE_DIR/etc/ctrl-exec-agent.init" "$init_script"
+        chmod 755 "$init_script"
         "$init_script" enable
     fi
 }
@@ -414,13 +417,15 @@ check_perl_modules() {
         ["FindBin"]="perlbase-findbin"
     )
 
-    # OpenWrt/opkg module => package (23.x and older; IO::Socket::SSL from community feed)
-    # Note: perl-io-socket-ssl is not in the official opkg feed for older releases.
-    # It must be installed from the community packages feed before running this installer.
+    # OpenWrt/opkg module => package (24.10 and older). 24.10 has every one of
+    # these in its feeds (perl-io-socket-ssl in packages; JSON::PP is
+    # perlbase-json-pp - there is no perl-json). On older releases
+    # perl-io-socket-ssl may have to come from the community packages feed.
     # See: https://openwrt.org/packages/pkgdata/perl-io-socket-ssl
+    # 24.10 also has an OpenWrt package of the agent (docs/INSTALL.md).
     declare -A OPKG_AGENT_DEPS=(
         ["IO::Socket::SSL"]="perl-io-socket-ssl"
-        ["JSON::PP"]="perl-json"
+        ["JSON::PP"]="perlbase-json-pp"
         ["File::Temp"]="perlbase-file"
         ["File::Basename"]="perlbase-file"
         ["File::Path"]="perlbase-file"
@@ -436,7 +441,7 @@ check_perl_modules() {
     declare -A OPKG_EXEC_DEPS=(
         ["LWP::UserAgent"]="perl-www"
         ["IO::Socket::SSL"]="perl-io-socket-ssl"
-        ["JSON::PP"]="perl-json"
+        ["JSON::PP"]="perlbase-json-pp"
         ["File::Temp"]="perlbase-file"
         ["File::Basename"]="perlbase-file"
         ["File::Path"]="perlbase-file"
@@ -525,7 +530,9 @@ install_lib() {
     fi
 
     # OpenWRT ships JSON::PP but not JSON. Install a thin shim so all
-    # modules can use 'use JSON' unchanged on all platforms.
+    # modules can use 'use JSON' unchanged on all platforms. (The OpenWrt
+    # package ships the same shim, openwrt/JSON.pm; t/openwrt-package.t keeps
+    # the two identical.)
     if [[ "$PKG_MGR" == openwrt* ]]; then
         info "OpenWRT: installing JSON shim (delegates to JSON::PP)..."
         cat > "$LIB_DIR/JSON.pm" << 'EOF'
@@ -1255,7 +1262,7 @@ main() {
                 echo "  --uninstall    Remove installed files (config, certs, and agent registry preserved)"
                 echo "  --run-tests    Run test suite from source directory after installation"
                 echo ""
-                echo "Supported platforms: Debian/Ubuntu (apt), Alpine Linux (apk), OpenWrt 25.x (apk), OpenWrt 23.x and older (opkg)"
+                echo "Supported platforms: Debian/Ubuntu (apt), Alpine Linux (apk), OpenWrt 25.12 and later (apk), OpenWrt 24.10 and older (opkg)"
                 exit 0
                 ;;
             *)

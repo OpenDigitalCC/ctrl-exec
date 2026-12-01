@@ -1,0 +1,200 @@
+#!/bin/sh
+# openwrt/test-ipk-inside.sh - checks the ctrl-exec-agent package in the
+# OpenWrt image (T-103). Runs INSIDE the container that openwrt/test-ipk.sh
+# starts: $1 is the package, $2 the same package with a higher version (the
+# upgrade). Needs network for `opkg update` (downloads.openwrt.org).
+#
+# What a container cannot show: procd does not run here, so no service is
+# started by procd; the init scripts' own start_service code is run directly
+# where it matters. POSIX sh (busybox ash).
+set -u
+
+IPK=$1
+IPK_UP=$2
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); echo "ok   - $*"; }
+nok() { FAIL=$((FAIL + 1)); echo "FAIL - $*"; }
+check() { # check <description> <command...>
+    d=$1; shift
+    if "$@" >/dev/null 2>&1; then ok "$d"; else nok "$d"; fi
+}
+# mode owner:group of a path (lstat), via perl (busybox has no stat -c here).
+mog() {
+    perl -e '@s = lstat($ARGV[0]) or exit 1;
+             printf "%o %s:%s\n", $s[2] & 07777, scalar getpwuid($s[4]), scalar getgrgid($s[5])' "$1"
+}
+expect_mog() { # expect_mog <path> <mode owner:group>
+    got=$(mog "$1" 2>/dev/null)
+    if [ "$got" = "$2" ]; then ok "$1 is $2"; else nok "$1 is '$got', want '$2'"; fi
+}
+rules() { uci -q show firewall | grep -c "\.name='Allow-ctrl-exec-agent'"; }
+
+echo "== image: $(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release), arch $(sed -n "s/^DISTRIB_ARCH='\(.*\)'/\1/p" /etc/openwrt_release)"
+
+# What /etc/init.d/boot makes on a running router (procd does not run here).
+mkdir -p /var/lock /var/run /tmp/.uci
+[ -e /run ] || ln -s /var/run /run
+
+# A directory where the agent's state goes, as a tarball install or a pairing
+# before the package leaves it: the package must move it onto flash.
+mkdir -p /var/lib/ctrl-exec-agent
+echo "0123abcd dispatcher-pre" > /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
+
+echo "== opkg update"
+opkg update > /tmp/opkg-update.log 2>&1 || { cat /tmp/opkg-update.log; nok "opkg update"; exit 1; }
+
+echo "== opkg install $IPK"
+if opkg install "$IPK" > /tmp/install.log 2>&1; then ok "opkg install"; else nok "opkg install"; fi
+cat /tmp/install.log
+
+echo "== Depends: each from the feeds, installed"
+deps=$(opkg info ctrl-exec-agent | sed -n 's/^Depends: //p' | tr -d ' ' | tr ',' ' ')
+for d in $deps; do
+    v=$(opkg info "$d" | sed -n 's/^Version: //p' | head -n 1)
+    if opkg info "$d" | grep -q '^Status: .* installed'; then
+        ok "dependency $d $v installed"
+    else
+        nok "dependency $d not installed"
+    fi
+done
+opkg info ctrl-exec-agent | grep -E '^(Package|Version|Architecture|Depends|Status):'
+
+echo "== files and modes"
+expect_mog /usr/bin/ctrl-exec-agent          "755 root:root"
+expect_mog /usr/sbin/ctrl-exec-executor      "755 root:root"
+expect_mog /etc/init.d/ctrl-exec-agent       "755 root:root"
+expect_mog /etc/init.d/ctrl-exec-executor    "755 root:root"
+expect_mog /usr/lib/ctrl-exec/JSON.pm        "644 root:root"
+expect_mog /usr/lib/ctrl-exec/Exec/Agent/Server.pm "644 root:root"
+expect_mog /etc/ctrl-exec-agent              "750 root:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/agent.conf   "640 root:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/scripts.conf "640 root:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/state        "750 ctrl-exec-agent:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/state/runs   "750 ctrl-exec-agent:ctrl-exec-agent"
+expect_mog /opt/ctrl-exec-scripts            "755 root:root"
+expect_mog /opt/ctrl-exec-scripts/ctrl-exec-demonstrator.sh "755 root:root"
+check "cea links to ctrl-exec-agent" [ "$(readlink /usr/bin/cea)" = ctrl-exec-agent ]
+check "/var/lib/ctrl-exec-agent links to /etc/ctrl-exec-agent/state" \
+    [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
+check "the earlier state was moved onto flash" \
+    grep -q dispatcher-pre /etc/ctrl-exec-agent/state/ctrl-exec-dispatchers
+check "agent.conf is the example" cmp /etc/ctrl-exec-agent/agent.conf /usr/share/ctrl-exec/examples/agent.conf.example
+check "init scripts point at /usr/bin and /usr/sbin" \
+    grep -q '^AGENT_BIN="/usr/bin/ctrl-exec-agent"' /etc/init.d/ctrl-exec-agent
+check "executor init points at /usr/sbin" \
+    grep -q '^EXECUTOR_BIN="/usr/sbin/ctrl-exec-executor"' /etc/init.d/ctrl-exec-executor
+check "agent init enabled (S95)"    [ -L /etc/rc.d/S95ctrl-exec-agent ]
+check "executor init enabled (S94)" [ -L /etc/rc.d/S94ctrl-exec-executor ]
+check "service user uid 9443"  grep -q '^ctrl-exec-agent:x:9443:9443:' /etc/passwd
+check "service group gid 9443" grep -q '^ctrl-exec-agent:x:9443:' /etc/group
+check "sysupgrade keeps the config and scripts" grep -qx /etc/ctrl-exec-agent/ /lib/upgrade/keep.d/ctrl-exec-agent
+check "uci-defaults script ran and was removed" [ ! -e /etc/uci-defaults/99-ctrl-exec-agent ]
+check "one firewall rule for 7443" [ "$(rules)" = 1 ]
+uci -q show firewall | grep -A0 "Allow-ctrl-exec-agent" || true
+
+echo "== the executor"
+/usr/sbin/ctrl-exec-executor > /tmp/exe-usage.txt 2>&1
+check "executor runs (usage, exit 1)" grep -q '^usage: ctrl-exec-executor resolve' /tmp/exe-usage.txt
+check "executor is static (no dynamic loader named)" sh -c '! grep -q ld-musl /usr/sbin/ctrl-exec-executor'
+cat > /opt/ctrl-exec-scripts/t103-id.sh <<'EOF'
+#!/bin/sh
+echo "uid=$(id -u) args=$*"
+EOF
+chmod 755 /opt/ctrl-exec-scripts/t103-id.sh
+echo "t103-id = /opt/ctrl-exec-scripts/t103-id.sh" >> /etc/ctrl-exec-agent/scripts.conf
+/usr/sbin/ctrl-exec-executor resolve /etc/ctrl-exec-agent/agent.conf /etc/ctrl-exec-agent/scripts.conf t103-id > /tmp/resolve.txt 2>&1
+cat /tmp/resolve.txt
+check "executor resolve names the script" grep -q /opt/ctrl-exec-scripts/t103-id.sh /tmp/resolve.txt
+/usr/sbin/ctrl-exec-executor check-path /opt/ctrl-exec-scripts/t103-id.sh > /tmp/cp.txt 2>&1
+check "executor check-path accepts the root-owned script" [ $? -eq 0 ]
+
+# The executor as /etc/init.d/ctrl-exec-executor runs it (procd's command).
+mkdir -p /run/ctrl-exec-agent
+chmod 755 /run/ctrl-exec-agent
+/usr/sbin/ctrl-exec-executor serve /run/ctrl-exec-agent/exec.sock \
+    /etc/ctrl-exec-agent/agent.conf /etc/ctrl-exec-agent/scripts.conf ctrl-exec-agent \
+    > /tmp/executor.log 2>&1 &
+EXE_PID=$!
+sleep 1
+expect_mog /run/ctrl-exec-agent/exec.sock "600 ctrl-exec-agent:ctrl-exec-agent"
+
+echo "== the agent"
+# Every agent module loads with only the package's Depends installed (some are
+# required at run time, not at start).
+for f in /usr/lib/ctrl-exec/Exec/Agent/*.pm; do
+    m=$(echo "${f#/usr/lib/ctrl-exec/}" | sed 's,/,::,g; s,\.pm$,,')
+    if perl -I/usr/lib/ctrl-exec -e "require $m" > /tmp/load.txt 2>&1; then
+        ok "$m loads"
+    else
+        nok "$m loads: $(head -n 1 /tmp/load.txt)"
+    fi
+done
+/usr/bin/ctrl-exec-agent --version > /tmp/ver.txt 2>&1
+cat /tmp/ver.txt
+check "agent --version is the package version" \
+    grep -qx "ctrl-exec-agent $(opkg info ctrl-exec-agent | sed -n 's/^Version: //p')" /tmp/ver.txt
+/usr/bin/ctrl-exec-agent self-check > /tmp/self-check.txt 2>&1
+SC=$?
+cat /tmp/self-check.txt
+check "self-check exits 0" [ "$SC" -eq 0 ]
+check "self-check: executor OK" grep -q 'Executor: OK (/run/ctrl-exec-agent/exec.sock)' /tmp/self-check.txt
+/usr/bin/ctrl-exec-agent doctor > /tmp/doctor.txt 2>&1
+cat /tmp/doctor.txt
+check "doctor runs (no missing module)" sh -c "! grep -q \"Can't locate\" /tmp/doctor.txt"
+check "doctor reports" grep -qi 'not paired\|pair' /tmp/doctor.txt
+
+echo "== a run through the executor (the agent's own client)"
+perl -I/usr/lib/ctrl-exec -MExec::Agent::ExecClient -e '
+    my $r = Exec::Agent::ExecClient::run(socket => "/run/ctrl-exec-agent/exec.sock",
+        script => "t103-id", args => ["a1"], reqid => "t103", dispatcher_id => "t103");
+    printf "exit=%s\nstdout=%s\nstderr=%s\nerror=%s\n", map { $_ // "" } @$r{qw(exit stdout stderr error)};
+' > /tmp/run.txt 2>&1
+cat /tmp/run.txt
+check "the run exits 0" grep -qx 'exit=0' /tmp/run.txt
+check "the script ran as nobody (the default profile), with its argument" \
+    grep -qx 'stdout=uid=65534 args=a1' /tmp/run.txt
+kill "$EXE_PID" 2>/dev/null
+wait "$EXE_PID" 2>/dev/null
+echo "-- executor log"; cat /tmp/executor.log
+
+echo "== reboot: /var is RAM, the init script makes the state link again"
+rm -f /var/lib/ctrl-exec-agent
+/etc/init.d/ctrl-exec-agent start > /tmp/start.txt 2>&1
+check "state link made again by the init script" \
+    [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
+check "the trust map is still there" grep -q dispatcher-pre /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
+
+echo "== remove, then install again: config intact"
+echo "# t103 operator edit" >> /etc/ctrl-exec-agent/agent.conf
+cp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
+cp /etc/ctrl-exec-agent/scripts.conf /tmp/scripts.conf.before
+opkg remove ctrl-exec-agent > /tmp/remove.log 2>&1
+cat /tmp/remove.log
+check "package removed" sh -c '! opkg status ctrl-exec-agent | grep -q installed'
+check "agent binary gone" [ ! -e /usr/bin/ctrl-exec-agent ]
+check "init scripts gone" [ ! -e /etc/init.d/ctrl-exec-agent ]
+check "agent.conf kept after remove" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
+check "state kept after remove" grep -q dispatcher-pre /etc/ctrl-exec-agent/state/ctrl-exec-dispatchers
+check "firewall rule kept after remove" [ "$(rules)" = 1 ]
+if opkg install "$IPK" > /tmp/reinstall.log 2>&1; then ok "reinstall"; else nok "reinstall"; fi
+cat /tmp/reinstall.log
+check "agent.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
+check "scripts.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/scripts.conf /tmp/scripts.conf.before
+check "still one firewall rule" [ "$(rules)" = 1 ]
+expect_mog /etc/ctrl-exec-agent/agent.conf "640 root:ctrl-exec-agent"
+
+echo "== upgrade"
+uci delete "$(uci show firewall | sed -n "s/^\(firewall\.@rule\[[0-9]*\]\)\.name='Allow-ctrl-exec-agent'/\1/p")"
+uci commit firewall
+if opkg install "$IPK_UP" > /tmp/upgrade.log 2>&1; then ok "upgrade"; else nok "upgrade"; fi
+cat /tmp/upgrade.log
+check "upgraded version installed" opkg info ctrl-exec-agent
+check "agent.conf unchanged by upgrade" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
+check "a rule the operator deleted stays deleted on upgrade" [ "$(rules)" = 0 ]
+check "upgrade ran doctor" grep -qi 'doctor\|problem\|note\|pair' /tmp/upgrade.log
+check "state link kept" [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
+opkg info ctrl-exec-agent | grep -E '^(Version|Status):'
+
+echo "== $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

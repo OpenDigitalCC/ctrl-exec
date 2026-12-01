@@ -125,6 +125,10 @@ Use `apt install ./<file>.deb` rather than `dpkg -i` so the Perl/OpenSSL
 dependencies are pulled in automatically. The dispatcher package also bundles
 the API server (`ctrl-exec-api`).
 
+An OpenWrt 24.10 (x86/64) router takes the agent as an OpenWrt package with the
+executor prebuilt: `opkg install ./ctrl-exec-agent_<version>_x86_64.ipk`, then
+pair it (see *OpenWrt package* in `INSTALL.md`).
+
 **Option B - tarball (any platform, including Alpine/OpenWrt).** Clone the repo
 on each host and run the installer for that host's role:
 

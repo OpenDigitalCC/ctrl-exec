@@ -1,0 +1,48 @@
+#!/bin/sh /etc/rc.common
+# ctrl-exec-executor - procd init script for OpenWrt: the privileged executor
+# (the procd counterpart of etc/systemd/ctrl-exec-executor.service).
+# Install to /etc/init.d/ctrl-exec-executor. A template: @SBINDIR@ is the install
+# prefix, filled in by etc/systemd/render-unit (the OpenWrt package: /usr/sbin).
+#
+# Root by design: this is the privileged half of the privilege-separated agent.
+# It re-validates each request against its own root-owned config and drops to
+# the script's profile before exec. The agent (ctrl-exec-agent, unprivileged)
+# connects over the socket below, which the executor chowns to the agent user,
+# mode 0600; an SO_PEERCRED check rejects any other connector. The agent uses
+# it when agent.conf sets executor_socket to the same path.
+
+USE_PROCD=1
+
+# Before the agent (START=95), and stopped after it (STOP=15).
+START=94
+STOP=16
+
+EXECUTOR_BIN="@SBINDIR@/ctrl-exec-executor"
+AGENT_USER="ctrl-exec-agent"
+AGENT_CONF="/etc/ctrl-exec-agent/agent.conf"
+SCRIPTS_CONF="/etc/ctrl-exec-agent/scripts.conf"
+# /run is a link to /var/run on OpenWrt (made by /etc/init.d/boot).
+SOCKET_DIR="/run/ctrl-exec-agent"
+
+start_service() {
+    [ -x "$EXECUTOR_BIN" ] || { logger -t ctrl-exec-executor "Binary not found: $EXECUTOR_BIN"; return 1; }
+    [ -f "$AGENT_CONF" ]   || { logger -t ctrl-exec-executor "Config not found: $AGENT_CONF"; return 1; }
+
+    # The socket's directory: in RAM, traversable by the agent user (the
+    # systemd unit's RuntimeDirectory, mode 0755).
+    mkdir -p "$SOCKET_DIR"
+    chmod 755 "$SOCKET_DIR"
+
+    procd_open_instance
+    procd_set_param command "$EXECUTOR_BIN" serve "$SOCKET_DIR/exec.sock" \
+        "$AGENT_CONF" "$SCRIPTS_CONF" "$AGENT_USER"
+
+    # Restart on failure: check every 3600s, restart after 5s, no retry limit
+    procd_set_param respawn 3600 5 0
+
+    # Its messages go to logd (logread)
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+
+    procd_close_instance
+}

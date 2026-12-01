@@ -7,6 +7,10 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.10 — (unreleased)
 
+- **Added** an OpenWrt package of the agent for OpenWrt 24.10 x86/64, `ctrl-exec-agent_<version>_x86_64.ipk` (+ `.sha256`), built by `make-release.sh` beside the debs, so a router gets the agent with the privileged executor prebuilt (static, musl) and per-script profiles without a compiler on the router: procd init scripts for the agent and the executor, the service user, configs seeded only where absent, the firewall rule for TCP 7443 on a fresh install, and sysupgrade keeping the config, state and scripts. `make-release.sh` checks the package's version and that it contains the executor; without docker or the builder image the package is skipped with a warning (`--no-openwrt` skips it on purpose), a failed build stops the cut. `openwrt/test-ipk.sh` installs and exercises it in `openwrt/rootfs:x86-64-24.10.4`. (T-103, R-042)
+- **Fixed** on OpenWrt the agent's state (the trusted-dispatcher map) is kept on flash by the package, in `/etc/ctrl-exec-agent/state` with `/var/lib/ctrl-exec-agent` linked to it at install and at every boot: `/var` is in RAM there, so after a reboot the agent refused every dispatcher. A tarball install on OpenWrt is unchanged. (T-103)
+- **Fixed** `install.sh` names OpenWrt 24.10 as an opkg release (the text said 23.x and older) and suggests `perlbase-json-pp` for JSON::PP on opkg releases (`perl-json`, which it named, is not in the 24.10 feeds); the procd init script is now a template it renders with its own prefix, as before `/usr/local/bin`. (T-103)
+
 ## 0.14.9 — the script learns its caller; tarball agents build the executor; one cert lifetime
 
 Upgrading from 0.14.8: nothing to do. Restart ctrl-exec-executor after the upgrade so scripts get ENVEXEC_CALLER_NAME (until then runs proceed without it, with a log warning). New pairings and the next dispatcher rotation use cert_days (default 365, was 825); existing certificates keep their lifetime. maintain --json reports ok: 0 when the rotation check returns an error.

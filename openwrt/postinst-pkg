@@ -1,0 +1,91 @@
+#!/bin/sh
+# ctrl-exec-agent postinst-pkg (OpenWrt, T-103). default_postinst sources this
+# after it has created the service user and before it enables and starts the
+# init scripts. It does on the router what debian/ctrl-exec-agent.postinst does
+# on Debian, plus the OpenWrt state link. Every step is idempotent; an existing
+# agent.conf or scripts.conf is never touched. No network access.
+#
+# POSIX sh (busybox ash).
+
+# Building a firmware image (ImageBuilder): nothing on the build host to do.
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+AGENT_USER=ctrl-exec-agent
+AGENT_GROUP=ctrl-exec-agent
+CONF_DIR=/etc/ctrl-exec-agent
+EXAMPLES=/usr/share/ctrl-exec/examples
+SCRIPTS_DIR=/opt/ctrl-exec-scripts
+# OpenWrt keeps /var in RAM (/var -> /tmp), so the agent's state - the
+# trusted-dispatcher map above all - would be gone after a reboot and the agent
+# would refuse every dispatcher. It lives in STATE_DIR on flash instead, and
+# /var/lib/ctrl-exec-agent (the path the agent uses) is a link to it, made here
+# and again at every boot by /etc/init.d/ctrl-exec-agent.
+STATE_DIR=$CONF_DIR/state
+VAR_STATE=/var/lib/ctrl-exec-agent
+
+# Config directory - readable by the agent group, not world.
+mkdir -p "$CONF_DIR"
+chmod 750 "$CONF_DIR"
+chown "root:$AGENT_GROUP" "$CONF_DIR"
+
+# Seed the configs on first install only; never overwrite operator edits.
+for f in agent.conf scripts.conf; do
+    if [ ! -f "$CONF_DIR/$f" ]; then
+        cp "$EXAMPLES/$f.example" "$CONF_DIR/$f"
+        chmod 640 "$CONF_DIR/$f"
+        chown "root:$AGENT_GROUP" "$CONF_DIR/$f"
+        seeded=1
+    fi
+done
+
+# Agent state on flash, owned by the agent (it rewrites the trusted-dispatcher
+# map in place during cert rotation), with the async result store inside.
+mkdir -p "$STATE_DIR/runs"
+chmod 750 "$STATE_DIR" "$STATE_DIR/runs"
+chown "$AGENT_USER:$AGENT_GROUP" "$STATE_DIR" "$STATE_DIR/runs"
+
+# /var/lib/ctrl-exec-agent -> STATE_DIR. A link already there (ours, or one the
+# operator pointed elsewhere) is left alone. A directory there (an earlier
+# tarball install, or pairing run before this package) is moved into STATE_DIR
+# entry by entry, never over an entry STATE_DIR already has; what cannot move
+# is kept beside it as .pre-package.
+mkdir -p /var/lib
+if [ -L "$VAR_STATE" ]; then
+    :
+elif [ -d "$VAR_STATE" ]; then
+    for e in "$VAR_STATE"/* "$VAR_STATE"/.[!.]*; do
+        [ -e "$e" ] || continue
+        n=${e##*/}
+        [ -e "$STATE_DIR/$n" ] || mv "$e" "$STATE_DIR/$n"
+    done
+    if rmdir "$VAR_STATE" 2>/dev/null; then
+        :
+    else
+        mv "$VAR_STATE" "$VAR_STATE.pre-package"
+        echo "ctrl-exec-agent: entries already in $STATE_DIR were kept; the others from $VAR_STATE are in $VAR_STATE.pre-package"
+    fi
+    ln -s "$STATE_DIR" "$VAR_STATE"
+else
+    ln -s "$STATE_DIR" "$VAR_STATE"
+fi
+
+# Scripts directory - 755 root:root: scripts run as their profile's run_as
+# user (the shipped default profile: nobody), which must be able to reach them.
+# An existing directory is the operator's: mode and owner are left alone.
+if [ ! -d "$SCRIPTS_DIR" ]; then
+    mkdir -p "$SCRIPTS_DIR"
+    chmod 755 "$SCRIPTS_DIR"
+    chown root:root "$SCRIPTS_DIR"
+fi
+# Demonstrator script (disabled in scripts.conf by default; needs bash).
+cp "$EXAMPLES/ctrl-exec-demonstrator.sh" "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
+chmod 755 "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
+chown root:root "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
+
+# (After an upgrade, postinst runs doctor once the services are started.)
+if [ "${PKG_UPGRADE}" != "1" ] && [ -n "${seeded:-}" ]; then
+    echo "ctrl-exec-agent: installed. Review $CONF_DIR/agent.conf and scripts.conf, then pair:"
+    echo "    ctrl-exec-agent request-pairing --dispatcher <dispatcher-host>"
+    echo "    /etc/init.d/ctrl-exec-agent start     # once the dispatcher has approved"
+fi
+exit 0

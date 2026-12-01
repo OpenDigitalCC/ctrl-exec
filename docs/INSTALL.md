@@ -26,6 +26,14 @@ NixOS
 : The agent and dispatcher are Nix packages and the agent has a NixOS module
   instead of `install.sh`. See `NIXOS.md`.
 
+OpenWrt
+: The agent only (a router is a managed host). OpenWrt 24.10 on x86/64 has an
+  OpenWrt package of the agent with the executor prebuilt - see *OpenWrt
+  package* below; tested on OpenWrt 24.10.4 r28959-29397011cc, x86/64. Other
+  releases and targets install from the tarball, which builds the executor
+  only where the router has `gcc` and the libcap headers. procd manages the
+  services.
+
 The installer detects the platform automatically and uses the correct package
 names and commands. For RPM-based systems (RHEL, Rocky, Alma), install
 dependencies manually and copy files according to the file layout in
@@ -38,6 +46,9 @@ Agent (`--agent`)
 
 - Debian: `libio-socket-ssl-perl`, `libjson-perl`
 - Alpine: `perl-io-socket-ssl`, `perl-json`
+- OpenWrt: `perl`, the `perlbase-*` modules, `perl-io-socket-ssl`,
+  `perl-net-ssleay`, `openssl-util` (the OpenWrt package declares them all;
+  JSON comes from `perlbase-json-pp` through a small shim)
 
 dispatcher (`--dispatcher`)
 
@@ -72,7 +83,8 @@ correct install command if anything is missing.
 ## Installation
 
 Install one of two ways: from the Debian/Ubuntu **packages** (recommended on
-those platforms) or from the **source tarball** (any platform, including Alpine
+those platforms; on an OpenWrt 24.10 x86/64 router, the **OpenWrt package** of
+the agent) or from the **source tarball** (any platform, including Alpine
 and OpenWrt). Both produce the same binaries, the same `/etc`, `/var/lib`, and
 group layout, and the same systemd units; they differ only in where the binaries
 and examples live (`/usr` for packages, `/usr/local` for the tarball). The
@@ -108,6 +120,70 @@ present. The packages seed example config into `/etc/ctrl-exec-dispatcher` and
 units **without enabling or starting them** — you start the agent only after
 pairing (see *Initial Setup*).
 
+### OpenWrt package
+
+Each release carries the agent as an OpenWrt package for OpenWrt 24.10 on
+x86/64 (opkg), with the privileged executor already built:
+`ctrl-exec-agent_<version>_x86_64.ipk`, and a `.sha256` that names the bare file.
+Tested on OpenWrt 24.10.4 r28959-29397011cc, x86/64. Copy both files to the
+router (for example to `/tmp`), then, as root on the router:
+
+```bash
+cd /tmp
+sha256sum -c ctrl-exec-agent_<version>_x86_64.ipk.sha256
+opkg update
+opkg install ./ctrl-exec-agent_<version>_x86_64.ipk
+```
+
+`opkg update` lets opkg fetch the dependencies (`perl`, the `perlbase-*`
+modules it uses, `perl-io-socket-ssl`, `perl-net-ssleay`, `openssl-util`) from
+the release's own feeds. The package:
+
+- installs the agent as `/usr/bin/ctrl-exec-agent` (and `cea`), its library in
+  `/usr/lib/ctrl-exec`, and the executor as `/usr/sbin/ctrl-exec-executor` - a
+  static binary, so it needs no libcap or compiler on the router;
+- creates the `ctrl-exec-agent` user and group, `/etc/ctrl-exec-agent` (with
+  `agent.conf` and `scripts.conf` from the examples in
+  `/usr/share/ctrl-exec/examples`, only where they do not exist yet) and
+  `/opt/ctrl-exec-scripts`;
+- keeps the agent's state (the trusted-dispatcher map, a staged renewed
+  certificate) in `/etc/ctrl-exec-agent/state` on flash, with
+  `/var/lib/ctrl-exec-agent` a link to it: OpenWrt keeps `/var` in RAM, and a
+  map lost at a reboot would leave the agent refusing every dispatcher. The
+  agent's init script makes the link again at every boot;
+- installs the procd init scripts `/etc/init.d/ctrl-exec-executor` (started
+  now; `agent.conf` from the example points `executor_socket` at it, so
+  per-script profiles apply) and `/etc/init.d/ctrl-exec-agent` (enabled; it does
+  not start until the agent is paired);
+- opens TCP 7443 from the `wan` zone with the firewall rule
+  `Allow-ctrl-exec-agent`, on a fresh install where no rule of that name exists;
+- lists `/etc/ctrl-exec-agent/` and `/opt/ctrl-exec-scripts/` in
+  `/lib/upgrade/keep.d`, so a sysupgrade that keeps settings keeps the config,
+  certificates, state and scripts (reinstall the package after the sysupgrade).
+
+Then pair, as on any agent host (*Initial Setup*, steps 3 to 6), and start:
+
+```bash
+ctrl-exec-agent request-pairing --dispatcher <dispatcher-host>
+# approve on the dispatcher, then on the router:
+/etc/init.d/ctrl-exec-agent start
+ctrl-exec-agent self-check
+```
+
+An upgrade is `opkg install` of the newer file: opkg stops both services,
+replaces the files and starts them again; `agent.conf`, `scripts.conf`, the
+certificates, the state and the firewall rule (as you left it) are kept, and
+`ctrl-exec-agent doctor --brief` reports anything to fix. `opkg remove
+ctrl-exec-agent` stops and disables the services and removes the package's
+files; the config, certificates, state, scripts and firewall rule stay, so a
+later install carries on where it left off.
+
+The demonstrator script (`/opt/ctrl-exec-scripts/ctrl-exec-demonstrator.sh`,
+off by default in `scripts.conf`) is a bash script: `opkg install bash` before
+enabling it. Moving a router from a tarball install to the package: run
+`./install.sh --uninstall` from the tarball first (it keeps the config and
+certificates), then install the package.
+
 ### Source tarball (install.sh)
 
 Works on Debian/Ubuntu, Alpine, and OpenWrt. Run as root; a role must be
@@ -138,8 +214,10 @@ missing. (Unlike the packages, the dispatcher's API server is a separate
 
 The tarball installs the binaries and library under `/usr/local`; the packages
 install them under `/usr` (`/usr/bin`, `/usr/share/perl5/Exec`, examples in
-`/usr/share/ctrl-exec/examples`). The config, state, and group paths are
-identical.
+`/usr/share/ctrl-exec/examples`; the OpenWrt package's library is
+`/usr/lib/ctrl-exec`). The config, state, and group paths are identical (on
+OpenWrt, `/var/lib/ctrl-exec-agent` is the package's link to
+`/etc/ctrl-exec-agent/state`).
 
 ```
 /usr/local/bin/{ctrl-exec-dispatcher, ced, ctrl-exec-agent, ctrl-exec-api}
@@ -254,6 +332,9 @@ sudo ./install.sh --agent --run-tests
 `t/lock.t` requires `t/lock-holder.pl` to be present alongside it.
 `t/auth.t` and `t/pairing-ctrl-exec.t` require `libjson-perl` / `perl-json`
 and are skipped automatically if not available.
+
+The OpenWrt package is checked in the OpenWrt image (docker, network for the
+feeds): `openwrt/test-ipk.sh dist/ctrl-exec-agent_<version>_x86_64.ipk`.
 
 
 ## Initial Setup

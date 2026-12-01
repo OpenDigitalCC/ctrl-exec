@@ -1,6 +1,8 @@
 #!/bin/sh /etc/rc.common
 # ctrl-exec-agent - procd init script for OpenWrt
-# Install to /etc/init.d/ctrl-exec-agent
+# Install to /etc/init.d/ctrl-exec-agent. A template: @BINDIR@ is the install
+# prefix, filled in by etc/systemd/render-unit (install.sh: /usr/local/bin; the
+# OpenWrt package: /usr/bin).
 
 USE_PROCD=1
 
@@ -8,12 +10,24 @@ USE_PROCD=1
 START=95
 STOP=15
 
-AGENT_BIN="/usr/local/bin/ctrl-exec-agent"
+AGENT_BIN="@BINDIR@/ctrl-exec-agent"
 AGENT_USER="ctrl-exec-agent"
 AGENT_CONF="/etc/ctrl-exec-agent/agent.conf"
 AGENT_PIDFILE="/var/run/ctrl-exec-agent.pid"
 
+# OpenWrt keeps /var in RAM. The OpenWrt package keeps the agent's state on
+# flash in AGENT_STATE and links /var/lib/ctrl-exec-agent to it; the link is
+# gone after a reboot, so make it again here, before anything reads the state.
+# Without AGENT_STATE (a tarball install) nothing changes.
+AGENT_STATE="/etc/ctrl-exec-agent/state"
+VAR_STATE="/var/lib/ctrl-exec-agent"
+
 start_service() {
+    if [ -d "$AGENT_STATE" ] && [ ! -e "$VAR_STATE" ] && [ ! -L "$VAR_STATE" ]; then
+        mkdir -p "${VAR_STATE%/*}"
+        ln -s "$AGENT_STATE" "$VAR_STATE"
+    fi
+
     # Refuse to start if binary or config are absent
     [ -f "$AGENT_BIN" ]  || { logger -t ctrl-exec-agent "Binary not found: $AGENT_BIN"; return 1; }
     [ -f "$AGENT_CONF" ] || { logger -t ctrl-exec-agent "Config not found: $AGENT_CONF"; return 1; }

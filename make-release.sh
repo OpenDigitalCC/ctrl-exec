@@ -3,15 +3,19 @@
 # or repackage a ctrl-exec release under a licensed brand name.
 #
 # Usage:
-#   ./make-release.sh [--no-auto] [--no-deb] [--dry-run]
+#   ./make-release.sh [--no-auto] [--no-deb] [--no-openwrt] [--dry-run]
 #       Build ctrl-exec-<version>.tar.gz from the current source tree.
 #       Bumps VERSION, creates git tag, generates sbom.json. Also builds the
 #       versioned .deb packages (ctrl-exec-common, ctrl-exec-agent, ctrl-exec)
 #       from debian/ into dist/, keeping debian/changelog in step with the
-#       release version. By default it then commits the release and pushes the
+#       release version, and the OpenWrt package of the agent
+#       (ctrl-exec-agent_<version>_<arch>.ipk, openwrt/build-ipk.sh). By default
+#       it then commits the release and pushes the
 #       branch and tag; --no-auto stops after building and prints the manual git
 #       steps instead. --no-deb skips the .deb build; it is also skipped
-#       gracefully when debian/ or dpkg-buildpackage is absent. --dry-run builds
+#       gracefully when debian/ or dpkg-buildpackage is absent. --no-openwrt
+#       skips the .ipk; it is also skipped, with a warning, when docker or the
+#       builder image (openwrt/target.conf) is absent. --dry-run builds
 #       everything to verify it (allowing an uncommitted tree), then restores the
 #       tree and removes the artifacts - no version bump, tag, commit, or push.
 #
@@ -125,6 +129,86 @@ build_debs() {
     fakeroot debian/rules clean >/dev/null 2>&1 || true
 }
 
+# Guard for the OpenWrt package (T-103): read what is INSIDE the .ipk - the
+# control file's Version against the release version, its Architecture
+# against the file name, and the executor binary (an executable ELF file) in
+# its data. Runs before anything is committed, tagged or pushed.
+check_ipk() {
+    local ipk="$1" want="$2" t got arch exe
+    t=$(mktemp -d)
+    _ipk_fail() {
+        rm -rf "$t"
+        die "Release check failed: $1 Nothing committed, tagged or pushed."
+    }
+    tar -xzf "$ipk" -C "$t" ./control.tar.gz ./data.tar.gz 2>/dev/null \
+        && tar -xzf "$t/control.tar.gz" -C "$t" ./control 2>/dev/null \
+        || _ipk_fail "$ipk is not a readable .ipk (no control.tar.gz/data.tar.gz or no control file)."
+    got=$(sed -n 's/^Version: //p' "$t/control")
+    arch=$(sed -n 's/^Architecture: //p' "$t/control")
+    [[ "$got" == "$want" ]] \
+        || _ipk_fail "$ipk has Version '${got:-<missing>}', expected '$want'."
+    [[ "$(basename "$ipk")" == "ctrl-exec-agent_${want}_${arch}.ipk" ]] \
+        || _ipk_fail "$ipk is named for another package, version or architecture than its control file says (ctrl-exec-agent $want $arch)."
+    mkdir "$t/data"
+    exe="$t/data/usr/sbin/ctrl-exec-executor"
+    tar -xzf "$t/data.tar.gz" -C "$t/data" ./usr/sbin/ctrl-exec-executor 2>/dev/null \
+        || _ipk_fail "$ipk lacks usr/sbin/ctrl-exec-executor (the prebuilt executor)."
+    [[ -x "$exe" && "$(head -c 4 "$exe" | od -An -c | tr -d ' ')" == '177ELF' ]] \
+        || _ipk_fail "$ipk has a usr/sbin/ctrl-exec-executor that is not an executable ELF binary."
+    rm -rf "$t"
+    info "Release check: $(basename "$ipk") is version $want ($arch) and contains the executor."
+}
+
+# Build the OpenWrt package of the agent into $1=dist dir for release version
+# $2 (openwrt/build-ipk.sh, for the variant in openwrt/target.conf), then check
+# it. Modelled on build_debs: skipped with a warning when the build tooling is
+# not on this host (no docker, no daemon, or the builder image not pulled -
+# build-ipk.sh exits 3 and says which), fatal when the tooling is here and the
+# build fails - a broken package must not ship.
+OPENWRT_SKIPPED=""
+build_openwrt() {
+    local dist="$1" version="$2" rc=0 ipk old n=0 removed=0
+    if [[ ! -f openwrt/build-ipk.sh ]]; then
+        warn "No openwrt/ directory - skipping the OpenWrt package."
+        OPENWRT_SKIPPED="no openwrt/ directory"
+        return 0
+    fi
+    info "Building the OpenWrt package (version $version)..."
+    bash openwrt/build-ipk.sh "$version" "$dist" || rc=$?
+    case "$rc" in
+        0) ;;
+        3)
+            warn "OpenWrt package NOT built: its build tooling is not here (see above)."
+            warn "The tarball and the .debs are still produced; this release has no .ipk."
+            OPENWRT_SKIPPED="build tooling not here"
+            return 0 ;;
+        *)
+            die "OpenWrt package build failed (openwrt/build-ipk.sh exit $rc)." ;;
+    esac
+    for ipk in "$dist"/ctrl-exec-agent_"${version}"_*.ipk; do
+        [[ -e "$ipk" ]] || continue
+        check_ipk "$ipk" "$version"
+        n=$((n + 1))
+    done
+    [[ "$n" -gt 0 ]] \
+        || die "Release check failed: no ctrl-exec-agent_${version}_*.ipk in $dist after the OpenWrt build. Nothing committed, tagged or pushed."
+
+    # Prune stale-version packages, as for the .debs.
+    if [[ "$DRY_RUN" -ne 1 ]]; then
+        for old in "$dist"/ctrl-exec-agent_*.ipk "$dist"/ctrl-exec-agent_*.ipk.sha256; do
+            [[ -e "$old" ]] || continue
+            case "$old" in
+                *_"${version}"_*) continue ;;
+            esac
+            rm -f "$old"
+            git rm --cached --quiet --ignore-unmatch "$old" 2>/dev/null || true
+            removed=$((removed + 1))
+        done
+        [[ "$removed" -gt 0 ]] && info "Pruned $removed stale .ipk artefact(s) from $dist/"
+    fi
+    return 0
+}
+
 
 # --- output directory ---
 
@@ -141,6 +225,7 @@ AUTO=1
 BRAND=""
 FROM=""
 BUILD_DEBS=1
+BUILD_OPENWRT=1
 DRY_RUN=0
 
 # Integration branch the release lands on. A release is normally cut on a
@@ -167,6 +252,8 @@ while [[ $# -gt 0 ]]; do
             FROM="$2"; shift 2 ;;
         --no-deb)
             BUILD_DEBS=0; shift ;;
+        --no-openwrt)
+            BUILD_OPENWRT=0; shift ;;
         *)
             die "Unknown argument: $1" ;;
     esac
@@ -259,6 +346,7 @@ if [[ -n "$BRAND" ]]; then
         ["etc/systemd/ctrl-exec-maintenance.service"]="etc/systemd/${BRAND}-exec-maintenance.service"
         ["etc/systemd/ctrl-exec-maintenance.timer"]="etc/systemd/${BRAND}-exec-maintenance.timer"
         ["etc/ctrl-exec-agent.init"]="etc/${BRAND}-exec-agent.init"
+        ["etc/ctrl-exec-executor.init"]="etc/${BRAND}-exec-executor.init"
         ["etc/ctrl-exec.conf.example"]="etc/${BRAND}-exec.conf.example"
         ["etc/ctrl-exec_conf.example"]="etc/${BRAND}-exec_conf.example"
         ["etc/ctrl-exec-agent_conf.example"]="etc/${BRAND}-exec-agent_conf.example"
@@ -477,7 +565,9 @@ cleanup() {
               "$DIST_DIR/ctrl-exec-${VERSION}.tar.gz.sha256" \
               "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb \
               "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.buildinfo \
-              "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.changes 2>/dev/null || true
+              "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.changes \
+              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk \
+              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256 2>/dev/null || true
         [[ -n "$SNAP_DIR" ]] && rm -rf "$SNAP_DIR"
     fi
     rm -rf "$STAGE_DIR" 2>/dev/null || true
@@ -623,6 +713,13 @@ else
     info "Skipping .deb build (--no-deb)."
 fi
 
+if [[ "$BUILD_OPENWRT" -eq 1 ]]; then
+    build_openwrt "$DIST_DIR" "$VERSION"
+else
+    info "Skipping the OpenWrt package (--no-openwrt)."
+    OPENWRT_SKIPPED="--no-openwrt"
+fi
+
 TAG="v${VERSION}"
 # The tag must point at the "release: $VERSION" commit (the one that sets
 # VERSION), NOT the current HEAD - so it is created AFTER that commit below.
@@ -663,6 +760,13 @@ if [[ "$BUILD_DEBS" -eq 1 ]] && compgen -G "$DIST_DIR/ctrl-exec*_${VERSION}_*.de
     echo "             $DIST_DIR/ctrl-exec-agent_${VERSION}_*.deb   (arch-specific: ships the C executor)"
     echo "             $DIST_DIR/ctrl-exec-dispatcher_${VERSION}_all.deb"
 fi
+if [[ -z "$OPENWRT_SKIPPED" ]]; then
+    for f in "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk; do
+        if [[ -e "$f" ]]; then echo "  OpenWrt:   $f (+ .sha256)"; fi
+    done
+else
+    echo "  OpenWrt:   NOT built ($OPENWRT_SKIPPED)"
+fi
 if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "  Tag:       $TAG  (dry run - not created)"
 else
@@ -675,13 +779,16 @@ echo "    ./make-release.sh --brand <name> --from $TARBALL"
 echo ""
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    info "DRY RUN: build of $VERSION succeeded (tarball + .deb). Nothing kept."
+    info "DRY RUN: build of $VERSION succeeded (tarball + .deb + .ipk as listed above). Nothing kept."
 elif [[ "$AUTO" -eq 1 ]]; then
     info "Auto mode: committing the release..."
     git add -u                             # stages tarball/deb deletions from git rm above
     git add sbom.json VERSION NEXT_VERSION debian/changelog
     git add -f "$TARBALL" "${TARBALL}.sha256"
     [[ "$BUILD_DEBS" -eq 1 ]] && git add "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb 2>/dev/null
+    if [[ -z "$OPENWRT_SKIPPED" ]]; then
+        git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256
+    fi
     git commit -m "release: $VERSION"
     if [[ "$TAG_SKIP" -eq 0 ]]; then
         git tag -a "$TAG" -m "Release $VERSION"   # now points at the release commit
@@ -716,6 +823,9 @@ else
     echo "       git add -f $TARBALL ${TARBALL}.sha256"
     if [[ "$BUILD_DEBS" -eq 1 ]]; then
         echo "       git add $DIST_DIR/ctrl-exec*_${VERSION}_*.deb"
+    fi
+    if [[ -z "$OPENWRT_SKIPPED" ]]; then
+        echo "       git add $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk.sha256"
     fi
     echo "       git commit -m 'release: $VERSION'"
     echo ""
