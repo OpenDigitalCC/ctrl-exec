@@ -168,6 +168,9 @@ sub run_pairing_mode (%opts) {
 
     $log_fn->({ ACTION => 'pairing-mode-start', PORT => $port,
         ($on ? (BIND => $bind) : ()) });
+    # The listener is bound and serving: a detached start reports this to its
+    # parent (ctrl-exec-dispatcher pairing-mode start).
+    $opts{on_ready}->() if $opts{on_ready};
 
     my $interactive = -t STDIN;
     local $| = 1 if $interactive;  # unbuffered output so prompts appear immediately

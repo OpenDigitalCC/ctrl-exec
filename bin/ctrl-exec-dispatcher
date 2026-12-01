@@ -33,7 +33,7 @@ our $VERSION = 'UNINSTALLED';
 my $CONFIG_PATH;
 my $PAIR_PORT   = 7444;
 my $API_ERROR;    # T-080: why a usable-looking API socket did not answer
-my $PAIRING_PIDFILE = '/var/lib/ctrl-exec/pairing-mode.pid';
+our $PAIRING_PIDFILE = '/var/lib/ctrl-exec/pairing-mode.pid';
 
 main() unless caller;
 
@@ -764,7 +764,7 @@ sub _pairing_endpoint ($opts, $config) {
 
 # Run the pairing listener plus the cert-renewal check loop, reaping the child
 # on every exit (timeout, quit, or signal). Shared by foreground and background.
-sub _pairing_serve ($opts, $config, $timeout) {
+sub _pairing_serve ($opts, $config, $timeout, $on_ready = undef) {
     # Fork the cert-renewal check loop. It runs independently; we TERM it when
     # the pairing listener stops so it is never left orphaned.
     my $check_pid = fork();
@@ -791,7 +791,9 @@ sub _pairing_serve ($opts, $config, $timeout) {
     # exiting, so control always reaches the reap below; a second Ctrl-C during
     # the reap stops the dispatcher as usual.
     my ($bind, $port) = _pairing_endpoint($opts, $config);
+    my $stopped = eval {
     Exec::Pairing::run_pairing_mode(
+        on_ready      => $on_ready,
         port          => $port,
         bind          => $bind,
         ca_dir        => Exec::DispatcherConfig::conf_dir(),
@@ -804,11 +806,16 @@ sub _pairing_serve ($opts, $config, $timeout) {
         cert_days     => $config->{cert_days},
         log_fn        => sub ($f) { Exec::Log::log_action('INFO', $f) },
     );
+    1;
+    };
+    my $err = $@;
 
+    # Reaped on a failed start too (the port is held), never left orphaned.
     if ($check_pid) {
         kill 'TERM', $check_pid;
         waitpid $check_pid, 0;
     }
+    die $err unless $stopped;
 }
 
 # Start pairing mode as a detached background process that auto-stops after the
@@ -826,18 +833,27 @@ sub _pairing_start_background ($opts, $config, $timeout) {
     }
 
     my ($bind, $port) = _pairing_endpoint($opts, $config);
+    # The child reports on this pipe once the listener is bound, or why it
+    # could not be: one write, "ok <pid>" or "fail\n<message>".
+    pipe(my $ready_r, my $ready_w) or die "pipe failed: $!\n";
     my $pid  = fork();
     die "fork failed: $!\n" unless defined $pid;
 
     if ($pid) {
-        # Parent: wait for the child to write its pidfile, then report and exit.
-        my $ok = 0;
-        for (1 .. 50) {                       # up to ~5s
-            if (-f $PAIRING_PIDFILE) { $ok = 1; last; }
-            select undef, undef, undef, 0.1;
+        # Parent: wait for the child to say the listener is bound (or why not),
+        # then report and exit.
+        close $ready_w;
+        require IO::Select;
+        my $msg = '';
+        sysread($ready_r, $msg, 8192)
+            if IO::Select->new($ready_r)->can_read(15);
+        waitpid $pid, 0 if $msg =~ /^fail/;
+        if ($msg =~ /^fail\n(.*)\z/s) {
+            die $1;
         }
-        die "Pairing mode failed to start - check syslog.\n" unless $ok;
-        my $child = _pairing_read_pidfile() // $pid;
+        die "Pairing mode failed to start - check syslog.\n"
+            unless $msg =~ /^ok (\d+)\n/;
+        my $child = $1;
         print "Pairing mode started in the background on " . ($bind ? "$bind " : '') . "port $port (PID $child).\n";
         print "It auto-stops after ${timeout}s; stop sooner with:\n";
         print "    ctrl-exec-dispatcher pairing-mode stop\n";
@@ -854,16 +870,29 @@ sub _pairing_start_background ($opts, $config, $timeout) {
     open STDOUT, '>', '/dev/null';
     open STDERR, '>', '/dev/null';
     chdir '/';
+    close $ready_r;
 
-    _pairing_write_pidfile($$);
     Exec::Log::log_action('INFO',
         { ACTION => 'pairing-mode-start', PID => $$, TIMEOUT => $timeout });
-    eval { _pairing_serve($opts, $config, $timeout); };
+    # Ready: the pidfile is written only once the listener is bound.
+    my $on_ready = sub {
+        _pairing_write_pidfile($$);
+        syswrite $ready_w, "ok $$\n";
+        close $ready_w;
+        undef $ready_w;
+    };
+    eval { _pairing_serve($opts, $config, $timeout, $on_ready); };
     # Output is closed here: a start that failed (the port is held) is logged.
     if (my $err = $@) {
+        my $full = $err;
         chomp $err;
         $err =~ s/\s*\n\s*/ /g;
         Exec::Log::log_action('ERROR', { ACTION => 'pairing-mode-failed', ERROR => $err });
+        # A start that failed before ready tells the parent why.
+        if ($ready_w) {
+            syswrite $ready_w, "fail\n" . ($full =~ /\n\z/ ? $full : "$full\n");
+            close $ready_w;
+        }
     }
     unlink $PAIRING_PIDFILE;
     exit 0;

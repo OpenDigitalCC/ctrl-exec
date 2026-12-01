@@ -361,8 +361,9 @@ Cannot start pairing server on *:7444: Address already in use
   Pair on another address or port with --bind <address> and --port <n> (or pairing_bind / pairing_port in the config).
 ```
 
-With `pairing-mode start` the same failure is logged
-(`ACTION=pairing-mode-failed`), since the detached process has no terminal.
+With `pairing-mode start` the same message is printed and the command exits
+non-zero: it reports "started" only once the listener is bound. The failure is
+also logged (`ACTION=pairing-mode-failed`).
 
 **Automatic timeout.** Pairing mode always auto-stops after an absolute
 timeout so the pairing port cannot be left open indefinitely. The default is
