@@ -52,6 +52,7 @@
 #include <sys/resource.h>
 #include <sys/capability.h>
 #include <sys/syscall.h>
+#include <time.h>
 
 /* mount_setattr(2) bits for a recursive read-only remount (kernel 5.12+).
  * Defined locally and called via syscall() so the binary depends on neither
@@ -1628,20 +1629,51 @@ static void close_inherited_fds(void) {
     }
 }
 
+static double mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Seconds the output is still read after SIGKILL (T-124): a process that left
+ * the action's group (setsid) can hold the pipes open, and must not hold the
+ * handler with them. */
+#define KILL_DRAIN_SECS 1.0
+
+/* Stop bytes (T-124): what the agent may send after its frame while the action
+ * runs. STOP_TERM: SIGTERM to the action's process group (a deadline, or the
+ * agent's caller has gone); STOP_KILL: SIGKILL to it (the agent's grace is
+ * over). The frame itself is unchanged, and so is the end of the request: a
+ * client that shuts down its writing half after the frame, or goes away,
+ * stops nothing. An executor that predates this never reads the bytes. */
+#define STOP_TERM 'T'
+#define STOP_KILL 'K'
+
 /* Run path/argv under profile p, feeding `indata` to stdin, capturing stdout and
  * stderr concurrently (select, to avoid pipe-buffer deadlock). ownership_strict
  * is agent.conf script_ownership (T-054): 1 refuses a script that breaks the
- * ownership rule, 0 (warn) runs it. */
+ * ownership rule, 0 (warn) runs it.
+ *
+ * The action leads its own process group (T-124). cfd is the agent's
+ * connection, read for stop bytes while the action runs. A stop byte only ever
+ * signals this connection's own action: what runs, as whom and under which
+ * profile is still decided from this process's own config alone. */
 static int run_with_profile(const profile_t *p, const char *path, char *const argv[],
                             const char *indata, size_t inlen, int allow_unpriv,
                             int ownership_strict, const char *path_env,
-                            const run_input_t *ri,
+                            const run_input_t *ri, int cfd,
                             int *exit_out, buf_t *out, buf_t *err) {
     int o[2], e[2], in[2];
     if (pipe(o) || pipe(e) || pipe(in)) return -1;
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        /* Its own process group, first (T-124): a stop reaches everything the
+         * action starts, and the action's `kill 0` reaches only its own group,
+         * never the executor's. The parent sets it too, so it holds whichever
+         * runs first. No privilege is involved; the profile below is applied
+         * exactly as before. */
+        setpgid(0, 0);
         /* The handler ignores SIGPIPE (see handle_conn); an ignored disposition
          * survives execve, so restore the default before anything else. The
          * action always starts with SIGPIPE at SIG_DFL, whatever the executor
@@ -1787,6 +1819,7 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
         dprintf(2, "executor: exec '%s' failed: %s\n", path, strerror(errno));
         _exit(127);
     }
+    setpgid(pid, pid);
     close(in[0]); close(o[1]); close(e[1]);
 
     /* Feed stdin from the same select loop that drains stdout and stderr, with
@@ -1811,12 +1844,41 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
     buf_t *bufs[2] = { out, err };
     int trunc[2] = { 0, 0 };
     int open_n = 2;
+    int watch = cfd;            /* the agent's connection, until it stops us */
+    int stop = 0;               /* 0 running, 1 SIGTERM sent, 2 SIGKILL sent */
+    double drain_end = 0;
     while (open_n > 0 || infd >= 0) {
         fd_set rd, wr; FD_ZERO(&rd); FD_ZERO(&wr); int mx = -1;
         for (int i = 0; i < 2; i++) if (fds[i] >= 0) { FD_SET(fds[i], &rd); if (fds[i] > mx) mx = fds[i]; }
         if (infd >= 0) { FD_SET(infd, &wr); if (infd > mx) mx = infd; }
+        if (watch >= 0) { FD_SET(watch, &rd); if (watch > mx) mx = watch; }
         if (mx < 0) break;
-        if (select(mx + 1, &rd, &wr, NULL, NULL) < 0) { if (errno == EINTR) continue; break; }
+        /* After SIGKILL, wake regularly to end the drain in time. */
+        struct timeval tv = { 0, 200000 };
+        if (select(mx + 1, &rd, &wr, NULL, stop == 2 ? &tv : NULL) < 0) { if (errno == EINTR) continue; break; }
+        if (watch >= 0 && FD_ISSET(watch, &rd)) {
+            unsigned char cb[16];
+            ssize_t n = recv(watch, cb, sizeof(cb), MSG_DONTWAIT);
+            if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                watch = -1;     /* end of the request, or the agent gone: nothing changes */
+            }
+            for (ssize_t i = 0; i < n; i++) {
+                if (cb[i] == STOP_TERM && stop < 1) {
+                    fprintf(stderr, "ctrl-exec-executor: the agent stopped the run; SIGTERM "
+                                    "to the action's process group\n");
+                    kill(-pid, SIGTERM);
+                    stop = 1;
+                } else if (cb[i] == STOP_KILL && stop < 2) {
+                    fprintf(stderr, "ctrl-exec-executor: the agent's grace is over; SIGKILL "
+                                    "to the action's process group\n");
+                    kill(-pid, SIGKILL);
+                    stop = 2;
+                    drain_end = mono_now() + KILL_DRAIN_SECS;
+                    watch = -1;
+                }
+            }
+        }
+        if (stop == 2 && mono_now() >= drain_end) break;
         if (infd >= 0 && FD_ISSET(infd, &wr)) {
             ssize_t w = write(infd, indata + inoff, inlen - inoff);
             if (w > 0) inoff += (size_t)w;
@@ -1844,6 +1906,9 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
             }
         }
     }
+    /* After a drain cut short by a process that left the group. */
+    for (int i = 0; i < 2; i++) if (fds[i] >= 0) close(fds[i]);
+    if (infd >= 0) close(infd);
     int status = 0;
     waitpid(pid, &status, 0);
     *exit_out = WIFEXITED(status) ? WEXITSTATUS(status) : 126;
@@ -2090,7 +2155,7 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
                 argv[0] = spath;                      /* argv[0] = resolved path */
                 run_with_profile(p, spath, argv, feed, feedlen, allow_unpriv,
                                  cfg->ownership_strict, cfg->path_env,
-                                 (ri.env[0] || ri.env[2] || ri.dir) ? &ri : NULL,
+                                 (ri.env[0] || ri.env[2] || ri.dir) ? &ri : NULL, cfd,
                                  &ecode, &out, &err);
             }
             /* The action has been reaped (or never started): the directory goes

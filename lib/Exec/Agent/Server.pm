@@ -293,6 +293,20 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
         $caller_name = undef;
     }
 
+    # Run deadline (T-124): the dispatcher sends one only when its operator
+    # opted in (run_deadline = on) or its caller gave a timeout. Checked again
+    # here; an invalid one is dropped (logged without the value) and the run
+    # goes on without a deadline, as before. With a deadline the caller's
+    # connection is watched too: a caller that goes away stops the run.
+    my ($deadline, $grace) = run_deadline($data);
+    if (exists $data->{deadline} && !defined $deadline) {
+        Exec::Log::log_action('WARNING', {
+            ACTION => 'run-deadline', RESULT => 'dropped', REASON => 'invalid deadline',
+            SCRIPT => $name, PEER => $peer, DISPATCHER => $dispatcher, REQID => $reqid,
+        });
+    }
+    my $stop_at = defined $deadline ? Time::HiRes::time() + $deadline : undef;
+
     # Confidential input (T-013): refuse a bad shape or size before the allowlist,
     # any hook or exec. Errors name fields, never values; nothing below logs,
     # records or forwards the values except the delivery to the script.
@@ -489,6 +503,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             runs_dir      => _async_runs_dir($config),
             stdin_timeout => $config->{stdin_timeout} // 10,
             path          => Exec::Agent::Config::script_path($config),
+            (defined $deadline ? (deadline => $deadline, grace => $grace) : ()),
         );
 
         if (!$sub->{ok} && ($sub->{reason} // '') eq 'busy') {
@@ -531,6 +546,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
     # from its own config and applies the profile before exec. Otherwise run it
     # directly (legacy, unprivileged-front-end-only). The executor resolves the
     # script by name; the context JSON goes to the script's stdin as before.
+    my %stop = defined $stop_at ? (stop_at => $stop_at, grace => $grace, watch => $conn) : ();
     my $result;
     if ($config->{executor_socket}) {
         require Exec::Agent::ExecClient;
@@ -556,6 +572,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             stdin         => encode_json($input ? { %$context, input => $input } : $context),
             %frame_input,
             (defined $caller_name ? (caller_name => $caller_name) : ()),
+            %stop,
         );
         if ($r->{executor_no_caller}) {
             # The executor running is older than this agent (not restarted
@@ -589,9 +606,10 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             });
         }
         $result = {
-            exit   => $r->{exit},
-            stdout => $r->{stdout} // '',
-            stderr => $r->{stderr} // ($r->{error} // ''),
+            exit    => $r->{exit},
+            stdout  => $r->{stdout} // '',
+            stderr  => $r->{stderr} // ($r->{error} // ''),
+            stopped => $r->{stopped},
         };
     }
     else {
@@ -599,9 +617,24 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             $script_path, $args, $context,
             $config->{stdin_timeout} // 10,
             { mode => $input_mode, input => $input, tmpdir => $config->{input_dir},
-              caller_name => $caller_name },
+              caller_name => $caller_name, %stop },
             Exec::Agent::Config::script_path($config),
         );
+    }
+
+    my $stopped = $result->{stopped};
+    if ($stopped) {
+        # Never the output: it may be confidential, and goes only to the caller.
+        Exec::Log::log_action('WARNING', {
+            ACTION     => 'run-stopped',
+            REASON     => $stopped,
+            SCRIPT     => $name,
+            DEADLINE   => $deadline,
+            GRACE      => $grace,
+            PEER       => $peer,
+            DISPATCHER => $dispatcher,
+            REQID      => $reqid,
+        });
     }
 
     Exec::Log::log_action('INFO', {
@@ -614,14 +647,40 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
         (defined $caller_name ? (CALLER => $caller_name) : ()),
     });
 
+    # A caller that has gone gets no reply.
+    return if $stopped && $stopped eq 'caller-gone';
+
     _send_json($conn, {
         script => $name,
         exit   => $result->{exit},
         stdout => $result->{stdout},
         stderr => $result->{stderr},
         reqid  => $reqid,
+        ($stopped
+            ? (timed_out => JSON::true,
+               error     => Exec::Agent::Runner::stopped_error($stopped, $deadline))
+            : ()),
         ($confidential ? (output_confidential => JSON::true) : ()),
     });
+}
+
+# Largest deadline and grace an agent accepts (T-124), in seconds.
+use constant MAX_DEADLINE => 31_536_000;   # a year: a bound, not a policy
+use constant MAX_GRACE    => 300;
+
+# The run deadline and grace from a /run body (T-124): (deadline, grace), or
+# () when the body has no valid deadline. deadline is a whole number of
+# seconds, 1..MAX_DEADLINE; deadline_grace 0..MAX_GRACE, and the default (5)
+# when absent or invalid. Only the dispatcher's request decides there is a
+# deadline; nothing here sets one.
+sub run_deadline ($data) {
+    my $d = $data->{deadline};
+    return unless defined $d && !ref $d && $d =~ /\A[0-9]{1,9}\z/
+               && $d >= 1 && $d <= MAX_DEADLINE;
+    my $g = $data->{deadline_grace};
+    $g = Exec::Agent::Runner::DEFAULT_GRACE()
+        unless defined $g && !ref $g && $g =~ /\A[0-9]{1,3}\z/ && $g <= MAX_GRACE;
+    return (0 + $d, 0 + $g);
 }
 
 # Why the request's input fields cannot be delivered in the script's input mode

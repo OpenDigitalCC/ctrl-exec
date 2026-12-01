@@ -10,6 +10,7 @@ use File::Temp qw(tempdir);
 use File::Spec qw();
 use Encode     qw();
 use IO::Select;
+use Time::HiRes qw();
 use Fcntl  qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use POSIX  qw(WIFEXITED WEXITSTATUS EINTR EAGAIN EPIPE);
 use Fcntl  qw(F_GETFL F_SETFL O_NONBLOCK);
@@ -47,14 +48,27 @@ use Exec::Auth          qw();   # valid_caller_name
 #                               exported as ENVEXEC_CALLER_NAME in every mode
 #                               when it is a valid name; otherwise the variable
 #                               is absent (never set empty)
+#                     stop_at => absolute time (Time::HiRes) at which the run
+#                               is stopped (T-124); undef: no deadline
+#                     grace   => seconds between SIGTERM and SIGKILL when the
+#                               run is stopped (default 5)
+#                     watch   => a handle (the caller's connection) that
+#                               becomes readable when the caller has gone; the
+#                               run is then stopped the same way
 #   $path         - the script's PATH (T-074): Exec::Agent::Config::script_path
 #                   of the agent's config; default DEFAULT_SCRIPT_PATH, the
 #                   fixed PATH. Never taken from the request.
 #
+# The script leads its own process group (T-124), whatever the options: a
+# stop signals the group, so what the script started goes too, and a script's
+# `kill 0` reaches only its own group, never the agent's.
+#
 # Returns hashref: { stdout => '', stderr => '', exit => N }
 #   exit  0+    script exit code
 #   exit  126   killed by signal or exec failed
-#   exit  -1    fork or pipe failure (error in stderr)
+#   exit  -1    fork or pipe failure (error in stderr), or the run was
+#               stopped: then also stopped => 'deadline' | 'caller-gone', and
+#               stdout/stderr hold what the script wrote before it ended
 sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef, $in = undef,
                 $path = undef) {
     $args    //= [];
@@ -97,15 +111,17 @@ sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef,
     $extra_env{ENVEXEC_CALLER_NAME} = $in->{caller_name}
         if Exec::Auth::valid_caller_name($in->{caller_name});
 
+    my %stop = (stop_at => $in->{stop_at}, grace => $in->{grace}, watch => $in->{watch});
     my $result = _run_forked($script_path, $args, $stdin_data, \%extra_env, $timeout,
-                             $path // Exec::Agent::Config::DEFAULT_SCRIPT_PATH);
+                             $path // Exec::Agent::Config::DEFAULT_SCRIPT_PATH,
+                             (defined $stop{stop_at} || $stop{watch}) ? \%stop : undef);
     # The directory goes whether the script exited, was killed by a signal or
     # failed to start.
     remove_tree($fields_dir) if defined $fields_dir;
     return $result;
 }
 
-sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path) {
+sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path, $stop = undef) {
 
     # Pipes for stdin (JSON context), stdout, and stderr
     pipe my $stdin_r,  my $stdin_w  or return _error("pipe(stdin): $!");
@@ -116,7 +132,9 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path) 
     return _error("fork failed: $!") unless defined $pid;
 
     if ($pid == 0) {
-        # Child
+        # Child. Its own process group first (T-124); the parent sets it too,
+        # so it holds whichever runs first.
+        POSIX::setpgid(0, 0);
         close $stdin_w;
         close $stdout_r;
         close $stderr_r;
@@ -141,6 +159,7 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path) 
     }
 
     # Parent
+    POSIX::setpgid($pid, $pid);
     close $stdin_r;
     close $stdout_w;
     close $stderr_w;
@@ -153,7 +172,8 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path) 
 
     # Read both pipes together: draining one to EOF first deadlocks a script that
     # fills the other (64 KiB) before it closes this one.
-    my ($stdout, $stderr) = _slurp_pair_utf8($stdout_r, $stderr_r);
+    $stop->{pid} = $pid if $stop;
+    my ($stdout, $stderr) = _slurp_pair_utf8($stdout_r, $stderr_r, $stop);
     close $stdout_r;
     close $stderr_r;
 
@@ -161,10 +181,42 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path) 
     my $exit = WIFEXITED($?) ? WEXITSTATUS($?) : 126;
 
     return {
+        stdout  => $stdout,
+        stderr  => $stderr,
+        exit    => -1,
+        stopped => $stop->{stopped},
+    } if $stop && $stop->{stopped};
+
+    return {
         stdout => $stdout,
         stderr => $stderr,
         exit   => $exit,
     };
+}
+
+# Seconds to keep draining output after SIGKILL: a process that left the group
+# (setsid) can hold the pipes open, and must not hold the run with them.
+use constant KILL_DRAIN => 1;
+
+# The grace (seconds between SIGTERM and SIGKILL) when none is given.
+use constant DEFAULT_GRACE => 5;
+
+# Stop the run in $stop (T-124) for $reason: SIGTERM to its process group, and
+# the time the next step is due. Returns (phase, due).
+sub _stop_group ($stop, $reason) {
+    $stop->{stopped} = $reason;
+    my $grace = $stop->{grace} // DEFAULT_GRACE;
+    kill 'TERM', -$stop->{pid};
+    return ('term', Time::HiRes::time() + $grace) if $grace > 0;
+    kill 'KILL', -$stop->{pid};
+    return ('kill', Time::HiRes::time() + KILL_DRAIN);
+}
+
+# The text a stopped run reports as its error (T-124).
+sub stopped_error ($reason, $deadline = undef) {
+    return $reason eq 'deadline'
+        ? 'stopped at the deadline' . (defined $deadline ? " (${deadline}s)" : '')
+        : 'stopped: the caller disconnected';
 }
 
 # The per-run directory for input=fields: created by the agent as its own user,
@@ -250,15 +302,45 @@ sub _write_stdin ($fh, $data, $timeout = undef) {
 # encodes (a malformed string made encode_json die). Exec::Agent::ExecClient
 # decodes executor output the same way.
 # Read two pipes to EOF concurrently (select), returning both decoded as UTF-8.
-sub _slurp_pair_utf8 ($out_fh, $err_fh) {
+# With $stop (T-124: stop_at, grace, watch, pid) the run is stopped at stop_at
+# or when watch becomes readable: SIGTERM to the group, SIGKILL after the
+# grace, and reading ends KILL_DRAIN seconds after that whatever still holds
+# the pipes. $stop->{stopped} then says why.
+sub _slurp_pair_utf8 ($out_fh, $err_fh, $stop = undef) {
     my %buf = (out => '', err => '');
     my %fh  = (out => $out_fh, err => $err_fh);
     binmode $_, ':raw' for values %fh;
     my $sel = IO::Select->new(values %fh);
-    while ($sel->count) {
-        my @ready = $sel->can_read;
-        next unless @ready;     # EINTR
+    my $open  = 2;
+    my $watch = $stop ? $stop->{watch} : undef;
+    $sel->add($watch) if $watch;
+    my $phase = 'run';
+    my $due   = $stop ? $stop->{stop_at} : undef;
+    while ($open) {
+        my $wait;
+        if (defined $due) {
+            $wait = $due - Time::HiRes::time();
+            $wait = 0 if $wait < 0;
+        }
+        my @ready = $sel->can_read($wait);
+        if (!@ready && defined $due && Time::HiRes::time() >= $due) {
+            if    ($phase eq 'run')  { ($phase, $due) = _stop_group($stop, 'deadline') }
+            elsif ($phase eq 'term') {
+                kill 'KILL', -$stop->{pid};
+                ($phase, $due) = ('kill', Time::HiRes::time() + KILL_DRAIN);
+            }
+            else { last }
+            next;
+        }
         for my $h (@ready) {
+            if ($watch && $h == $watch) {
+                # Nothing more is due from the caller once the request is read:
+                # readable means it closed the connection.
+                $sel->remove($watch);
+                $watch = undef;
+                ($phase, $due) = _stop_group($stop, 'caller-gone') if $phase eq 'run';
+                next;
+            }
             my ($which) = grep { $fh{$_} == $h } keys %fh;
             my $n = sysread $h, my $chunk, 65536;
             if (!defined $n) {
@@ -267,6 +349,7 @@ sub _slurp_pair_utf8 ($out_fh, $err_fh) {
             }
             if ($n) { $buf{$which} .= $chunk; next }
             $sel->remove($h);
+            $open--;
         }
     }
     return (Encode::decode('UTF-8', $buf{out}), Encode::decode('UTF-8', $buf{err}));

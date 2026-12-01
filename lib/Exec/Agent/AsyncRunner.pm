@@ -11,6 +11,7 @@ use File::Basename qw(dirname);
 use Fcntl      qw(LOCK_EX LOCK_NB);
 use POSIX      qw(setsid strftime);
 use Carp       qw(croak);
+use Time::HiRes qw();
 use Exec::FileUtil qw(slurp_maybe flock_path_nb sweep_lock_files);
 
 use Exec::Agent::Runner qw();
@@ -63,6 +64,11 @@ my $DEFAULT_TTL      = 86400;   # seconds; results older than this are purged
 #   stdin_timeout => $sec     (passed to Runner::run_script)
 #   path        => $PATH      (the script's PATH, T-074: Config::script_path of
 #                              the agent's config; default the fixed PATH)
+#   deadline    => $sec       (T-124: stop the run this many seconds after it
+#                              starts; the record then has exit -1, timed_out
+#                              and the output written until then)
+#   grace       => $sec       (seconds between SIGTERM and SIGKILL at the
+#                              deadline; default 5)
 #
 # Returns a hashref:
 #   { ok => 1 }                       job spawned and recorded 'running'
@@ -118,12 +124,23 @@ sub submit (%opts) {
     });
 
     my $spawned = _spawn_detached(sub {
+        my $deadline = $opts{deadline};
         my $result = Exec::Agent::Runner::run_script(
             $script_path, $args, $context, $timeout,
             { mode => $input_mode, input => $input, tmpdir => $opts{input_tmpdir},
-              caller_name => $opts{caller_name} },
+              caller_name => $opts{caller_name},
+              (defined $deadline
+                  ? (stop_at => Time::HiRes::time() + $deadline, grace => $opts{grace})
+                  : ()) },
             $opts{path},
         );
+        my $stopped = $result->{stopped};
+        if ($stopped) {
+            Exec::Log::log_action('WARNING', {
+                ACTION => 'run-stopped', REASON => $stopped, SCRIPT => $script,
+                REQID  => $reqid, DEADLINE => $deadline,
+            });
+        }
         _write_record($runs_dir, $owner, $reqid, {
             reqid    => $reqid,
             status   => 'done',
@@ -134,6 +151,10 @@ sub submit (%opts) {
             exit     => $result->{exit},
             stdout   => $result->{stdout},
             stderr   => $result->{stderr},
+            ($stopped
+                ? (timed_out => JSON::true,
+                   error     => Exec::Agent::Runner::stopped_error($stopped, $deadline))
+                : ()),
         });
         # The lock is released when this grandchild exits and its inherited fd
         # closes. Reference it here so it stays open for the job's lifetime.

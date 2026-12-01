@@ -42,6 +42,7 @@ no warnings      qw(experimental::signatures);
 use Carp qw(croak);
 use Encode qw();
 use IO::Socket::UNIX qw();
+use Time::HiRes qw();
 use Errno qw(ENOENT ECONNREFUSED EACCES EPERM);
 
 # The message for "cannot reach the executor". Names the executor, the socket and
@@ -77,6 +78,9 @@ use constant {
     FRAME_V2_MAGIC => 0xCE0E0002,
     FRAME_V3_MAGIC => 0xCE0E0003,
     MAX_FRAME      => 16 * 1024 * 1024,    # the executor's request cap
+    STOP_TERM      => 'T',                 # T-124 stop bytes (src/ctrl-exec-executor.c)
+    STOP_KILL      => 'K',
+    KILL_WAIT      => 3,                   # seconds to wait for the reply after STOP_KILL
 };
 
 # The old executor's reply to a frame it cannot parse.
@@ -106,6 +110,17 @@ sub _read_field ($sock) {
     return _read_all($sock, $len);
 }
 
+# Stopping a run (T-124). The frame is unchanged. While the action runs the
+# executor reads the connection for stop bytes: STOP_TERM sends SIGTERM to the
+# action's process group, STOP_KILL sends SIGKILL. So at the deadline
+# (stop_at) or when the caller has gone (watch readable) run() sends
+# STOP_TERM, waits up to the grace for the executor's reply (the output
+# written until the action ended), then sends STOP_KILL and waits briefly
+# again. Closing the connection or shutting down its writing half stops
+# nothing (clients do that to end the request). An executor that predates this
+# never reads the bytes: the action then runs on, the connection is closed
+# after the waits, and the agent's caller still gets the stopped reply.
+
 # run(%opts): socket, reqid, dispatcher_id, script, args (arrayref), stdin,
 # and for a v2 frame (T-013) context and/or input:
 #   context - the JSON for CTRL_EXEC_CONTEXT (bytes; no input, no token)
@@ -116,6 +131,10 @@ sub _read_field ($sock) {
 # executor_no_caller. Returns { exit, stdout, stderr } or
 # { exit => -1, error => ... } on a transport failure or a refusal before the
 # executor ran anything (so the caller can report it like any other run error).
+# With stop_at (absolute Time::HiRes time), grace (seconds, default 5) and/or
+# watch (a handle readable when the caller has gone) the run is stopped as
+# described above; the result then has exit -1 and stopped => 'deadline' or
+# 'caller-gone', with the output when the executor replied within the grace.
 sub run (%o) {
     my $caller = $o{caller_name};
     return _run_once(undef, %o) unless defined $caller && length $caller;
@@ -176,8 +195,17 @@ sub _run_once ($caller, %o) {
             unless defined $w && $w == length $frame;
     }
 
-    my $eh = _read_all($sock, 4)
-        // return { exit => -1, error => 'executor closed before responding' };
+    my $stopped;
+    if (defined $o{stop_at} || $o{watch}) {
+        $stopped = _await_reply($sock, $o{stop_at}, $o{grace}, $o{watch});
+        return { exit => -1, stdout => '', stderr => '', stopped => $stopped->{reason} }
+            if $stopped && $stopped->{closed};
+        $stopped = $stopped->{reason} if $stopped;
+    }
+
+    my $eh = _read_all($sock, 4);
+    return { exit => -1, stdout => '', stderr => '', stopped => $stopped } if $stopped && !defined $eh;
+    return { exit => -1, error => 'executor closed before responding' } unless defined $eh;
     my $exit = unpack 'l>', $eh;                  # signed 32-bit big-endian
     my $out  = _read_field($sock);
     my $err  = _read_field($sock);
@@ -191,9 +219,58 @@ sub _run_once ($caller, %o) {
 
     # The frame carries the action's output as bytes; decode it as the direct
     # path does (Runner::_slurp_pair_utf8): UTF-8 once, anything else as U+FFFD.
-    return { exit   => $exit,
+    return { exit   => ($stopped ? -1 : $exit),
              stdout => Encode::decode('UTF-8', $out),
-             stderr => Encode::decode('UTF-8', $err) };
+             stderr => Encode::decode('UTF-8', $err),
+             ($stopped ? (stopped => $stopped) : ()) };
+}
+
+# Wait for the executor's reply until stop_at or until $watch is readable
+# (T-124). Returns undef when the reply is ready to read before either.
+# Otherwise STOP_TERM is sent and the reply awaited for the grace, then
+# STOP_KILL and the reply awaited for KILL_WAIT; returns { reason } when it
+# came, or { reason, closed => 1 } when the connection was closed without one.
+sub _await_reply ($sock, $stop_at, $grace, $watch) {
+    my $reason;
+    while (1) {
+        my $rin = '';
+        vec($rin, fileno($sock), 1) = 1;
+        vec($rin, fileno($watch), 1) = 1 if $watch;
+        my $wait;
+        if (defined $stop_at) {
+            $wait = $stop_at - Time::HiRes::time();
+            $wait = 0 if $wait < 0;
+        }
+        my $n = select(my $rout = $rin, undef, undef, $wait);
+        next if $n < 0 && $!{EINTR};
+        return if $n > 0 && vec($rout, fileno($sock), 1);
+        if ($n > 0 && $watch && vec($rout, fileno($watch), 1)) { $reason = 'caller-gone'; last }
+        if (defined $stop_at && Time::HiRes::time() >= $stop_at) { $reason = 'deadline'; last }
+        return if $n < 0;    # a select error: read the reply as usual
+    }
+    for my $step ([ STOP_TERM, $grace // 5 ], [ STOP_KILL, KILL_WAIT ]) {
+        {
+            local $SIG{PIPE} = 'IGNORE';
+            $sock->syswrite($step->[0]);
+        }
+        return { reason => $reason } if _readable_within($sock, $step->[1]);
+    }
+    close $sock;
+    return { reason => $reason, closed => 1 };
+}
+
+# True when $sock becomes readable within $secs.
+sub _readable_within ($sock, $secs) {
+    my $until = Time::HiRes::time() + $secs;
+    while (1) {
+        my $left = $until - Time::HiRes::time();
+        return 0 if $left <= 0;
+        my $rin = '';
+        vec($rin, fileno($sock), 1) = 1;
+        my $n = select(my $rout = $rin, undef, undef, $left);
+        next if $n < 0 && $!{EINTR};
+        return $n > 0 ? 1 : 0;
+    }
 }
 
 1;
