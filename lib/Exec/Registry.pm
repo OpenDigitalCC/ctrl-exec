@@ -304,6 +304,9 @@ sub resolve_target (%opts) {
 #   resolve_dispatch(\@refs)
 #     -> { ok => 1, hosts => [ { name => <registry name>, target => <addr[:port]> }, ... ] }
 #     -> { ok => 0, unknown => [ <ref>, ... ] }     one or more not registered
+#     -> { ok => 0, unreadable => <message> }        the registry cannot be read
+#         (T-118: its directory, or the record, is not readable by this user;
+#         naming it, never reporting the agent as unknown)
 sub resolve_dispatch ($refs, %opts) {
     my $dir = $opts{registry_dir} // $REGISTRY_DIR;
     my (@hosts, @unknown);
@@ -313,7 +316,12 @@ sub resolve_dispatch ($refs, %opts) {
         # A bare IPv6 literal would misparse - unsupported by design.
         my ($name, $oport) = $ref =~ /^(.+):(\d+)$/ ? ($1, $2) : ($ref, undef);
         my $record = eval { get_agent(hostname => $name, registry_dir => $dir) };
-        unless ($record) { push @unknown, $ref; next; }
+        unless ($record) {
+            my $why = unreadable_registry($dir, $name);
+            return { ok => 0, unreadable => $why } if defined $why;
+            push @unknown, $ref;
+            next;
+        }
         my $addr = _record_address($record, $name);
         my $port = defined $oport ? _norm_port($oport) : _norm_port($record->{port});
         push @hosts, {
@@ -323,6 +331,30 @@ sub resolve_dispatch ($refs, %opts) {
     }
     return { ok => 0, unknown => \@unknown } if @unknown;
     return { ok => 1, hosts => \@hosts };
+}
+
+# T-118: why a registry lookup found nothing when the cause is access, not an
+# unknown name: the directory (or the mount above it) cannot be searched, or the
+# agent's record exists and cannot be read. A message naming the path, or undef
+# when the registry is readable (a missing name is then simply unknown).
+sub unreadable_registry ($dir, $name = undef) {
+    if (-d $dir) {
+        return "cannot read the agent registry $dir: not readable by this user"
+            unless -r _ && -x _;
+    }
+    elsif ($!{EACCES}) {
+        return "cannot read the agent registry $dir: $!"
+            . " (check the owner and mode of the directory and the mount above it)";
+    }
+    else {
+        return undef;
+    }
+    if (defined $name) {
+        my $path = "$dir/$name.json";
+        return "cannot read the agent record $path: not readable by this user"
+            if -e $path && !-r _;
+    }
+    return undef;
 }
 
 # T-076: "Did you mean <fqdn>?\n" lines for unknown agent references, one per

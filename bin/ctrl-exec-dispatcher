@@ -115,6 +115,7 @@ sub main {
 sub _resolve_dispatch_hosts ($hosts) {
     _require_readable_key();
     my $r = Exec::Registry::resolve_dispatch($hosts);
+    if (defined $r->{unreadable}) { print STDERR "Error: $r->{unreadable}\n"; exit 1 }
     unless ($r->{ok}) {
         my @u = @{ $r->{unknown} };
         die "Error: unknown agent" . (@u > 1 ? 's' : '') . ": " . join(', ', @u) . "\n"

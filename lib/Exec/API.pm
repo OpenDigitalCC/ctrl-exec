@@ -1007,6 +1007,11 @@ sub _send_auth_denied ($conn, $auth, $config) {
 sub _resolve_or_404 ($conn, $hosts) {
     my $resolved = Exec::Registry::resolve_dispatch($hosts);
     return $resolved if $resolved->{ok};
+    if (defined $resolved->{unreadable}) {
+        Exec::Log::log_action('ERR', { ACTION => 'registry', RESULT => 'unreadable', ERROR => $resolved->{unreadable} });
+        _send_error($conn, 500, 'registry unreadable', $resolved->{unreadable});
+        return;
+    }
     # T-076: the same "Did you mean <fqdn>?" hint as the CLI, in the detail text.
     my $hint = Exec::Registry::did_you_mean($resolved->{unknown}) =~ s/\n\z//r =~ s/\n/ /gr;
     _send_error($conn, 404, 'unknown agent',
