@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.12 — (unreleased)
+## 0.14.12 — clearer pairing errors, container options, the plugins named, no defunct handlers
+
+Upgrading from 0.14.11: nothing to do. New options (pairing bind address, container socket group and log destination) are off by default.
 
 - **Fixed** `pairing-mode` names the cause when it cannot bind: the system error (such as "Address already in use"), the address and port tried, and how to find what holds the port, instead of a bare TLS configuration error. (T-107)
 - **Added** `pairing-mode --bind <address>` and `--port <n>` (config keys `pairing_bind` and `pairing_port`), so a host dispatcher and a container dispatcher can both pair on one host. The default is unchanged: every address, port 7444. (T-107)
