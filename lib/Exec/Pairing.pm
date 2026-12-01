@@ -368,7 +368,7 @@ sub ca_fingerprint (%opts) {
 # The address agents reach a listener bound to $bind by: that address, unless it
 # is a wildcard or unset (then undef, and the caller names this host).
 sub _reach_host ($bind) {
-    return undef if !defined $bind || $bind eq '' || $bind =~ /^(?:0\.0\.0\.0|::|\[::\])$/;
+    return if !defined $bind || $bind eq '' || $bind =~ /^(?:0\.0\.0\.0|::|\[::\])$/;
     return $bind;
 }
 
@@ -404,7 +404,7 @@ sub verified_pairing_lines ($ca, $port = 7444, $bind = undef) {
         'Dispatcher CA fingerprint: '
             . Exec::CertInfo::format_sha256_fingerprint($ca->{fpr}),
         'On the agent (verified pairing; use it on any untrusted network):',
-        '    ' . agent_pairing_command($ca->{fpr}, $port, _reach_host($bind)),
+        '    ' . agent_pairing_command($ca->{fpr}, $port, scalar(_reach_host($bind))),
     );
 }
 

@@ -349,14 +349,14 @@ sub unreadable_registry ($dir, $name = undef) {
             . " (check the owner and mode of the directory and the mount above it)";
     }
     else {
-        return undef;
+        return;
     }
     if (defined $name) {
         my $path = "$dir/$name.json";
         return "cannot read the agent record $path: not readable by this user"
             if -e $path && !-r _;
     }
-    return undef;
+    return;
 }
 
 # T-076: "Did you mean <fqdn>?\n" lines for unknown agent references, one per
