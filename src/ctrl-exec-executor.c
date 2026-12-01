@@ -2116,6 +2116,18 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
     free(frame);
 }
 
+/* Reap finished connection handlers as they exit (T-119). The serve loop used
+ * to reap only after the next accept, so while idle the last run's handler
+ * stayed a zombie. waitpid and errno are async-signal-safe; nothing else here.
+ * Installed in the serve parent only: each handler resets SIGCHLD to SIG_DFL
+ * before it forks the action, so its waitpid for the action is never raced. */
+static void reap_handlers(int sig) {
+    (void)sig;
+    int saved = errno;
+    while (waitpid(-1, NULL, WNOHANG) > 0) {}
+    errno = saved;
+}
+
 static int cmd_serve(const char *sockpath, const char *agent_conf,
                      const char *scripts_conf, const char *peer_user) {
     int allow_unpriv = (getenv("CTRL_EXEC_EXEC_ALLOW_UNPRIV") != NULL);
@@ -2157,6 +2169,13 @@ static int cmd_serve(const char *sockpath, const char *agent_conf,
     char input_base[PATH_MAX] = "";
     int input_bfd = input_base_init(sockpath, input_base, sizeof(input_base));
 
+    /* SA_RESTART: accept4 resumes after a handler is reaped. */
+    struct sigaction sa; memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = reap_handlers;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0) perror("sigaction");
+
     for (;;) {
         /* SOCK_CLOEXEC: the connection must never reach the action. An action
          * holding it could write its own result frame (any exit status and
@@ -2185,6 +2204,9 @@ static int cmd_serve(const char *sockpath, const char *agent_conf,
 
         pid_t pid = fork();
         if (pid == 0) {
+            /* Before anything else: the handler waits for its own action
+             * (run_with_profile), which the parent's reaper must not take. */
+            signal(SIGCHLD, SIG_DFL);
             close(sfd);
             handle_conn(cfd, cfg, scripts_conf, allow_unpriv, input_bfd, input_base);
             close(cfd);

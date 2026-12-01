@@ -19,6 +19,7 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 - **Fixed** the dispatcher container's entrypoint fixes the owner and mode of the `/var/lib/ctrl-exec` mount root as well as the four directories under it, so a bind mount made on the host no longer leaves the registry unreadable. (T-118, R-046)
 - **Changed** `docs/DOCKER.md` says `ced run` and `ced ping` inside the container reach the auth hook as caller `cli`, and its example hook allows it. (T-118, R-046)
 - **Fixed** an unreadable registry directory is reported as unreadable by the listing paths too, never as an empty registry: `ced list-agents` prints "cannot read the agent registry <path>" and exits 1, and the API's discovery and OpenAPI listing answer 500 `registry unreadable`; a registry directory that does not exist yet is still empty. (T-118, R-046)
+- **Fixed** the agent and the executor left the handler of the last connection as a defunct (zombie) process until the next connection arrived, so `ps` showed one defunct child under each while idle; finished handlers are now reaped as they exit, on every platform. (T-119)
 
 ## 0.14.11 — the dispatcher checks which agent it is talking to
 

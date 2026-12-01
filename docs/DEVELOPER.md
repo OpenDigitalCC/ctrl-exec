@@ -1212,8 +1212,12 @@ Modes:
 `serve` (default)
 : Starts the `IO::Socket::SSL` server. Forks one child per connection. The
   child calls `handle_connection()` and exits. The parent closes its copy with
-  `SSL_no_shutdown => 1` and reaps children with `waitpid -1, WNOHANG`.
-  SIGHUP reloads both config and allowlist without restart; tag changes,
+  `SSL_no_shutdown => 1` and reaps children with `waitpid -1, WNOHANG`, at
+  the top of the accept loop: SIGCHLD is unblocked only while it waits in
+  `accept()`, where a finished child interrupts it, so no handler is left a
+  zombie while the agent is idle (T-119). The executor's serve loop reaps its
+  handlers in a SIGCHLD handler; each handler resets SIGCHLD to its default
+  before running the action. SIGHUP reloads both config and allowlist without restart; tag changes,
   `script_dirs` changes, and `auth_hook` changes take effect on reload. The
   parent also reloads both, before handling a connection, when either file
   changed on disk (T-059), so the agent acts on the files the executor reads.
