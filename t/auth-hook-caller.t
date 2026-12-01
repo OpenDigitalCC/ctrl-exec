@@ -99,12 +99,12 @@ sub calls () { my @l = split /\n/, slurp("$tmp/calls"); unlink "$tmp/calls"; ret
     ok(!exists $ctx->{caller} && !exists $ctx->{listener}, 'agent side: no new stdin fields');
 }
 
-# --- ced: both Exec::Auth::check calls in bin/ctrl-exec-dispatcher say 'cli' ---
+# --- ced: every Exec::Auth::check call in bin/ctrl-exec-dispatcher says 'cli' ---
 {
     my $src = slurp("$Bin/../bin/ctrl-exec-dispatcher");
     my $n = () = $src =~ /Exec::Auth::check\(/g;
     my $c = () = $src =~ /caller\s*=>\s*'cli'/g;
-    is($n, 2, 'ced has two auth checks (run, ping)');
+    is($n, 3, 'ced has three auth checks (run, ping, audit)');
     is($c, $n, '  each says caller cli');
 }
 

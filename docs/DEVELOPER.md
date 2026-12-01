@@ -554,6 +554,16 @@ Functions:
   Queries each host's `/capabilities` endpoint. Returns arrayref of
   `{ host, status, version, tags, scripts => [{name, path, executable}, ...], rtt }`.
 
+`audit_all(%opts)`
+: Required: `hosts`, `config`. Optional: `port`. Queries each host's `/audit`
+  endpoint (T-123). Returns arrayref of `{ host, status, ... }`, status `ok`
+  (the agent's reply: agent facts and `scripts`), `unsupported` (404: an older
+  agent), `denied` (403) or `error`.
+
+`audit_summary($results)`
+: Pure. Host counts by status, script counts, and the runnable entries that run
+  as root (`root`) or keep capabilities as another user (`caps`).
+
 `parse_host($host_str, $default_port)`
 : Parses `"hostname"` or `"hostname:port"`. Returns `($host, $port)`.
 
@@ -1378,6 +1388,15 @@ ownership.
 : Returns `{ status: "ok", host, version, tags, scripts: [{name, path, executable}, ...] }`.
   Iterates the loaded allowlist, checks `-x` on each path. Tags come from
   `$config->{tags}` (populated from `[tags]` section of `agent.conf`).
+
+`GET /audit`
+: The capability audit (T-123). Same gate as `/capabilities`
+  (`_discovery_gate`: trusted serial, then the hook with action `audit`). Per
+  visible script, runs `ctrl-exec-executor resolve` and `check-path` (the
+  binary from `@Exec::Agent::Server::EXECUTOR_BINS`, on `$AGENT_CONF` and
+  `$SCRIPTS_CONF`, which `serve` sets) and returns the executor's decision;
+  without `executor_socket`, the agent's own user for every script. See API.md
+  for the reply.
 
 `POST /renew`
 : ctrl-exec-initiated cert renewal request. Loads config to find the existing

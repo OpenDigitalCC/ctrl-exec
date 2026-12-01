@@ -398,6 +398,71 @@ from this live response, so `ced list-agents --tags` can filter offline.
 
 ---
 
+### `GET /audit` or `POST /audit`
+
+The capability audit, as `ced audit`: for each agent, every script this
+dispatcher may run there (`dispatchers=` applied) and the executor's own
+decision for it - the user, capabilities, writable paths and
+no_new_privileges it runs with, its input and output modes - or DENY and the
+reason. The auth hook is asked with action `audit` (not `ping`): the audit
+discloses the privilege map, so a hook can keep it from callers it lets
+discover. Same optional body as `/discovery`; no hosts means every
+registered agent.
+
+Response:
+
+```json
+{
+  "ok": true,
+  "results": [
+    {
+      "host": "agent-01", "status": "ok", "version": "0.14.13",
+      "agent_user": "ctrl-exec-agent", "executor": true, "executor_available": true,
+      "executor_bin": "/usr/sbin/ctrl-exec-executor",
+      "script_ownership": "warn", "script_path": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "script_dirs": ["/opt/ctrl-exec-scripts"],
+      "scripts": [
+        { "name": "deploy-cert", "decision": "allow", "source": "executor",
+          "path": "/opt/ctrl-exec-scripts/deploy-cert.sh", "executable": true,
+          "profile": "cert-deploy", "profile_applied": true,
+          "user": "root", "run_as": "root", "caps": ["CAP_CHOWN"], "writable": ["/etc/ssl"],
+          "nnp": false, "input": "context", "output": "stored", "limited": false,
+          "ownership_check": "OK" },
+        { "name": "stray", "decision": "deny", "reason": "not-in-script-dirs",
+          "source": "executor", "path": "/tmp/stray.sh", "profile": "default",
+          "input": "context", "output": "stored", "limited": false }
+      ]
+    },
+    { "host": "agent-02", "status": "unsupported",
+      "error": "the agent has no /audit endpoint (older than 0.14.13)" }
+  ],
+  "summary": {
+    "hosts": 2, "ok": 1, "unsupported": ["agent-02"], "denied": [], "error": [],
+    "scripts": 2, "allowed": 1,
+    "root": [ { "host": "agent-01", "script": "deploy-cert", "caps": ["CAP_CHOWN"] } ],
+    "caps": [], "no_executor": []
+  }
+}
+```
+
+Per host, `status` is `ok`, `unsupported` (an agent older than 0.14.13: no
+`/audit`), `denied` (the agent refused: untrusted serial, or its auth hook
+denied action `audit`) or `error` (unreachable). None of these fails the
+request.
+
+Per script: `decision` is `allow`, `deny` (with `reason`) or `unknown` (the
+executor is configured but no decision could be read; `reason` says why).
+`source` is `executor` when the executor's own `resolve` answered, `agent`
+when the agent has no executor; then `user` is the agent's own user,
+`profile_applied` is false and `nnp` is null. `user` is the effective user: the
+profile's `run_as`, or `root` when the profile has none. An empty `writable`
+means the filesystem is not confined beyond file permissions.
+`ownership_check` is the executor's ownership verdict for the path (`OK`,
+`DENY <why>`, `UNKNOWN <why>`); with `script_ownership = strict` a `DENY` makes
+the decision `deny`.
+
+---
+
 ## HTTP status codes
 
 ```

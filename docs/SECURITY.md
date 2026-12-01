@@ -714,6 +714,47 @@ Scripts limited per dispatcher (`dispatchers=`)
   allowlisted script; the limit is not a boundary against the agent user, the
   allowlist and profiles are.
 
+Capability audit (`GET /audit`, `ced audit`, 0.14.13)
+: The agent tells a dispatcher, per script that dispatcher may run, what the
+  executor will do with it: the resolved path, profile name, effective user
+  (`run_as`, or root when the profile has none), capabilities, `writable`
+  paths, `no_new_privileges`, input and output modes, whether `dispatchers=`
+  limits it (never the list, which names other dispatchers), the ownership
+  verdict, or DENY and the reason; and the agent facts: whether the executor
+  is in use, the agent's own user, `script_path`, `script_ownership`,
+  `script_dirs`, version.
+
+  Who can read it: only a dispatcher in the agent's trusted map (the same
+  serial gate as `/capabilities`, `/run` and `/result`), and only when the
+  agent's auth hook, if set, allows action `audit` - a hook of its own name, so
+  a hook that lists the actions it allows keeps the audit refused until it
+  names it. On the dispatcher, the person running `ced audit` (who can already
+  read `dispatcher.key`, i.e. root or the service user) or an API caller the
+  dispatcher's hook allows action `audit`. Each dispatcher sees only the
+  scripts it may run (`dispatchers=` applied), never another dispatcher's.
+
+  Why that is acceptable: that dispatcher can already run every one of those
+  scripts with exactly that privilege; the audit tells it what it holds, not
+  anything more. It adds the profile's content (user, capabilities, writable
+  paths) to what `/capabilities` already shows (names, paths, profile names),
+  which is information about the reader's own reach that an operator needs to
+  review it, and which a hostile dispatcher could otherwise learn by running
+  the scripts. The audit is logged on the agent (`ACTION=audit` with the
+  dispatcher id, or `audit-deny`).
+
+  Never disclosed: keys, certificates or their paths, tokens, the hook's path
+  or output, input values, other dispatchers' identities or their limited
+  scripts, profiles no visible script uses, and any file content. The agent
+  reads nothing it does not already read: it runs the executor binary's
+  read-only `resolve` and `check-path` subcommands as the agent user, without a
+  shell, on the agent's own `agent.conf` and `scripts.conf` - the parser and
+  checks the serving executor applies to every run - so the answer is the
+  executor's own decision. Nothing at the privilege boundary changed: the
+  executor's socket protocol and code are untouched, and `resolve` and
+  `check-path` need no privilege and write nothing. If the executor's unit
+  names other files than the agent's `--config`/`--allowlist` (not the shipped
+  layout), the audit reports the agent's files.
+
 
 ## Auth Hook
 
@@ -1348,6 +1389,7 @@ limitations, Docker-specific notes), see SECURITY-OPERATIONS.md.
 | Pairing CSR injection / social engineering | 6-digit pairing code verified by operator on both sides |
 | Pairing relay (man in the middle on the pairing port) | Verified pairing (`--dispatcher-fingerprint`): the agent refuses a listener whose certificate does not chain to the dispatcher's CA, or (0.14) is marked by that CA as an agent certificate, before sending its CSR. Without it, the v2 pairing code bound to the dispatcher certificate the agent saw; a relay shows mismatching codes (limits under *Pairing code verification*) |
 | Lateral reconnaissance via capabilities | `/capabilities` restricted to the trusted-dispatcher map (per-dispatcher serial); hard deny on unknown serial; re-pair to activate |
+| Privilege map read by the wrong party (`/audit`) | Same trusted-serial gate as `/capabilities`, plus the agent hook's own action `audit`; each dispatcher sees only the scripts it may run; no secrets in the reply |
 | Script execution by non-current dispatcher cert | `/run`, `/ping`, and `/result` restricted to the trusted-dispatcher map (per-dispatcher serial); hard deny on unknown serial |
 | Cross-dispatcher result disclosure | Runs partitioned per owner; `GET /result/<reqid>` owner-gated, `404 unknown` to other dispatchers (`result-deny`, REASON=not-owner) |
 | Compromised dispatcher (or AI driving its API) | Bounded by each agent to the allowlisted, profiled and audited action set; cannot extend the allowlist, edit hook/config/trust, or erase audit |

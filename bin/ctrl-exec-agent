@@ -378,6 +378,10 @@ sub mode_serve ($opts) {
         exit 78;
     }
 
+    # The capability audit (T-123) asks the executor about the same two files.
+    $Exec::Agent::Server::AGENT_CONF   = $CONFIG_PATH;
+    $Exec::Agent::Server::SCRIPTS_CONF = $ALLOWLIST_PATH;
+
     my ($config, $allowlist, $skipped, $schemas);
     # What the loaded copies were read from (T-059): checked on every
     # connection, so an edit to either file is picked up without a reload.

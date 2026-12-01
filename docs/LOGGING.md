@@ -1289,6 +1289,33 @@ Fields
 ACTION=capabilities PEER=10.0.0.1 DISPATCHER=ctrl-exec-primary SCRIPTS=5
 ```
 
+### audit (agent-side)
+
+Emitted when a `/audit` request (the capability audit, `ced audit`) is
+answered (`audit`, INFO) or refused (`audit-deny`, WARNING). The fields are
+those of `capabilities` and `capabilities-deny` above: `audit` carries PEER,
+DISPATCHER and SCRIPTS (the scripts reported); `audit-deny` carries PEER and
+PEER_SERIAL with REASON `serial-mismatch` or `no trusted dispatchers stored`,
+or PEER, DISPATCHER and the hook's REASON when the auth hook denied action
+`audit`.
+
+```
+ACTION=audit PEER=10.0.0.1 DISPATCHER=ctrl-exec-primary SCRIPTS=5
+ACTION=audit-deny PEER=10.0.0.1 DISPATCHER=ctrl-exec-primary REASON=denied
+```
+
+### audit (dispatcher-side)
+
+Emitted by `ced audit` and the API's `/audit` per agent: INFO with TARGET and
+SCRIPTS when the agent answered; WARNING with RESULT `unsupported` (an agent
+older than 0.14.13) or `denied` and ERROR; ERR with RESULT `error` when the
+agent could not be reached.
+
+```
+ACTION=audit SCRIPTS=4 TARGET=agent-01:7443
+ACTION=audit ERROR="the agent has no /audit endpoint (older than 0.14.13)" RESULT=unsupported TARGET=agent-02:7443
+```
+
 ### pair-complete
 
 Emitted by the agent when a pairing request is approved and the certificate

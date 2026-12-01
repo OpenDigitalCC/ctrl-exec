@@ -62,6 +62,15 @@ Through the API socket, as
 .BR run ,
 for a user who cannot read the dispatcher key.
 .TP
+.BI "audit " "[host...]"
+What this dispatcher can run on each agent (default: every registered agent)
+and as whom: per script, the executor's own user, capabilities, writable paths,
+no_new_privileges, input and output modes, or DENY and the reason; then the
+entries that run as root or keep capabilities. An agent older than 0.14.13 is
+reported, not an error. Exit 1 if a host could not be audited. Through the API
+socket, as
+.BR ping .
+.TP
 .B pairing-mode
 Accept agent pairing requests interactively on port 7444. The banner prints
 the CA fingerprint and the agent command for verified pairing.

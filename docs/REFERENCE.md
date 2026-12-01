@@ -297,6 +297,84 @@ when `api_socket` is set (see `run`); it does not renew certificates.
 
 ---
 
+### audit
+
+Say what this dispatcher can run on each agent, and as which user: for every
+script the agent lets this dispatcher run (`dispatchers=` applied, as in
+discovery), the executor's own decision - the same one it makes before every
+run - and the facts that decide the rest.
+
+```bash
+ced audit [<host>...] [--json]
+```
+
+```bash
+# Every registered agent
+ced audit
+
+# Two agents, JSON for a report or a check
+ced audit agent-01 agent-02 --json
+```
+
+With no host, every registered agent is audited. The text output is one line
+per host and script:
+
+```
+HOST        SCRIPT       USER    CAPS       WRITABLE  NNP  INPUT    OUTPUT
+agent-01    backup-db    nobody  -          any       yes  context  stored
+agent-01    deploy-cert  root    CAP_CHOWN  /etc/ssl  no   context  stored
+agent-01    stray        DENY not-in-script-dirs
+agent-02    (unsupported: the agent has no /audit endpoint (older than 0.14.13))
+```
+
+then one line per agent (version, the agent's own user, whether the executor
+is in use, `script_ownership`), the counts, and the entries that run as root
+and the entries that keep capabilities as another user.
+
+`USER`
+: The user the script runs as: the profile's `run_as`; `root` for a profile
+  with no `run_as` (the executor's own user); the agent's own user when the
+  agent has no executor (`executor_socket` unset), where profiles are not
+  applied.
+
+`CAPS`
+: The capabilities the profile keeps (`-`: none).
+
+`WRITABLE`
+: The profile's `writable` paths; `any` when the profile has none, which means
+  the filesystem is not confined beyond file permissions (the agent's control
+  and state directories stay read-only either way).
+
+`NNP`
+: `no_new_privileges`; `-` without the executor.
+
+`DENY <reason>`
+: The executor will refuse the script, with its reason: `not-in-script-dirs`,
+  `undefined-profile`, or `ownership: ...` with `script_ownership = strict`.
+  `UNKNOWN` means no decision could be read (the executor is configured but
+  its binary was not found, or it cannot read its configuration).
+
+An agent is asked with `GET /audit`, which it answers by running its
+executor's read-only `resolve` and `check-path` subcommands (see SECURITY.md,
+"Capability audit"). An agent older than 0.14.13 has no `/audit` and is
+listed as `unsupported`; one that refuses (an untrusted serial, or its auth
+hook denies action `audit`) as `refused`. Neither stops the audit of the
+others.
+
+The dispatcher's auth hook is asked with action `audit`. For a user who cannot
+read `dispatcher.key`, `audit` goes through the API socket (`POST /audit`) when
+`api_socket` is set, as `ping` does.
+
+`--json` prints `{ ok, results, summary }`: `results` is one object per host
+(`status` `ok`, `unsupported`, `denied` or `error`; for `ok` the agent facts
+and `scripts`), `summary` counts the hosts and scripts and lists `root` and
+`caps` entries and the hosts without an executor.
+
+Exit status: 1 when a host could not be audited (unreachable, or refused);
+otherwise 0, whatever the audit found.
+
+---
+
 ### pairing-mode
 
 Start the pairing listener on port 7444 (on every address; see *Address and
@@ -2181,15 +2259,20 @@ The hook receives a JSON object on stdin:
 field names and the total size of the values. The values themselves never
 reach a hook.
 
-`action` is always `"run"` on the agent side. The agent does not call the
-hook for `ping` requests - those are handled before the hook path is reached.
+`action` is `"run"` for a run. The hook is also asked, with no script,
+username or token, before the agent answers discovery (`"discovery"`, for
+`/capabilities`) and the capability audit (`"audit"`, for `/audit`, which
+discloses each script's user and capabilities): a hook that allows only the
+actions it knows keeps the audit refused until it allows `audit`. The agent
+does not call the hook for `ping` requests - those are handled before the hook
+path is reached.
 
 #### Environment variables
 
 The same context is available as environment variables:
 
 `ENVEXEC_ACTION`
-: Always `run` on the agent.
+: `run`, `discovery`, `audit`, or `rotate` (a dispatcher certificate rotation).
 
 `ENVEXEC_SCRIPT`
 : The script name from the allowlist.
@@ -2481,6 +2564,11 @@ Full endpoint documentation is in API.md. Summary:
 `GET /discovery` or `POST /discovery`
 : Returns registered agents and their allowlisted scripts. Optional body:
   `{ hosts?, username?, token? }`.
+
+`GET /audit` or `POST /audit`
+: The capability audit (`ced audit`): per host, what this dispatcher can run
+  there and as whom. Optional body: `{ hosts?, username?, token? }`; no hosts
+  means every registered agent. The auth hook sees action `audit`.
 
 `GET /status/{reqid}`
 : Returns the stored result for a completed run. Results are retained for

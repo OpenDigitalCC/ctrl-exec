@@ -126,6 +126,9 @@ sub handle_connection ($conn, $peer, $allowlist, $config, $revoked, $trusted, $p
     elsif ($method eq 'GET' && $path eq '/capabilities') {
         handle_capabilities($conn, $peer, $allowlist, $config, $trusted, $peer_serial, $schemas, $version);
     }
+    elsif ($method eq 'GET' && $path eq '/audit') {
+        handle_audit($conn, $peer, $allowlist, $config, $trusted, $peer_serial, $version);
+    }
     elsif ($method eq 'GET' && $path =~ m{^/result/([A-Za-z0-9_-]+)\z}) {
         handle_result($conn, $1, $peer, $config, $trusted, $peer_serial);
     }
@@ -754,60 +757,11 @@ sub handle_renew_complete ($conn, $body, $peer, $config) {
 }
 
 sub handle_capabilities ($conn, $peer, $allowlist, $config, $trusted, $peer_serial = undef, $schemas = undef, $version = undef) {
-    $peer_serial //= '';
-    $trusted     //= {};
-    $schemas     //= {};
+    $schemas //= {};
 
-    # Restrict /capabilities to a trusted dispatcher cert.
-    # Each entry in the trusted-dispatcher map was recorded at pairing time from
-    # the dispatcher's own cert. Any CA-signed peer whose serial is not in the
-    # map is rejected - this closes lateral reconnaissance from a compromised
-    # agent peer. The resolved identity also attributes the discovery.
-    #
-    # Fail closed when the map is empty (agent not yet paired, or its map was
-    # lost): an empty map means no dispatcher is trusted, so the allowlist - the
-    # script names, paths and schemas - is not disclosed to any CA-signed peer.
-    # This matches /run, /ping, /rotate-serial and /result, which all hard-deny
-    # on an unresolved dispatcher. Re-pair to repopulate the map.
-    my $dispatcher = Exec::Agent::AgentPairing::dispatcher_trusted($peer_serial, $trusted);
-    unless (defined $dispatcher) {
-        Exec::Log::log_action('WARNING', {
-            ACTION      => 'capabilities-deny',
-            PEER        => $peer,
-            PEER_SERIAL => $peer_serial,
-            REASON      => (%$trusted ? 'serial-mismatch'
-                                      : 'no trusted dispatchers stored'),
-        });
-        _send_raw($conn, 403, encode_json({ error => 'forbidden' }));
-        return;
-    }
-
-    # Auth hook - called after serial check, before building scripts list.
-    # username and token are not present on /capabilities requests (no body);
-    # hooks that require a token will correctly deny unauthenticated callers.
-    if ($config->{auth_hook}) {
-        my $auth = Exec::Auth::check(
-            action            => 'discovery',
-            config            => $config,
-            script            => '',
-            args              => [],
-            username          => '',
-            token             => '',
-            source_ip         => $peer,
-            dispatcher        => $dispatcher,
-            dispatcher_serial => $peer_serial,
-        );
-        unless ($auth->{ok}) {
-            Exec::Log::log_action('WARNING', {
-                ACTION     => 'capabilities-deny',
-                PEER       => $peer,
-                DISPATCHER => $dispatcher,
-                REASON     => $auth->{reason},
-            });
-            _send_raw($conn, 403, encode_json({ error => 'not authorised' }));
-            return;
-        }
-    }
+    my $dispatcher = _discovery_gate($conn, $peer, $config, $trusted, $peer_serial,
+                                     'discovery', 'capabilities-deny');
+    return unless defined $dispatcher;
 
     my @scripts;
     for my $name (sort keys %$allowlist) {
@@ -845,6 +799,255 @@ sub handle_capabilities ($conn, $peer, $allowlist, $config, $trusted, $peer_seri
         version => $version,
         scripts => \@scripts,
         tags    => $config->{tags} // {},
+    });
+}
+
+# The gate /capabilities and /audit share: the caller's cert serial must be in
+# the trusted map, then the agent's auth hook (if any) must allow $action.
+# Returns the dispatcher id, or sends the 403, logs $deny_action and returns
+# undef. One gate, so the audit is never readable by anyone discovery is not.
+sub _discovery_gate ($conn, $peer, $config, $trusted, $peer_serial, $action, $deny_action) {
+    $peer_serial //= '';
+    $trusted     //= {};
+
+    # Restrict discovery to a trusted dispatcher cert.
+    # Each entry in the trusted-dispatcher map was recorded at pairing time from
+    # the dispatcher's own cert. Any CA-signed peer whose serial is not in the
+    # map is rejected - this closes lateral reconnaissance from a compromised
+    # agent peer. The resolved identity also attributes the discovery.
+    #
+    # Fail closed when the map is empty (agent not yet paired, or its map was
+    # lost): an empty map means no dispatcher is trusted, so the allowlist - the
+    # script names, paths and schemas - is not disclosed to any CA-signed peer.
+    # This matches /run, /ping, /rotate-serial and /result, which all hard-deny
+    # on an unresolved dispatcher. Re-pair to repopulate the map.
+    my $dispatcher = Exec::Agent::AgentPairing::dispatcher_trusted($peer_serial, $trusted);
+    unless (defined $dispatcher) {
+        Exec::Log::log_action('WARNING', {
+            ACTION      => $deny_action,
+            PEER        => $peer,
+            PEER_SERIAL => $peer_serial,
+            REASON      => (%$trusted ? 'serial-mismatch'
+                                      : 'no trusted dispatchers stored'),
+        });
+        _send_raw($conn, 403, encode_json({ error => 'forbidden' }));
+        return;
+    }
+
+    # Auth hook - called after serial check, before building scripts list.
+    # username and token are not present on these requests (no body); hooks
+    # that require a token will correctly deny unauthenticated callers.
+    if ($config->{auth_hook}) {
+        my $auth = Exec::Auth::check(
+            action            => $action,
+            config            => $config,
+            script            => '',
+            args              => [],
+            username          => '',
+            token             => '',
+            source_ip         => $peer,
+            dispatcher        => $dispatcher,
+            dispatcher_serial => $peer_serial,
+        );
+        unless ($auth->{ok}) {
+            Exec::Log::log_action('WARNING', {
+                ACTION     => $deny_action,
+                PEER       => $peer,
+                DISPATCHER => $dispatcher,
+                REASON     => $auth->{reason},
+            });
+            _send_raw($conn, 403, encode_json({ error => 'not authorised' }));
+            return;
+        }
+    }
+    return $dispatcher;
+}
+
+# --- capability audit (T-123) ---
+#
+# GET /audit: for each script this dispatcher may run (dispatchers= applied, as
+# /capabilities), what the executor will actually do with it - its own
+# `ctrl-exec-executor resolve` decision (path, profile, run_as, caps, writable,
+# no_new_privileges, input, output, or DENY and why) and its ownership verdict
+# (`check-path`) - plus the facts that decide the rest: whether the executor is
+# in use (without it every script runs as the agent's own user, profiles not
+# applied), the agent's user, script_path, script_ownership, script_dirs and
+# version. Gated exactly as /capabilities (trusted serial, then the auth hook,
+# here with action 'audit'). Nothing secret is read or returned: no key, cert,
+# token, hook output or input value - only what agent.conf's profiles and
+# scripts.conf already say, as the executor reads them.
+#
+# The executor is asked by running its binary's read-only `resolve` and
+# `check-path` subcommands as the agent user, with no shell, on the same two
+# files this agent loaded: the code the serving executor runs for every request
+# (parse_agent_conf, find_script, path_in_dirs, find_profile, the ownership
+# check), so the answer is its own, and the executor's socket protocol is
+# unchanged. Neither subcommand needs privilege or writes anything.
+
+# Where the executor binary is installed: /usr/sbin by the packages,
+# /usr/local/sbin by install.sh. Fixed paths, never a PATH search.
+our @EXECUTOR_BINS = ('/usr/sbin/ctrl-exec-executor', '/usr/local/sbin/ctrl-exec-executor');
+
+# The files this agent serves from; `serve` sets them to the paths it loaded.
+our $AGENT_CONF   = '/etc/ctrl-exec-agent/agent.conf';
+our $SCRIPTS_CONF = '/etc/ctrl-exec-agent/scripts.conf';
+
+# The fields of an executor `resolve` OK line, in its order.
+my @RESOLVE_KEYS = qw(path profile run_as nnp caps writable input output
+                      ownership dispatchers script_path);
+
+sub _executor_bin () {
+    for my $b (@EXECUTOR_BINS) { return $b if -f $b && -x _ }
+    return;
+}
+
+# Run the executor binary with @args (no shell); returns (stdout, exit code).
+sub _executor_out ($bin, @args) {
+    local $SIG{CHLD} = 'DEFAULT';
+    open(my $fh, '-|', $bin, @args) or return ('', -1);
+    local $/;
+    my $out = <$fh> // '';
+    close $fh;
+    return ($out, $? == -1 ? -1 : $? >> 8);
+}
+
+# Parse a `resolve` line into a hash, or undef when it is neither OK nor DENY.
+sub parse_resolve ($line) {
+    $line =~ s/\n\z//;
+    return { decision => 'deny', reason => $1 } if $line =~ /\ADENY (.*)\z/s;
+    return unless $line =~ s/\AOK //;
+    my $alt = join '|', @RESOLVE_KEYS;
+    my %r;
+    for my $kv (split /\|(?=(?:$alt)=)/, $line) {
+        my ($k, $v) = split /=/, $kv, 2;
+        return unless defined $v;
+        $r{$k} = $v;
+    }
+    return unless defined $r{path} && defined $r{profile} && defined $r{run_as};
+    $r{decision} = 'allow';
+    return \%r;
+}
+
+# One script's audit entry, through the executor ($bin) or, without one, as the
+# agent runs it itself.
+sub _audit_entry ($name, $allowlist, $config, $bin, $agent_user) {
+    my $path = Exec::Agent::Config::validate_script($name, $allowlist);
+    my $d    = Exec::Agent::Config::script_dispatchers($name, $allowlist);
+    my %e = (
+        name        => $name,
+        profile     => scalar(Exec::Agent::Config::script_profile($name, $allowlist)),
+        input       => Exec::Agent::Config::script_input_mode($name, $allowlist),
+        output      => Exec::Agent::Config::script_output_mode($name, $allowlist),
+        # Whether dispatchers= limits it - never the list, which names other
+        # dispatchers.
+        limited     => ($d ? JSON::true : JSON::false),
+    );
+
+    unless ($config->{executor_socket}) {
+        # No executor: the agent runs the script itself, as its own user; the
+        # profile is parsed but not applied.
+        my $p = do { local $SIG{__WARN__} = sub {}; Exec::Agent::Config::validate_script(
+                         $name, $allowlist, $config->{script_dirs}) };
+        return {
+            %e,
+            source          => 'agent',
+            profile_applied => JSON::false,
+            path            => $path,
+            executable      => ((defined $path && -x $path) ? JSON::true : JSON::false),
+            (defined $p ? (decision => 'allow')
+                        : (decision => 'deny', reason => 'not-in-script-dirs')),
+            user     => $agent_user,
+            run_as   => undef,
+            nnp      => undef,
+            caps     => [],
+            writable => [],
+        };
+    }
+
+    return { %e, source => 'executor', path => $path, decision => 'unknown',
+             reason => 'the executor binary was not found (' . join(', ', @EXECUTOR_BINS) . ')' }
+        unless defined $bin;
+
+    my ($out, $rc) = _executor_out($bin, 'resolve', $AGENT_CONF, $SCRIPTS_CONF, $name);
+    my $r = $rc == 0 ? parse_resolve($out) : undef;
+    unless ($r) {
+        return { %e, source => 'executor', path => $path, decision => 'unknown',
+                 reason => ($rc == 2 ? 'the executor cannot read its configuration'
+                                     : 'the executor gave no decision') };
+    }
+    if ($r->{decision} eq 'deny') {
+        return { %e, source => 'executor', path => $path, decision => 'deny',
+                 reason => $r->{reason} };
+    }
+
+    my %x = (
+        %e,
+        source          => 'executor',
+        profile_applied => JSON::true,
+        decision        => 'allow',
+        path            => $r->{path},
+        executable      => (-x $r->{path} ? JSON::true : JSON::false),
+        profile         => $r->{profile},
+        input           => $r->{input}  // $e{input},
+        output          => $r->{output} // $e{output},
+        run_as          => $r->{run_as},
+        # No run_as: the action keeps the executor's own user, root.
+        user            => (length $r->{run_as} ? $r->{run_as} : 'root'),
+        nnp             => ($r->{nnp} ? JSON::true : JSON::false),
+        caps            => [ grep { length } split /,/, $r->{caps} // '' ],
+        # Empty: the filesystem is not confined (the control dirs stay read-only).
+        writable        => [ grep { length } split /:/, $r->{writable} // '' ],
+    );
+
+    # The ownership rule (T-045/T-054), checked as the executor checks it
+    # before every run; with script_ownership = strict a DENY is a refusal.
+    my ($own) = _executor_out($bin, 'check-path', $r->{path});
+    $own =~ s/\n\z//;
+    $x{ownership_check} = length $own ? $own : 'UNKNOWN no verdict';
+    if (($r->{ownership} // '') eq 'strict' && $own =~ /\ADENY (.*)\z/s) {
+        $x{decision} = 'deny';
+        $x{reason}   = "ownership: $1";
+    }
+    return \%x;
+}
+
+sub handle_audit ($conn, $peer, $allowlist, $config, $trusted, $peer_serial = undef, $version = undef) {
+    my $dispatcher = _discovery_gate($conn, $peer, $config, $trusted, $peer_serial,
+                                     'audit', 'audit-deny');
+    return unless defined $dispatcher;
+
+    my $agent_user = scalar(getpwuid($<)) // "$<";
+    my $executor   = $config->{executor_socket} ? 1 : 0;
+    my $bin        = $executor ? _executor_bin() : undef;
+
+    my @scripts;
+    for my $name (sort keys %$allowlist) {
+        next unless Exec::Agent::Config::script_permits_dispatcher($name, $allowlist, $dispatcher);
+        push @scripts, _audit_entry($name, $allowlist, $config, $bin, $agent_user);
+    }
+
+    Exec::Log::log_action('INFO', {
+        ACTION     => 'audit',
+        PEER       => $peer,
+        DISPATCHER => $dispatcher,
+        SCRIPTS    => scalar @scripts,
+    });
+
+    _send_json($conn, {
+        status           => 'ok',
+        host             => fqdn(),
+        version          => $version,
+        agent_user       => $agent_user,
+        executor         => ($executor ? JSON::true : JSON::false),
+        ($executor ? (
+            executor_available => (defined Exec::Agent::ExecClient::probe($config->{executor_socket})
+                                       ? JSON::false : JSON::true),
+            executor_bin       => $bin,
+        ) : ()),
+        script_ownership => $config->{script_ownership} // 'warn',
+        script_path      => Exec::Agent::Config::script_path($config),
+        script_dirs      => $config->{script_dirs} // [],
+        scripts          => \@scripts,
     });
 }
 

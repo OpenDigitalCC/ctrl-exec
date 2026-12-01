@@ -289,6 +289,36 @@
           "403": { "$ref": "#/components/responses/Forbidden" }
         }
       }
+    },
+    "/audit": {
+      "get": {
+        "summary": "Capability audit: what this dispatcher can run on each agent, and as whom",
+        "description": "Asks every registered agent (GET /audit on the agent) for each script this dispatcher may run there (dispatchers= applied) and the executor's own resolution of it: user, capabilities, writable paths, no_new_privileges, input and output modes, or DENY and the reason; plus whether the executor is in use (without it every script runs as the agent's own user). The auth hook sees action 'audit'. An agent too old to have /audit is a result with status 'unsupported'. Equivalent to the POST form with an empty body.",
+        "operationId": "auditGet",
+        "responses": {
+          "200": { "$ref": "#/components/responses/AuditSuccess" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Capability audit (filtered)",
+        "description": "As GET /audit, for the hosts named (all registered agents when none are).",
+        "operationId": "auditPost",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DiscoveryRequest" },
+              "example": { "hosts": ["web-01"], "username": "alice", "token": "mytoken" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "$ref": "#/components/responses/AuditSuccess" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
     }
   },
   "components": {
@@ -551,6 +581,23 @@
       }
     },
     "responses": {
+      "AuditSuccess": {
+        "description": "Per-host audit results and a fleet summary. results[].scripts[] entries carry name, decision (allow, deny, unknown), reason, source (executor or agent), path, profile, user (effective), run_as, caps, writable (empty: not confined), nnp, input, output, limited (dispatchers= limits it) and ownership_check.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["ok", "results", "summary"],
+              "properties": {
+                "ok":      { "type": "boolean", "enum": [true] },
+                "results": { "type": "array", "items": { "type": "object" } },
+                "summary": { "type": "object" }
+              }
+            }
+          }
+        }
+      },
+
       "BadRequest": {
         "description": "Malformed request body or missing required fields.",
         "content": {

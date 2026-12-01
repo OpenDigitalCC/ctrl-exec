@@ -34,7 +34,7 @@ sub complete {
     return [ sort grep { length } split /\n/, $out ];
 }
 
-my @modes = qw(run status wait ping pairing-mode list-requests approve deny ca-fingerprint
+my @modes = qw(run status wait ping audit pairing-mode list-requests approve deny ca-fingerprint
     setup-ca setup-ctrl-exec list-agents edit-agent list-locks rotate-cert
     serial-status unpair maintain doctor);
 
@@ -76,6 +76,7 @@ is_deeply(complete(words => ['ced', 'pairing-mode', 'start', '']), [], 'nothing 
 # Hosts and scripts.
 is_deeply(complete(words => ['ced', 'ping', '']), [qw(alpha beta.example)], 'ping: hosts');
 is_deeply(complete(words => ['ced', 'ping', 'b']), ['beta.example'], 'ping: host prefix');
+is_deeply(complete(words => ['ced', 'audit', 'alpha', '']), [qw(alpha beta.example)], 'audit: hosts, several');
 is_deeply(complete(words => ['ced', 'unpair', 'a']), ['alpha'], 'unpair: host');
 is_deeply(complete(words => ['ced', 'edit-agent', '']), [qw(alpha beta.example)], 'edit-agent: host');
 is_deeply(complete(words => ['ced', 'run', '']),

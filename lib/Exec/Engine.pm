@@ -324,6 +324,115 @@ sub capabilities_all (%opts) {
     return \@results;
 }
 
+# Ask one or more hosts what this dispatcher can do there and as whom (T-123):
+# GET /audit on each, in parallel. Same options as capabilities_all.
+#
+# Returns arrayref of result hashrefs, one per host:
+#   { host, status => 'ok', version, agent_user, executor, scripts => [...] }
+#   { host, status => 'unsupported', error }  agent has no /audit (older)
+#   { host, status => 'denied', error }       the agent refused (serial or hook)
+#   { host, status => 'error', error }        unreachable, bad reply
+# An old agent is reported as unsupported, never an error that stops the audit.
+sub audit_all (%opts) {
+    my $hosts  = $opts{hosts}  or croak "hosts required";
+    my $config = $opts{config} or croak "config required";
+    my $port   = $opts{port}   // $DEFAULT_PORT;
+
+    croak "hosts must be an arrayref" unless ref $hosts eq 'ARRAY';
+
+    my $max_hosts = $opts{max_hosts} // 500;
+    croak "too many hosts (max $max_hosts)" if @$hosts > $max_hosts;
+
+    my @entries = map { [ _host_entry($_) ] } @$hosts;
+
+    my $max_par = $opts{max_parallel} // $config->{max_parallel} // 64;
+    my $fanned  = _fan_out(\@entries, $max_par, sub ($name, $target) {
+        my ($host, $hport) = parse_host($target, $port);
+        return _audit_one(name => $name, host => $host, port => $hport, config => $config);
+    });
+
+    my @results;
+    for my $f (@$fanned) {
+        my $result = $f->{result}
+            // { status => 'error', error => 'no response from child' . _lost($f) };
+        _canonicalise($result, $f->{name});
+        push @results, $result;
+    }
+    return \@results;
+}
+
+sub _audit_one (%opts) {
+    my ($host, $port, $config) = @opts{qw(host port config)};
+
+    my $ua   = _build_ua($config, $opts{name});
+    my $resp = eval { $ua->get("https://$host:$port/audit") };
+
+    if ($@ || !$resp || !$resp->is_success) {
+        my $at = $@;
+        my $code = $resp ? $resp->code : 0;
+        my $id   = _identity_error($ua);
+        my ($status, $err) =
+              defined $id    ? ('error', $id)
+            : $code == 404   ? ('unsupported', 'the agent has no /audit endpoint (older than 0.14.13)')
+            : $code == 403   ? ('denied', 'the agent refused the audit: '
+                                 . ((_json_hash($resp->content) // {})->{error} // 'forbidden'))
+            :                  ('error', _transport_error($at || ($resp ? $resp->status_line : 'no response'),
+                                                          $host, $port, $config));
+        Exec::Log::log_action($status eq 'error' ? 'ERR' : 'WARNING', {
+            ACTION => 'audit', TARGET => "$host:$port", RESULT => $status, ERROR => $err,
+        });
+        return { host => $host, status => $status, error => $err };
+    }
+
+    my $decoded = _json_hash($resp->content);
+    my $result  = $decoded // { status => 'error', error => 'invalid JSON' };
+    $result->{reported_hostname} = $decoded->{host}
+        if $decoded && defined $decoded->{host} && length $decoded->{host};
+
+    Exec::Log::log_action('INFO', {
+        ACTION  => 'audit',
+        TARGET  => "$host:$port",
+        SCRIPTS => scalar @{ ref $result->{scripts} eq 'ARRAY' ? $result->{scripts} : [] },
+    });
+    return $result;
+}
+
+# The fleet summary of audit_all results: per-status host counts, and the
+# entries the executor will run as root or with any capability kept. Pure.
+#   { hosts => N, ok => N, unsupported => [h], denied => [h], error => [h],
+#     scripts => N, allowed => N,
+#     root => [{host, script, caps}], caps => [{host, script, user, caps}],
+#     no_executor => [h] }
+sub audit_summary ($results) {
+    my %s = (hosts => scalar @$results, ok => 0, scripts => 0, allowed => 0,
+             unsupported => [], denied => [], error => [], root => [], caps => [],
+             no_executor => []);
+    for my $r (@$results) {
+        my $st = $r->{status} // 'error';
+        if ($st ne 'ok') {
+            push @{ $s{ exists $s{$st} && ref $s{$st} ? $st : 'error' } }, $r->{host};
+            next;
+        }
+        $s{ok}++;
+        push @{ $s{no_executor} }, $r->{host} unless $r->{executor};
+        for my $e (@{ ref $r->{scripts} eq 'ARRAY' ? $r->{scripts} : [] }) {
+            $s{scripts}++;
+            next unless ($e->{decision} // '') eq 'allow';
+            $s{allowed}++;
+            my $caps = ref $e->{caps} eq 'ARRAY' ? $e->{caps} : [];
+            my $user = $e->{user} // '';
+            if ($user eq 'root' || $user eq '0') {
+                push @{ $s{root} }, { host => $r->{host}, script => $e->{name}, caps => $caps };
+            }
+            elsif (@$caps) {
+                push @{ $s{caps} }, { host => $r->{host}, script => $e->{name},
+                                      user => $user, caps => $caps };
+            }
+        }
+    }
+    return \%s;
+}
+
 # Normalise a host entry into (canonical_name, connect_target). An entry may
 # be a plain string (the name is also the connect target) or a hashref
 # { name => $canonical, target => $connect_target }. The canonical name is

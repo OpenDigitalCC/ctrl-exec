@@ -7,6 +7,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.13 — (unreleased)
 
+- **Added** a capability audit: `ced audit [<host>...] [--json]` and the API's `/audit` say, per agent (default: every registered agent) and per script this dispatcher may run, the user, capabilities, writable paths, no_new_privileges, input and output it runs with, as the executor itself resolves them, or that the executor refuses it and why; with whether the executor is in use and a summary of the entries that run as root or keep capabilities. The agent answers on a new `GET /audit`, gated as discovery and asked of its auth hook as action `audit`; an agent without it is reported, not an error, so the reader learns what it can already do without seeing anything secret. (T-123, R-053)
+
 ## 0.14.12 — clearer pairing errors, container options, the plugins named, no defunct handlers
 
 Upgrading from 0.14.11: nothing to do. New options (pairing bind address, container socket group and log destination) are off by default.

@@ -84,6 +84,7 @@ sub main {
         'status'            => \&mode_status,
         'wait'              => \&mode_wait,
         'ping'              => \&mode_ping,
+        'audit'             => \&mode_audit,
         'pairing-mode'      => \&mode_pairing,
         'list-requests'     => \&mode_list_requests,
         'approve'           => \&mode_approve,
@@ -506,6 +507,120 @@ sub mode_ping ($opts, @hosts) {
     else {
         _format_ping_results($results);
     }
+}
+
+# The capability audit (T-123): for each agent (default: every registered
+# agent), what this dispatcher can run there and as whom - the executor's own
+# resolution per script, as the agent's GET /audit reports it. An agent too old
+# to have /audit is reported, never an error that stops the audit. Exit 1 when
+# a host could not be audited (unreachable or refused); 0 otherwise.
+sub mode_audit ($opts, @hosts) {
+    my $config   = _load_config();
+    my $username = $opts->{username} // $ENV{USER} // '';
+    my $token    = $opts->{token}    // $ENV{ENVEXEC_TOKEN} // '';
+
+    unless (@hosts) {
+        my $names = eval { Exec::Registry::list_hostnames() };
+        unless ($names) { print STDERR "Error: $@"; exit 1 }
+        @hosts = @$names;
+        unless (@hosts) {
+            if ($opts->{json}) { print encode_json({ ok => 1, results => [], summary => Exec::Engine::audit_summary([]) }), "\n" }
+            else               { print "No registered agents.\n" }
+            return;
+        }
+    }
+
+    my $results;
+    # Through the API socket when the key is unreadable (as ping, T-080).
+    if (my $sock = _api_socket_route($config)) {
+        _api_refuse_options($opts, $config->{key});
+        my $d = _api_post($opts, $sock, '/audit',
+                          { hosts => \@hosts, username => $username, token => $token });
+        $results = $d->{results} // [] if $d;
+    }
+
+    unless ($results) {
+        my $auth = Exec::Auth::check(
+            action    => 'audit',
+            hosts     => \@hosts,
+            username  => $username,
+            token     => $token,
+            source_ip => '127.0.0.1',
+            config    => $config,
+            caller    => 'cli',
+        );
+        unless ($auth->{ok}) {
+            _auth_error($auth, $opts->{json});
+            exit 1;
+        }
+        $results = Exec::Engine::audit_all(
+            hosts  => _resolve_dispatch_hosts(\@hosts),
+            config => $config,
+            port   => $opts->{port},
+        );
+    }
+
+    my $summary = Exec::Engine::audit_summary($results);
+    if ($opts->{json}) {
+        print encode_json({ ok => 1, results => $results, summary => $summary }), "\n";
+    }
+    else {
+        _format_audit($results, $summary);
+    }
+    exit((@{ $summary->{error} } || @{ $summary->{denied} }) ? 1 : 0);
+}
+
+# One line per host x script; then the hosts and the root and capability
+# entries. A denied script shows DENY and the executor's reason.
+sub _format_audit ($results, $s) {
+    my $list = sub ($v) { ref $v eq 'ARRAY' ? (@$v ? join(',', @$v) : '-') : ($v // '-') };
+    printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %s\n",
+        'HOST', 'SCRIPT', 'USER', 'CAPS', 'WRITABLE', 'NNP', 'INPUT', 'OUTPUT';
+    printf "%s\n", '-' x 132;
+    for my $r (@$results) {
+        my $host = $r->{host} // '?';
+        if (($r->{status} // '') ne 'ok') {
+            printf "%-24s  (%s: %s)\n", $host, $r->{status} // 'error', $r->{error} // 'no reason given';
+            next;
+        }
+        my @scripts = @{ ref $r->{scripts} eq 'ARRAY' ? $r->{scripts} : [] };
+        printf "%-24s  (no scripts this dispatcher may run)\n", $host unless @scripts;
+        for my $e (@scripts) {
+            if (($e->{decision} // '') ne 'allow') {
+                printf "%-24s  %-20s  %s %s\n", $host, $e->{name} // '?',
+                    uc($e->{decision} // 'unknown'), $e->{reason} // '';
+                next;
+            }
+            printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %s\n",
+                $host, $e->{name} // '?', $e->{user} // '?',
+                $list->($e->{caps}),
+                (ref $e->{writable} eq 'ARRAY' && @{ $e->{writable} }
+                    ? join(':', @{ $e->{writable} }) : 'any'),
+                (!defined $e->{nnp} ? '-' : $e->{nnp} ? 'yes' : 'no'),
+                $e->{input} // '?', $e->{output} // '?';
+        }
+    }
+
+    print "\n";
+    for my $r (grep { ($_->{status} // '') eq 'ok' } @$results) {
+        printf "%s: version %s, agent user %s, %s, script_ownership %s\n",
+            $r->{host}, $r->{version} // '?', $r->{agent_user} // '?',
+            ($r->{executor}
+                ? 'executor in use' . ($r->{executor_available} ? '' : ' (NOT reachable: runs fail)')
+                : 'no executor: every script runs as ' . ($r->{agent_user} // 'the agent user')
+                  . ', profiles not applied'),
+            $r->{script_ownership} // '?';
+    }
+    printf "\n%d host(s): %d audited, %d without /audit, %d refused, %d failed; "
+         . "%d script(s), %d runnable.\n",
+        $s->{hosts}, $s->{ok}, scalar @{ $s->{unsupported} }, scalar @{ $s->{denied} },
+        scalar @{ $s->{error} }, $s->{scripts}, $s->{allowed};
+    printf "Runs as root: %d\n", scalar @{ $s->{root} };
+    printf "  %-24s  %-20s  caps %s\n", $_->{host}, $_->{script}, $list->($_->{caps})
+        for @{ $s->{root} };
+    printf "Keeps capabilities (not root): %d\n", scalar @{ $s->{caps} };
+    printf "  %-24s  %-20s  %s  caps %s\n", $_->{host}, $_->{script}, $_->{user}, $list->($_->{caps})
+        for @{ $s->{caps} };
 }
 
 # Periodic, hands-free maintenance - intended to be run by a systemd timer as
@@ -1506,6 +1621,13 @@ Modes:
                              exit 0 all-ok, 1 some failed, 2 timed out
   ping <host>[:<port>] [<host>...]
                              Test mTLS connectivity to hosts
+  audit [<host>...]          What this dispatcher can run on each agent
+                             (default: every registered agent) and as whom:
+                             per script the executor's own user, caps,
+                             writable paths, no_new_privileges, input and
+                             output, or DENY and why; then the entries that
+                             run as root or keep capabilities. Exit 1 if a
+                             host could not be audited
   pairing-mode [start|stop]  Accept agent pairing requests. Auto-stops after
                              --timeout seconds (default 600, max 600) so an
                              unattended window cannot stay open indefinitely.

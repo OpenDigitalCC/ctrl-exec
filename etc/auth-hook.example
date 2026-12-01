@@ -6,7 +6,7 @@
 # and as a JSON object on stdin.
 #
 # Environment variables:
-#   ENVEXEC_ACTION      run | ping
+#   ENVEXEC_ACTION      run | ping | audit (ced audit, the API's /audit)
 #   ENVEXEC_SCRIPT      script name (empty for ping and api requests)
 #   ENVEXEC_HOSTS       comma-separated host list
 #   ENVEXEC_ARGS_JSON   script args as a JSON array (use this)

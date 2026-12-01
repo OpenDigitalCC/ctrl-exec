@@ -491,6 +491,9 @@ sub _handle_connection ($conn, $peer, $config, $peer_uid = undef, $listener = un
     elsif ($path eq '/discovery' && $method =~ /^(GET|POST)$/) {
         _handle_discovery($conn, $peer, $body, $config);
     }
+    elsif ($path eq '/audit' && $method =~ /^(GET|POST)$/) {
+        _handle_audit($conn, $peer, $body, $config);
+    }
     elsif ($path =~ m{^/status/([a-f0-9]+)$} && $method eq 'GET') {
         _handle_status($conn, $1, $peer, $auth_token, $config);
     }
@@ -730,6 +733,48 @@ sub _handle_discovery ($conn, $peer, $body, $config) {
     _send_json($conn, 200, { ok => JSON::true, hosts => \%by_host });
 }
 
+# The capability audit (T-123): what this dispatcher can run on each agent and
+# as whom. Optional body { hosts, username, token }; no hosts = every registered
+# agent. The hook sees action 'audit', its own name, so a hook can keep the
+# privilege map from callers it lets discover or ping. An agent without
+# /audit is a result with status 'unsupported', never a failed request.
+sub _handle_audit ($conn, $peer, $body, $config) {
+    my $req = {};
+    if ($body && length $body) {
+        $req = eval { decode_json($body) } // {};
+    }
+    my $hosts = $req->{hosts};
+    unless (ref $hosts eq 'ARRAY' && @$hosts) {
+        $hosts = _hostnames_or_500($conn) or return;
+    }
+
+    my $auth = Exec::Auth::check(
+        action    => 'audit',
+        hosts     => $hosts,
+        username  => $req->{username} // '',
+        token     => $req->{token}    // '',
+        source_ip => $peer,
+        peer_uid  => $PEER_UID,
+        caller    => 'api',
+        listener  => $LISTENER,
+        config    => $config,
+    );
+    unless ($auth->{ok}) {
+        _send_auth_denied($conn, $auth, $config);
+        return;
+    }
+
+    my $results = [];
+    if (@$hosts) {
+        my $resolved = _resolve_or_404($conn, $hosts) or return;
+        # See _handle_ping: Engine's grandchildren must not be reaped here.
+        local $SIG{CHLD} = 'DEFAULT';
+        $results = Exec::Engine::audit_all(hosts => $resolved->{hosts}, config => $config);
+    }
+    _send_json($conn, 200, { ok => JSON::true, results => $results,
+                             summary => Exec::Engine::audit_summary($results) });
+}
+
 sub _handle_index ($conn, $config) {
     _send_json($conn, 200, {
         name      => 'ctrl-exec-api',
@@ -742,6 +787,8 @@ sub _handle_index ($conn, $config) {
             { method => 'POST', path => '/run'               },
             { method => 'GET',  path => '/discovery'         },
             { method => 'POST', path => '/discovery'         },
+            { method => 'GET',  path => '/audit'             },
+            { method => 'POST', path => '/audit'             },
             { method => 'GET',  path => '/status/{reqid}'    },
             { method => 'GET',  path => '/openapi.json'      },
             { method => 'GET',  path => '/openapi-live.json' },
