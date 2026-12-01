@@ -34,6 +34,7 @@ These options apply to all modes.
 `--port <n>`
 : Override the default agent port (7443) for all hosts in this invocation.
   Individual hosts can also override their port with `<host>:<port>` syntax.
+  For `pairing-mode` it is the port the pairing listener binds (default 7444).
 
 `--json`
 : Output results as JSON. Applies to `run`, `ping`, and `list-agents`.
@@ -294,7 +295,8 @@ when `api_socket` is set (see `run`); it does not renew certificates.
 
 ### pairing-mode
 
-Start the pairing listener on port 7444. Agents call `request-pairing`
+Start the pairing listener on port 7444 (on every address; see *Address and
+port* below). Agents call `request-pairing`
 to submit a CSR; this mode receives the request, displays it for operator
 approval, and signs and returns the certificate on approval.
 
@@ -334,6 +336,33 @@ its own, which is what lets the agent check it. If the CA cannot be used (no
 `cert`), the banner says `Verified pairing unavailable: <reason>.`, logs
 `ACTION=pairing-ca-unavailable`, and pairing works as before without it. See
 `ca-fingerprint` and `request-pairing --dispatcher-fingerprint`.
+
+**Address and port.** By default the listener binds every address on port 7444.
+To pair on one address only, or on another port - for example when a container
+dispatcher publishes 7444 on the same host - give `--bind <address>` and
+`--port <n>`, or set `pairing_bind` and `pairing_port` in `ctrl-exec.conf`. A
+flag overrides the config key.
+
+```bash
+ced pairing-mode --bind 10.0.0.2 --port 7544
+```
+
+The banner then reads `Pairing mode active on 10.0.0.2 port 7544`, and the agent
+command it prints names that address and port. The agent reaches the listener
+by the address given to `--dispatcher` and the port given to `--port` (or
+the default, 7444): `ctrl-exec-agent request-pairing --dispatcher 10.0.0.2
+--port 7544`. If the listener cannot bind, the error names the system error,
+the address and port tried and how to find what holds the port:
+
+```
+Cannot start pairing server on *:7444: Address already in use
+  Another pairing listener, or a container publishing the port, may hold it:
+      ss -ltnp 'sport = :7444'
+  Pair on another address or port with --bind <address> and --port <n> (or pairing_bind / pairing_port in the config).
+```
+
+With `pairing-mode start` the same failure is logged
+(`ACTION=pairing-mode-failed`), since the detached process has no terminal.
 
 **Automatic timeout.** Pairing mode always auto-stops after an absolute
 timeout so the pairing port cannot be left open indefinitely. The default is

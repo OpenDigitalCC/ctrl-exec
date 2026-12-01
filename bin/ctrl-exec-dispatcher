@@ -44,6 +44,7 @@ sub main {
         'config=s'   => \$CONFIG_PATH,
         'json'       => \$opts{json},
         'port=i'     => \$opts{port},
+        'bind=s'     => \$opts{bind},
         'username=s' => \$opts{username},
         'token=s'    => \$opts{token},
         'lookup-by=s' => \$opts{lookup_by},
@@ -713,11 +714,12 @@ sub mode_pairing ($opts, $action = undef) {
 
     if ($action ne '' && $action ne 'start') {
         die "Usage: ctrl-exec-dispatcher pairing-mode [start|stop] "
-          . "[--timeout <1-600>]\n";
+          . "[--timeout <1-600>] [--bind <address>] [--port <n>]\n";
     }
 
     my $config  = _load_config();
     my $timeout = _pairing_timeout($opts, $config);
+    _pairing_endpoint($opts, $config);   # refuse a bad --bind/--port before detaching
 
     return _pairing_start_background($opts, $config, $timeout)
         if $action eq 'start';
@@ -740,6 +742,24 @@ sub _pairing_timeout ($opts, $config) {
     die "Error: --timeout must be between 1 and 600 seconds.\n"
         if $t < 1 || $t > 600;
     return $t;
+}
+
+# Resolve the pairing listener's bind address and port: --bind/--port override
+# the pairing_bind/pairing_port config keys, which override the defaults (every
+# address, 7444).
+sub _pairing_endpoint ($opts, $config) {
+    my $bind = $opts->{bind} // $config->{pairing_bind};
+    my $port = $opts->{port} // $config->{pairing_port} // $PAIR_PORT;
+    my $port_name = defined $opts->{port} ? '--port' : 'pairing_port';
+    die "Error: $port_name must be a port number (1-65535).\n"
+        unless "$port" =~ /^\d+$/ && $port >= 1 && $port <= 65535;
+    if (defined $bind && length $bind) {
+        my $bind_name = defined $opts->{bind} ? '--bind' : 'pairing_bind';
+        die "Error: $bind_name must be an address (a host name, or an IPv4 or IPv6 address).\n"
+            unless $bind =~ /^[A-Za-z0-9._:-]+$/;
+    }
+    else { $bind = undef }
+    return ($bind, int $port);
 }
 
 # Run the pairing listener plus the cert-renewal check loop, reaping the child
@@ -770,8 +790,10 @@ sub _pairing_serve ($opts, $config, $timeout) {
     # and RETURNS a reason string when it stops (timeout/quit/signal) instead of
     # exiting, so control always reaches the reap below; a second Ctrl-C during
     # the reap stops the dispatcher as usual.
+    my ($bind, $port) = _pairing_endpoint($opts, $config);
     Exec::Pairing::run_pairing_mode(
-        port          => $opts->{port} // $PAIR_PORT,
+        port          => $port,
+        bind          => $bind,
         ca_dir        => Exec::DispatcherConfig::conf_dir(),
         cert          => $config->{cert},
         key           => $config->{key},
@@ -803,7 +825,7 @@ sub _pairing_start_background ($opts, $config, $timeout) {
           . "Run 'ctrl-exec-dispatcher setup-ctrl-exec' first.\n";
     }
 
-    my $port = $opts->{port} // $PAIR_PORT;
+    my ($bind, $port) = _pairing_endpoint($opts, $config);
     my $pid  = fork();
     die "fork failed: $!\n" unless defined $pid;
 
@@ -816,12 +838,12 @@ sub _pairing_start_background ($opts, $config, $timeout) {
         }
         die "Pairing mode failed to start - check syslog.\n" unless $ok;
         my $child = _pairing_read_pidfile() // $pid;
-        print "Pairing mode started in the background on port $port (PID $child).\n";
+        print "Pairing mode started in the background on " . ($bind ? "$bind " : '') . "port $port (PID $child).\n";
         print "It auto-stops after ${timeout}s; stop sooner with:\n";
         print "    ctrl-exec-dispatcher pairing-mode stop\n";
         my $ca = Exec::Pairing::ca_fingerprint(
             ca_dir => Exec::DispatcherConfig::conf_dir(), cert => $config->{cert});
-        print "$_\n" for Exec::Pairing::verified_pairing_lines($ca, $port);
+        print "$_\n" for Exec::Pairing::verified_pairing_lines($ca, $port, $bind);
         return;
     }
 
@@ -837,6 +859,12 @@ sub _pairing_start_background ($opts, $config, $timeout) {
     Exec::Log::log_action('INFO',
         { ACTION => 'pairing-mode-start', PID => $$, TIMEOUT => $timeout });
     eval { _pairing_serve($opts, $config, $timeout); };
+    # Output is closed here: a start that failed (the port is held) is logged.
+    if (my $err = $@) {
+        chomp $err;
+        $err =~ s/\s*\n\s*/ /g;
+        Exec::Log::log_action('ERROR', { ACTION => 'pairing-mode-failed', ERROR => $err });
+    }
     unlink $PAIRING_PIDFILE;
     exit 0;
 }
@@ -1452,6 +1480,9 @@ Modes:
                              'start' runs it detached in the background;
                              'stop' stops a backgrounded session and closes
                              the pairing port.
+                             [--bind <address>] [--port <n>] listen on one
+                             address and/or another port (default: every
+                             address, 7444)
   list-requests              Show pending pairing requests
   approve <reqid>            Approve a pairing request
                              [--lookup-by ip|hostname] sets how dispatch
@@ -1494,7 +1525,8 @@ Options:
   --fix                      doctor: apply the fixes that cannot lose data or
                              widen access
   --brief                    doctor: list problems only, notes as a count
-  --port <n>                 Override default port (7443)
+  --port <n>                 Override default port (7443; pairing-mode: 7444)
+  --bind <address>           pairing-mode: listen on this address only
   --username <name>          Username for auth hook (default: $USER)
   --token <token>            Auth token (default: $ENVEXEC_TOKEN env var)
   --version                  Print version and exit

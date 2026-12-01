@@ -757,6 +757,15 @@ editing the compose file and running `docker compose up -d dispatcher` to
 recreate the container. Nothing is lost by that: the identity is pinned and the
 state is on the mounts.
 
+A host dispatcher and a container dispatcher can pair on one host if they do not
+share an address and port. A published `7444` is held by the container runtime
+on the published address (all addresses unless the mapping names one), so
+`ced pairing-mode` on the host fails with `Address already in use`. Publish the
+container on one address (`"10.0.0.2:7444:7444"`) and run the host with
+`ced pairing-mode --bind <another address>`, or publish the container on another
+host port (`"7544:7444"`) and have the agent pair with `--dispatcher <host>
+--port 7544`. Check what holds a port with `ss -ltnp 'sport = :7444'`.
+
 `DISPATCHER_HOST: dispatcher` uses Docker's internal DNS to resolve the
 dispatcher service by name. No IP addresses required.
 

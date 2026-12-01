@@ -65,6 +65,16 @@ for a user who cannot read the dispatcher key.
 .B pairing-mode
 Accept agent pairing requests interactively on port 7444. The banner prints
 the CA fingerprint and the agent command for verified pairing.
+.B --bind
+.I address
+and
+.B --port
+.I n
+(or
+.B pairing_bind
+and
+.B pairing_port
+in the config) listen on one address and/or another port.
 .TP
 .B list-requests
 Show pending pairing requests.

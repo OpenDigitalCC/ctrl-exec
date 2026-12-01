@@ -7,6 +7,9 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.12 — (unreleased)
 
+- **Fixed** `pairing-mode` names the cause when it cannot bind: the system error (such as "Address already in use"), the address and port tried, and how to find what holds the port, instead of a bare TLS configuration error. (T-107)
+- **Added** `pairing-mode --bind <address>` and `--port <n>` (config keys `pairing_bind` and `pairing_port`), so a host dispatcher and a container dispatcher can both pair on one host. The default is unchanged: every address, port 7444. (T-107)
+
 ## 0.14.11 — the dispatcher checks which agent it is talking to
 
 Upgrading from 0.14.10: nothing to do. Each registered agent's certificate name is recorded at the first connection to it: with no message when it is the agent's registry name; by trust on first use, logged at WARNING and listed by `doctor`, when it is another (an agent renamed with `edit-agent --rename`, or a keep-certificate agent paired under another name); refused when it is another registered agent's name. Confirm each first-use entry with `ced edit-agent <name> --agent-cn <cn>` (or re-pair): trust on first use is deprecated and removed in 0.15.0, after which an unrecorded entry whose agent presents another name is refused.

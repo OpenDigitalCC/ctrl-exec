@@ -152,3 +152,12 @@ api_auth_default = deny
 # session and 'pairing-mode start'.
 #
 # pairing_timeout = 600
+#
+# Address and port the pairing listener binds. The default is every address, on
+# 7444. Set them to pair on one address only, or on another port (for example
+# when a container dispatcher publishes 7444 on this host). --bind and --port
+# on the command line override these. Agents reach the listener with
+# 'request-pairing --dispatcher <address> --port <n>'.
+#
+# pairing_bind = 10.0.0.2
+# pairing_port = 7544

@@ -502,6 +502,11 @@ This blocks until interrupted. When run in a terminal it is interactive -
 incoming requests are displayed immediately and you are prompted to approve
 or deny.
 
+It listens on every address, port 7444. If that port is taken (a container
+dispatcher publishing it on this host, say), the error names the cause; pair on
+another address or port with `sudo ced pairing-mode --bind <address> --port <n>`,
+and give the agent the same with `--dispatcher <address> --port <n>`.
+
 On the agent host:
 
 ```bash

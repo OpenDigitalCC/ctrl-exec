@@ -102,6 +102,8 @@ sub resolve_dispatcher_id ($config = undef) {
 # Blocks until interrupted (SIGINT/SIGTERM)
 sub run_pairing_mode (%opts) {
     my $port      = $opts{port}      // 7444;
+    my $bind      = $opts{bind};   # undef/empty: every address
+    my $on        = defined $bind && length $bind;
     my $ca_dir    = $opts{ca_dir}    // Exec::DispatcherConfig::conf_dir();
     my $cert      = $opts{cert}      or croak "cert required";
     my $key       = $opts{key}       or croak "key required";
@@ -141,6 +143,7 @@ sub run_pairing_mode (%opts) {
     # Pairing port: TLS server cert only, no client cert required
     require Exec::TLS;
     my $server = IO::Socket::SSL->new(
+        (defined $bind && length $bind ? (LocalAddr => $bind) : ()),
         LocalPort       => $port,
         Listen          => 5,
         ReuseAddr       => 1,
@@ -151,7 +154,7 @@ sub run_pairing_mode (%opts) {
             _add_chain_cert($ctx, $ca->{ca_file});
         }) : ()),
         Exec::TLS::hardening(),
-    ) or die "Cannot start pairing server: $IO::Socket::SSL::SSL_ERROR\n";
+    ) or die _bind_failure($bind, $port);
     # The port actually bound: the same as asked for, except for port 0 (any
     # free port, which the tests use), where the log and banner show the real one.
     $port = $server->sockport;
@@ -163,19 +166,21 @@ sub run_pairing_mode (%opts) {
     my $cert_fpr = Exec::CertInfo::fingerprint_from_path($cert)
         // die "Cannot fingerprint the pairing certificate '$cert'\n";
 
-    $log_fn->({ ACTION => 'pairing-mode-start', PORT => $port });
+    $log_fn->({ ACTION => 'pairing-mode-start', PORT => $port,
+        ($on ? (BIND => $bind) : ()) });
 
     my $interactive = -t STDIN;
     local $| = 1 if $interactive;  # unbuffered output so prompts appear immediately
 
+    my $where = ($on ? "$bind " : '') . "port $port";
     my $auto = $deadline ? " (auto-stops in ${timeout}s)" : "";
     if ($interactive) {
-        print "Pairing mode active on port $port$auto. Ctrl-C or 'quit' to stop.\n";
+        print "Pairing mode active on $where$auto. Ctrl-C or 'quit' to stop.\n";
     }
     else {
-        print "Pairing mode active on port $port$auto. Ctrl-C to stop.\n";
+        print "Pairing mode active on $where$auto. Ctrl-C to stop.\n";
     }
-    print "$_\n" for verified_pairing_lines($ca, $port);
+    print "$_\n" for verified_pairing_lines($ca, $port, $bind);
     if ($interactive) {
         print "Waiting for pairing requests...\n";
     }
@@ -357,11 +362,30 @@ sub ca_fingerprint (%opts) {
     return { ok => 1, fpr => $fpr, ca_file => $ca_file };
 }
 
+# The address agents reach a listener bound to $bind by: that address, unless it
+# is a wildcard or unset (then undef, and the caller names this host).
+sub _reach_host ($bind) {
+    return undef if !defined $bind || $bind eq '' || $bind =~ /^(?:0\.0\.0\.0|::|\[::\])$/;
+    return $bind;
+}
+
+# The error for a listener that could not bind: the system error, the address
+# and port tried, and what usually holds a port.
+sub _bind_failure ($bind, $port) {
+    my $err  = $! ? "$!" : ($IO::Socket::SSL::SSL_ERROR || $@ || 'unknown error');
+    my $addr = (defined $bind && length $bind) ? $bind : '*';
+    return "Cannot start pairing server on $addr:$port: $err\n"
+         . "  Another pairing listener, or a container publishing the port, may hold it:\n"
+         . "      ss -ltnp 'sport = :$port'\n"
+         . "  Pair on another address or port with --bind <address> and --port <n>"
+         . " (or pairing_bind / pairing_port in the config).\n";
+}
+
 # The agent command for verified pairing with this dispatcher, ready to paste.
 # The host is this host's name, which the operator may need to replace with the
 # name or address the agent reaches it by.
 sub agent_pairing_command ($fpr, $port = 7444, $host = undef) {
-    $host //= hostname();
+    $host = hostname() unless defined $host && length $host;
     return "ctrl-exec-agent request-pairing --dispatcher $host"
          . ($port == 7444 ? '' : " --port $port")
          . ' --dispatcher-fingerprint '
@@ -371,13 +395,13 @@ sub agent_pairing_command ($fpr, $port = 7444, $host = undef) {
 # Banner lines about verified pairing for the pairing-mode start: the CA
 # fingerprint and the agent command, or why they are unavailable. $ca is the
 # result of ca_fingerprint.
-sub verified_pairing_lines ($ca, $port = 7444) {
+sub verified_pairing_lines ($ca, $port = 7444, $bind = undef) {
     return ("Verified pairing unavailable: $ca->{error}.") unless $ca->{ok};
     return (
         'Dispatcher CA fingerprint: '
             . Exec::CertInfo::format_sha256_fingerprint($ca->{fpr}),
         'On the agent (verified pairing; use it on any untrusted network):',
-        '    ' . agent_pairing_command($ca->{fpr}, $port),
+        '    ' . agent_pairing_command($ca->{fpr}, $port, _reach_host($bind)),
     );
 }
 
