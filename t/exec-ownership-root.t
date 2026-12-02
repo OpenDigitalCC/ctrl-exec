@@ -40,7 +40,7 @@ plan skip_all => 'gcc not available' unless $cc && -x $cc;
 umask 022;
 # /run is root-owned 0755 on a normal host and in the rig; /tmp and /var/tmp
 # are world-writable, so a script under them is refused.
-my $T = ChildGuard::dir(tempdir(DIR => '/run', CLEANUP => 1));
+my $T = ChildGuard::dir(tempdir(DIR => '/var/lib', CLEANUP => 1));
 chmod 0755, $T;
 my $SRC  = $ENV{CE_EXECUTOR_SRC} // "$Bin/../src/ctrl-exec-executor.c";
 my $BIN  = "$T/executor";

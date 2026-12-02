@@ -48,7 +48,7 @@ my $JSON = JSON::PP->new->canonical;
 # executor's input directory is <socket dir>/input, so the socket dir must be
 # traversable by the run_as user (0755) and owned by root.
 umask 022;
-my $TMP = ChildGuard::dir(tempdir(DIR => '/run', CLEANUP => 1));
+my $TMP = ChildGuard::dir(tempdir(DIR => '/var/lib', CLEANUP => 1));
 chmod 0755, $TMP;
 my $SRC = $ENV{CE_EXECUTOR_SRC} // "$Bin/../src/ctrl-exec-executor.c";
 my $BIN = "$TMP/ctrl-exec-executor";

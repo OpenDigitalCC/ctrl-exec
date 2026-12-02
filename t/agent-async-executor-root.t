@@ -38,10 +38,11 @@ alarm 300;
 
 my $CAP_NBS_HEX = '0000000000000400';   # CAP_NET_BIND_SERVICE only
 
-# Under /run (root-owned, 0755): the profile mounts a private /tmp, and the
+# Under /var/lib (root-owned, 0755, and unlike /run never mounted noexec): the
+# profile mounts a private /tmp, and the
 # executor refuses a script under a directory others can write (T-045).
 umask 022;
-my $TMP = ChildGuard::dir(tempdir(DIR => '/run', CLEANUP => 1));
+my $TMP = ChildGuard::dir(tempdir(DIR => '/var/lib', CLEANUP => 1));
 chmod 0755, $TMP;
 my $BIN = "$TMP/ctrl-exec-executor";
 system($cc, '-O2', '-o', $BIN, "$Bin/../src/ctrl-exec-executor.c", '-lcap') == 0
