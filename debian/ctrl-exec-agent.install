@@ -1,5 +1,6 @@
 usr/bin/ctrl-exec-agent
 usr/sbin/ctrl-exec-executor
+usr/lib/ctrl-exec/ctrl-exec-self-upgrade
 usr/share/ctrl-exec/examples/agent.conf.example
 usr/share/ctrl-exec/examples/scripts.conf.example
 usr/share/ctrl-exec/examples/auth-hook-args.example

@@ -1,0 +1,1066 @@
+#!/bin/sh
+# ctrl-exec-self-upgrade - upgrade this host's ctrl-exec packages through a
+# ctrl-exec run (T-131, docs/design/T-131-self-upgrade.md).
+#
+# POSIX sh on purpose (the same file is to run under busybox ash on OpenWrt):
+# no bashisms; checked with `shellcheck -s sh`. It makes no network access.
+#
+#   ctrl-exec-self-upgrade upgrade --file <name> --sha256 <hex>[,<hex>...]
+#                                  [--allow-downgrade] [--no-rollback] [--preview]
+#   ctrl-exec-self-upgrade status <id>
+#   ctrl-exec-self-upgrade show
+#
+# Stage 1 (the run, inside its profile) checks the bundle received into
+# incoming/ and hands the install to a unit the service manager runs
+# (systemd-run), outside the executor and outside the profile. Stage 2 (that
+# unit) runs a copy of this file, saved as runs/<id>/stage2 by stage 1 - the
+# installed version's code, never the code being installed. It installs, checks
+# the host against the snapshot taken before the install, and rolls back to the
+# kept set when a check that passed before fails after.
+#
+# Shipped in ctrl-exec-agent, never enabled by the package: the operator adds
+# the scripts.conf entry and the root profile (docs/INSTALL.md).
+#
+# Exit codes, upgrade: 0 started (id printed) or NO CHANGE; 1 could not start;
+# 2 usage; 3 refused; 4 archive not in incoming/; 10 preview.
+# status: 0 pending, installing, checking, rolling-back, done; 1 failed,
+# rolled-back, rollback-failed; 2 usage; 4 unknown id.
+#
+# Phase 1: Debian with systemd only. Every other host is refused (exit 3).
+
+set -u
+umask 077
+
+# Test seams. The executor runs a script with a fixed environment (PATH, the
+# run_as user's HOME/USER/LOGNAME, the input and caller variables) and
+# systemd-run starts stage 2 with the manager's environment, so a caller can set
+# none of these; only the unit tests do.
+R=${CTRL_EXEC_UPGRADE_ROOT:-}
+WAIT=${CTRL_EXEC_UPGRADE_WAIT:-5}
+HEALTH_SECS=${CTRL_EXEC_UPGRADE_HEALTH_SECS:-60}
+case "$WAIT$HEALTH_SECS" in *[!0-9]*) WAIT=5; HEALTH_SECS=60 ;; esac
+
+DIR=$R/var/lib/ctrl-exec-upgrade
+AGENT_CONF=$R/etc/ctrl-exec-agent/agent.conf
+PROC=$R/proc
+TAG=ctrl-exec-self-upgrade
+UNIT_PREFIX=ctrl-exec-self-upgrade-
+SERVICES="ctrl-exec-executor ctrl-exec-agent ctrl-exec-api"
+HEALTH_INTERVAL=5
+
+RUN=""          # runs/<id> of this call, once made
+RUN_KEEP=""     # set once the run is real (removed on a refusal otherwise)
+ID=""
+
+# --- output and logging -------------------------------------------------------
+
+# log <priority> <message>: syslog (tag ctrl-exec-self-upgrade) and the run's
+# log. Never stdout: a run's stdout is what the caller parses.
+log() {
+    logger -t "$TAG" -p "user.$1" -- "$2" 2>/dev/null || true
+    if [ -n "$RUN" ] && [ -d "$RUN" ]; then
+        printf '%s %s %s\n' "$(date +%s)" "$1" "$2" >> "$RUN/log" 2>/dev/null || true
+    fi
+}
+
+drop_run() {
+    if [ -n "$RUN" ] && [ -z "$RUN_KEEP" ] && [ -d "$RUN" ]; then
+        rm -rf -- "$RUN"
+    fi
+}
+
+# leave <code> <message>: refuse or fail, saying why on stderr and in the log
+leave() {
+    printf '%s: %s\n' "$TAG" "$2" >&2
+    log warning "$2"
+    drop_run
+    exit "$1"
+}
+
+refuse() { leave 3 "refused: $1"; }
+
+usage() {
+    cat >&2 <<'EOF'
+usage: ctrl-exec-self-upgrade upgrade --file <name> --sha256 <hex>[,<hex>...]
+                                      [--allow-downgrade] [--no-rollback] [--preview]
+       ctrl-exec-self-upgrade status <id>
+       ctrl-exec-self-upgrade show
+EOF
+    [ $# -gt 0 ] && printf '%s: %s\n' "$TAG" "$1" >&2
+    exit 2
+}
+
+# --- small helpers ----------------------------------------------------------------
+
+# kv <file> <key>: the value of key=value (first occurrence), empty if absent
+kv() {
+    [ -f "$1" ] || return 0
+    sed -n "s/^$2=//p" "$1" | head -n 1
+}
+
+# kv_set <file> <key> <value>: replace (or add) one line, atomically
+kv_set() {
+    _v=$(printf '%s' "$3" | tr '\n\r' '  ')
+    { grep -v "^$2=" "$1" 2>/dev/null; printf '%s=%s\n' "$2" "$_v"; } > "$1.new" \
+        && mv -f -- "$1.new" "$1"
+}
+
+# kv_add <file> <key> <value>: add a line (keys that repeat: note, recovery)
+kv_add() {
+    _v=$(printf '%s' "$3" | tr '\n\r' '  ')
+    printf '%s=%s\n' "$2" "$_v" >> "$1"
+}
+
+now() { date +%s; }
+
+is_hex16() { case "$1" in *[!0-9a-f]*) return 1 ;; esac; [ ${#1} -eq 16 ]; }
+
+new_id() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+
+sha256_of() { sha256sum -- "$1" 2>/dev/null | cut -c1-64; }
+
+# conf_value <key> <default>: a top-level key of agent.conf (before the first
+# [section]); full-line comments only, as the agent reads it
+conf_value() {
+    _cv=""
+    if [ -r "$AGENT_CONF" ]; then
+        _cv=$(sed -n -e '/^[[:space:]]*\[/q' \
+            -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$AGENT_CONF" \
+            | tail -n 1 | sed 's/[[:space:]]*$//')
+    fi
+    [ -n "$_cv" ] || _cv=$2
+    printf '%s\n' "$_cv"
+}
+
+# pkg_state <package>: "installed <version>", "<status> <version>" or "absent"
+pkg_state() {
+    _ps=$(dpkg-query -W -f '${Status}|${Version}' "$1" 2>/dev/null) || { echo absent; return 0; }
+    case "$_ps" in
+        *" installed|"*) echo "installed ${_ps#*|}" ;;
+        *"not-installed|"*|"|"*|"") echo absent ;;
+        *) _st=${_ps%%|*}; echo "${_st##* } ${_ps#*|}" ;;
+    esac
+}
+
+unit_running() {
+    systemctl is-active --quiet "$UNIT_PREFIX$1.service" 2>/dev/null
+}
+
+final_state() {
+    case "$1" in done|failed|rolled-back|rollback-failed) return 0 ;; esac
+    return 1
+}
+
+# A run left in a non-final state whose unit is gone (a reboot, a kill): mark
+# it failed and free the lock it held (as T-128 does for lost runs).
+reconcile() {
+    _rid=$1
+    _sf=$DIR/runs/$_rid/status
+    [ -f "$_sf" ] || return 0
+    _st=$(kv "$_sf" state)
+    final_state "$_st" && return 0
+    unit_running "$_rid" && return 0
+    # read again: the unit may have written a final state as it ended
+    _st=$(kv "$_sf" state)
+    final_state "$_st" && return 0
+    kv_set "$_sf" state failed
+    kv_set "$_sf" reason "the upgrade unit ended without a result (was $_st)"
+    kv_set "$_sf" finished "$(now)"
+    logger -t "$TAG" -p user.warning -- "run $_rid: the upgrade unit ended without a result (was $_st)" 2>/dev/null || true
+    if [ "$(cat "$DIR/lock" 2>/dev/null)" = "$_rid" ]; then rm -f -- "$DIR/lock"; fi
+}
+
+# --- where this runs ---------------------------------------------------------------
+
+# ppid_of <pid>: the parent pid from /proc/<pid>/stat (the fields after the
+# command name's closing parenthesis: state, ppid, ...)
+ppid_of() {
+    sed -n 's/.*) [A-Za-z] \([0-9]*\) .*/\1/p' "$PROC/$1/stat" 2>/dev/null
+}
+
+# The executor that holds this run: the parent of this script's parent (the
+# executor forks a handler per connection, the handler forks the action).
+executor_pid() {
+    _e=$(ppid_of "$PPID")
+    [ -n "$_e" ] || return 1
+    case "$(cat "$PROC/$_e/comm" 2>/dev/null)" in
+        ctrl-exec-execu*) echo "$_e"; return 0 ;;
+    esac
+    return 1
+}
+
+# runs_in_flight <executor pid>: the executor's other handlers (each holds one
+# run, sync or async); this run's own handler is not counted
+runs_in_flight() {
+    _n=0
+    for _s in "$PROC"/[0-9]*/stat; do
+        [ -f "$_s" ] || continue
+        _p=${_s%/stat}; _p=${_p##*/}
+        [ "$_p" = "$PPID" ] && continue
+        [ "$(ppid_of "$_p")" = "$1" ] && _n=$((_n + 1))
+    done
+    echo "$_n"
+}
+
+preflight() {
+    [ "$(id -u 2>/dev/null)" = 0 ] \
+        || refuse "needs run_as = root under the executor (running as uid $(id -u 2>/dev/null))"
+    EXEC_PID=$(executor_pid) \
+        || refuse "needs run_as = root under the executor (this run is not a child of ctrl-exec-executor)"
+    { [ -d "$R/run/systemd/system" ] && command -v systemd-run >/dev/null 2>&1; } \
+        || refuse "package manager not supported (phase 1 upgrades Debian hosts with systemd running; a container without it is upgraded by its image)"
+    { command -v dpkg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; } \
+        || refuse "package manager not supported (no dpkg/apt-get)"
+    [ "$(pkg_state ctrl-exec-agent)" != absent ] \
+        || refuse "package manager not supported (ctrl-exec-agent is not installed by dpkg: tarball, NixOS or Docker install)"
+    [ "$(pkg_state ctrl-exec-dispatcher)" = absent ] \
+        || refuse "a dispatcher host (ctrl-exec-dispatcher installed): not supported yet"
+    if [ ! -d "$DIR" ] || [ -L "$DIR" ]; then
+        refuse "no $DIR (the ctrl-exec-agent package creates it)"
+    fi
+    # The last two octal digits of the mode: group and other may not write.
+    _m=$(stat -c %a "$DIR" 2>/dev/null)
+    _o=${_m#"${_m%?}"}
+    _g=${_m%?}; _g=${_g#"${_g%?}"}
+    case "$_g$_o" in
+        [0-7][0-7]) ;;
+        *) refuse "cannot read the mode of $DIR" ;;
+    esac
+    case "$_g" in 2|3|6|7) refuse "$DIR is writable by its group" ;; esac
+    case "$_o" in 2|3|6|7) refuse "$DIR is writable by other users" ;; esac
+    if [ -z "$R" ] && [ "$(stat -c %u "$DIR" 2>/dev/null)" != 0 ]; then
+        refuse "$DIR is not owned by root"
+    fi
+    mkdir -p "$DIR/incoming" "$DIR/kept" "$DIR/runs" 2>/dev/null \
+        || leave 1 "cannot write $DIR (the profile needs writable = $DIR)"
+}
+
+# --- stage 1 -------------------------------------------------------------------------
+
+# check_lock: refuse while another upgrade is between stage 1 and a final state
+check_lock() {
+    if [ -f "$DIR/lock" ]; then
+        _lid=$(cat "$DIR/lock" 2>/dev/null)
+        if is_hex16 "$_lid" && [ -f "$DIR/runs/$_lid/status" ]; then
+            reconcile "$_lid"
+        elif ! is_hex16 "$_lid" || ! unit_running "$_lid"; then
+            log warning "removed a lock with no run behind it ('$_lid')"
+            rm -f -- "$DIR/lock"
+        fi
+        [ -f "$DIR/lock" ] \
+            && refuse "another upgrade is in progress (id $(cat "$DIR/lock" 2>/dev/null)): read its status"
+    fi
+    _u=$(systemctl list-units --plain --no-legend --state=active,activating "$UNIT_PREFIX*" 2>/dev/null | head -n 1)
+    [ -z "$_u" ] || refuse "an upgrade unit is running (${_u%% *})"
+}
+
+# check_archive <archive>: list it, check every member, extract into $RUN/pkg.
+# Sets PKGS (base names, space separated).
+check_archive() {
+    _a=$1
+    tar -tzf "$_a" > "$RUN/members" 2>/dev/null \
+        || refuse "$FILE is not a gzip tar archive"
+    tar -tvzf "$_a" > "$RUN/types" 2>/dev/null \
+        || refuse "$FILE is not a gzip tar archive"
+    [ "$(wc -l < "$RUN/members")" -eq "$(wc -l < "$RUN/types")" ] \
+        || refuse "$FILE: cannot read its member list"
+    if grep -qv '^[-d]' "$RUN/types"; then
+        refuse "$FILE holds a member that is not a regular file or a directory (a link or a device)"
+    fi
+    PKGS=""
+    _top=""
+    : > "$RUN/extract"
+    while IFS= read -r _m; do
+        _n=${_m#./}
+        [ -z "$_n" ] && continue
+        case "$_n" in
+            /*|*..*) refuse "$FILE: member name not allowed: $_m" ;;
+            */*/*) refuse "$FILE: member nested more than one directory deep: $_m" ;;
+        esac
+        case "$_n" in
+            */) _d=${_n%/}
+                case "$_d" in */*|.*|'') refuse "$FILE: member name not allowed: $_m" ;; esac
+                [ -z "$_top" ] || [ "$_top" = "$_d" ] || refuse "$FILE: more than one top directory"
+                _top=$_d; continue ;;
+            */*) _d=${_n%%/*}; _b=${_n#*/}
+                case "$_d" in .*|'') refuse "$FILE: member name not allowed: $_m" ;; esac
+                [ -z "$_top" ] || [ "$_top" = "$_d" ] || refuse "$FILE: more than one top directory"
+                _top=$_d ;;
+            *) _b=$_n ;;
+        esac
+        check_pkg_name "$_b" || refuse "$FILE: not a ctrl-exec package for this host: $_m"
+        case " $PKGS " in *" $_b "*) refuse "$FILE: $_b is in the archive twice" ;; esac
+        PKGS="$PKGS $_b"
+        printf '%s\n' "$_m" >> "$RUN/extract"
+    done < "$RUN/members"
+    PKGS=${PKGS# }
+    [ -n "$PKGS" ] || refuse "$FILE holds no package"
+    # Members flat at the top level and under the top directory together are
+    # two layouts in one archive.
+    if [ -n "$_top" ] && grep -qv "^\(\./\)\{0,1\}$_top/" "$RUN/extract"; then
+        refuse "$FILE: members both at the top level and under $_top/"
+    fi
+    mkdir "$RUN/pkg" || leave 1 "cannot write $RUN"
+    tar -xzf "$_a" -C "$RUN/pkg" --no-same-owner --no-same-permissions -T "$RUN/extract" 2>/dev/null \
+        || refuse "$FILE: extraction failed"
+    for _b in $PKGS; do
+        if [ -n "$_top" ]; then
+            if [ ! -f "$RUN/pkg/$_top/$_b" ] || [ -L "$RUN/pkg/$_top/$_b" ]; then
+                refuse "$FILE: $_b is not a regular file after extraction"
+            fi
+            mv -f -- "$RUN/pkg/$_top/$_b" "$RUN/pkg/$_b"
+        fi
+        if [ ! -f "$RUN/pkg/$_b" ] || [ -L "$RUN/pkg/$_b" ]; then
+            refuse "$FILE: $_b is not a regular file after extraction"
+        fi
+    done
+    if [ -n "$_top" ]; then rmdir -- "$RUN/pkg/$_top" 2>/dev/null || refuse "$FILE: unexpected content under $_top/"; fi
+    [ "$(find "$RUN/pkg" -mindepth 1 | wc -l)" -eq "$(echo "$PKGS" | wc -w)" ] \
+        || refuse "$FILE: unexpected content after extraction"
+}
+
+# check_pkg_name <base name>: ctrl-exec-(common|agent|dispatcher)_<v>_<arch>.deb.
+# An .ipk or .apk is named for a package manager this host does not have.
+check_pkg_name() {
+    case "$1" in
+        ctrl-exec-common_*_*.deb|ctrl-exec-agent_*_*.deb|ctrl-exec-dispatcher_*_*.deb) ;;
+        ctrl-exec-*_*_*.ipk|ctrl-exec-*_*_*.apk)
+            refuse "$1: not this host's package format (dpkg)" ;;
+        *) return 1 ;;
+    esac
+    _r=${1#*_}; _r=${_r%.deb}
+    _ver=${_r%_*}; _arch=${_r##*_}
+    case "$_ver" in [0-9]*) ;; *) return 1 ;; esac
+    case "$_ver" in *[!A-Za-z0-9.+~-]*) return 1 ;; esac
+    case "$_arch" in ''|*[!a-z0-9]*) return 1 ;; esac
+    return 0
+}
+
+# check_sha256: every package matches one value of --sha256, every value one package
+check_sha256() {
+    _used=""
+    for _b in $PKGS; do
+        _h=$(sha256_of "$RUN/pkg/$_b")
+        case ",$SHA_LIST," in
+            *",$_h,"*) _used="$_used,$_h" ;;
+            *) refuse "$_b: sha256 $_h is not in --sha256 ($SHA_LIST)" ;;
+        esac
+    done
+    for _h in $(echo "$SHA_LIST" | tr ',' ' '); do
+        case "$_used," in *",$_h,"*) ;; *) refuse "--sha256 $_h matches no package in $FILE" ;; esac
+    done
+}
+
+# check_metadata: each package's own control data names what its file name
+# names, for an architecture this host installs
+check_metadata() {
+    HOST_ARCH=$(dpkg --print-architecture 2>/dev/null)
+    for _b in $PKGS; do
+        _r=${_b#*_}; _r=${_r%.deb}
+        _fname=${_b%%_*}; _fver=${_r%_*}; _farch=${_r##*_}
+        _p=$(dpkg-deb -f "$RUN/pkg/$_b" Package 2>/dev/null)
+        _v=$(dpkg-deb -f "$RUN/pkg/$_b" Version 2>/dev/null)
+        _a=$(dpkg-deb -f "$RUN/pkg/$_b" Architecture 2>/dev/null)
+        [ -n "$_p" ] || refuse "$_b: not a readable Debian package"
+        [ "$_p" = "$_fname" ] || refuse "$_b: its control data names package '$_p'"
+        [ "$_v" = "$_fver" ] || refuse "$_b: its control data names version '$_v'"
+        [ "$_a" = "$_farch" ] || refuse "$_b: its control data names architecture '$_a'"
+        [ "$_a" = all ] || [ "$_a" = "$HOST_ARCH" ] \
+            || refuse "$_b: architecture $_a, this host installs $HOST_ARCH"
+    done
+}
+
+# check_set: one target version, every installed component, nothing added.
+# Sets FROM, TO, TARGET (base names), SEED (base names of the installed
+# version, may be empty), DIRECTION (upgrade|downgrade), INSTALLED (names).
+check_set() {
+    INSTALLED=""
+    FROM=""
+    for _c in common agent dispatcher; do
+        _s=$(pkg_state "ctrl-exec-$_c")
+        case "$_s" in
+            absent) continue ;;
+            "installed "*) ;;
+            *) refuse "ctrl-exec-$_c is not fully installed (dpkg status ${_s% *}): finish it at the console first" ;;
+        esac
+        INSTALLED="$INSTALLED ctrl-exec-$_c"
+        _v=${_s#installed }
+        [ -z "$FROM" ] || [ "$FROM" = "$_v" ] \
+            || refuse "the installed ctrl-exec packages are at different versions ($FROM, $_v)"
+        FROM=$_v
+    done
+    INSTALLED=${INSTALLED# }
+    TO=""
+    TARGET=""
+    SEED=""
+    for _b in $PKGS; do
+        _r=${_b#*_}; _v=${_r%_*}
+        if dpkg --compare-versions "$_v" eq "$FROM" 2>/dev/null; then
+            SEED="$SEED $_b"
+            continue
+        fi
+        [ -z "$TO" ] || [ "$TO" = "$_v" ] \
+            || refuse "the bundle holds more than one target version ($TO, $_v)"
+        TO=$_v
+        TARGET="$TARGET $_b"
+    done
+    TARGET=$(in_component_order "$TARGET")
+    SEED=$(in_component_order "$SEED")
+    if [ -z "$TO" ]; then
+        printf 'NO CHANGE - ctrl-exec %s is installed\n' "$FROM"
+        log info "no change: the bundle holds the installed version $FROM"
+        drop_run
+        exit 0
+    fi
+    same_components "$TARGET" "$TO"
+    [ -z "$SEED" ] || same_components "$SEED" "$FROM"
+    if dpkg --compare-versions "$TO" lt "$FROM"; then
+        DIRECTION=downgrade
+        [ -n "$ALLOW_DOWNGRADE" ] \
+            || refuse "$TO is lower than the installed $FROM: a downgrade needs --allow-downgrade"
+    else
+        DIRECTION=upgrade
+    fi
+}
+
+# in_component_order <base names>: common, agent, dispatcher (the order the
+# plan, the status and the install name them in)
+in_component_order() {
+    _o=""
+    for _c in common agent dispatcher; do
+        for _b in $1; do
+            case "$_b" in "ctrl-exec-${_c}_"*) _o="$_o $_b" ;; esac
+        done
+    done
+    printf '%s\n' "${_o# }"
+}
+
+# same_components <base names> <version>: exactly the installed packages
+same_components() {
+    for _i in $INSTALLED; do
+        case " $1 " in
+            *" ${_i}_$2_"*) ;;
+            *) refuse "the bundle has no $_i at $2 (every installed ctrl-exec package must be in it)" ;;
+        esac
+    done
+    for _b in $1; do
+        case " $INSTALLED " in
+            *" ${_b%%_*} "*) ;;
+            *) refuse "$_b: ${_b%%_*} is not installed here (self-upgrade never adds a component)" ;;
+        esac
+    done
+}
+
+# check_deps: an offline simulation of the install. Anything it would fetch
+# (a package not in the bundle) or remove is refused: self-upgrade never downloads.
+check_deps() {
+    _dg=""
+    [ "$DIRECTION" = downgrade ] && _dg=--allow-downgrades
+    _files=""
+    for _b in $TARGET; do _files="$_files $RUN/pkg/$_b"; done
+    # shellcheck disable=SC2086  # _files and _dg are lists of words by design
+    if ! apt-get install --simulate --no-download $_dg \
+            -o Debug::NoLocking=1 -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+            $_files > "$RUN/simulate" 2>&1; then
+        refuse "the install would fail: $(grep -E '^(E:|  )' "$RUN/simulate" | head -n 3 | tr '\n' ' ')"
+    fi
+    _names=""
+    for _b in $TARGET; do _names="$_names ${_b%%_*}"; done
+    while read -r _w _p _rest; do
+        case "$_w" in
+            Inst) case " $_names " in
+                      *" $_p "*) ;;
+                      *) refuse "dependency $_p would need a download (self-upgrade never downloads)" ;;
+                  esac ;;
+            Remv) refuse "the install would remove $_p" ;;
+        esac
+    done < "$RUN/simulate"
+}
+
+# kept_version: the version of a complete rollback set in kept/, or nothing
+kept_version() {
+    _kv=""
+    for _i in $INSTALLED; do
+        _f=""
+        for _k in "$DIR/kept/${_i}"_*.deb; do
+            [ -f "$_k" ] && _f=$_k
+        done
+        [ -n "$_f" ] || return 0
+        _v=$(dpkg-deb -f "$_f" Version 2>/dev/null)
+        [ -z "$_kv" ] || [ "$_kv" = "$_v" ] || return 0
+        _kv=$_v
+    done
+    printf '%s\n' "$_kv"
+}
+
+check_rollback() {
+    KEPT=$(kept_version)
+    if [ -n "$KEPT" ] && dpkg --compare-versions "$KEPT" eq "$FROM"; then
+        ROLLBACK=kept
+    elif [ -n "$SEED" ]; then
+        ROLLBACK=bundle
+    elif [ -n "$NO_ROLLBACK" ]; then
+        ROLLBACK=none
+    else
+        refuse "no rollback set is kept for the installed $FROM: add its packages to the bundle, or pass --no-rollback"
+    fi
+}
+
+# avail_kb <path>: free KiB on the filesystem holding path
+avail_kb() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
+
+check_space() {
+    _isz=0
+    for _b in $TARGET; do
+        _s=$(dpkg-deb -f "$RUN/pkg/$_b" Installed-Size 2>/dev/null)
+        case "$_s" in ''|*[!0-9]*) _s=0 ;; esac
+        _isz=$((_isz + _s))
+    done
+    _bkb=$(( ($(wc -c < "$ARCHIVE") + 1023) / 1024 ))
+    NEED_KB=$((2 * _isz + _bkb))
+    SPACE=""
+    for _fs in "$R/usr" "$R/var/lib/dpkg" "$DIR"; do
+        [ -e "$_fs" ] || continue
+        _av=$(avail_kb "$_fs")
+        case "$_av" in ''|*[!0-9]*) refuse "cannot read the free space of $_fs" ;; esac
+        [ "$_av" -ge "$NEED_KB" ] \
+            || refuse "not enough space on $_fs: $_av KiB free, $NEED_KB KiB needed"
+        SPACE="$SPACE ${_fs#"$R"}=${_av}KiB"
+    done
+}
+
+active_services() {
+    _as=""
+    for _s in $SERVICES; do
+        systemctl is-active --quiet "$_s.service" 2>/dev/null && _as="$_as $_s"
+    done
+    printf '%s\n' "${_as# }"
+}
+
+unit_command() {
+    printf 'systemd-run --unit=%s%s --collect --quiet --property=RuntimeMaxSec=900 /bin/sh %s/runs/%s/stage2 %s\n' \
+        "$UNIT_PREFIX" "$ID" "${DIR#"$R"}" "$ID" "$ID"
+}
+
+print_preview() {
+    echo "PREVIEW - nothing changed"
+    for _b in $TARGET; do
+        echo "package ${_b%%_*}: $FROM -> $TO, sha256 matched"
+    done
+    echo "direction: $DIRECTION"
+    _act=$(active_services)
+    echo "restarts: ${_act:-none} (the active ones of ctrl-exec-executor, ctrl-exec-agent, ctrl-exec-api)"
+    echo "interrupts: no runs in flight"
+    case "$ROLLBACK" in
+        kept)   echo "rollback: the kept set ($FROM)" ;;
+        bundle) echo "rollback: from the bundle ($FROM), kept on start" ;;
+        none)   echo "rollback: none (--no-rollback)" ;;
+    esac
+    echo "space:${SPACE}; needed ${NEED_KB}KiB"
+    echo "unit: $(unit_command)"
+}
+
+cmd_upgrade() {
+    FILE=""; SHA_LIST=""; ALLOW_DOWNGRADE=""; NO_ROLLBACK=""; PREVIEW=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --file)   if [ $# -lt 2 ] || [ -n "$FILE" ]; then usage "--file takes one name"; fi
+                      FILE=$2; shift 2 ;;
+            --sha256) if [ $# -lt 2 ] || [ -n "$SHA_LIST" ]; then usage "--sha256 takes one list"; fi
+                      SHA_LIST=$(printf '%s' "$2" | tr 'A-F' 'a-f'); shift 2 ;;
+            --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
+            --no-rollback)     NO_ROLLBACK=1; shift ;;
+            --preview)         PREVIEW=1; shift ;;
+            *) usage "unknown argument: $1" ;;
+        esac
+    done
+    [ -n "$FILE" ] || usage "--file is required"
+    [ -n "$SHA_LIST" ] || usage "--sha256 is required"
+    case "$FILE" in .*|*[!A-Za-z0-9._+-]*) usage "--file names a file in incoming/ by its base name" ;; esac
+    for _h in $(echo "$SHA_LIST" | tr ',' ' '); do
+        case "$_h" in *[!0-9a-f]*) usage "--sha256: not a sha256: $_h" ;; esac
+        [ ${#_h} -eq 64 ] || usage "--sha256: not a sha256: $_h"
+    done
+    case "$SHA_LIST" in ,*|*,|*,,*) usage "--sha256: empty value in the list" ;; esac
+
+    preflight
+    check_lock
+    ARCHIVE=$DIR/incoming/$FILE
+    if [ ! -f "$ARCHIVE" ] || [ -L "$ARCHIVE" ]; then
+        leave 4 "no archive $FILE in $DIR/incoming"
+    fi
+
+    ID=$(new_id)
+    is_hex16 "$ID" || leave 1 "cannot make a run id"
+    RUN=$DIR/runs/$ID
+    mkdir "$RUN" || leave 1 "cannot write $DIR/runs"
+
+    check_archive "$ARCHIVE"
+    check_sha256
+    check_metadata
+    check_set
+    check_deps
+    check_rollback
+    check_space
+    _inflight=$(runs_in_flight "$EXEC_PID")
+    [ "$_inflight" -eq 0 ] \
+        || refuse "$_inflight other run(s) in flight on this agent: the executor restart would end them; retry when they have finished"
+
+    if [ -n "$PREVIEW" ]; then
+        print_preview
+        log info "preview of $FROM -> $TO ($FILE): nothing changed"
+        drop_run
+        exit 10
+    fi
+
+    # From here the run is real: take the lock, keep the rollback set, start
+    # the unit.
+    if ! ( set -C; printf '%s\n' "$ID" > "$DIR/lock" ) 2>/dev/null; then
+        refuse "another upgrade took the lock (id $(cat "$DIR/lock" 2>/dev/null))"
+    fi
+    RUN_KEEP=1
+    _pkgnames=""
+    for _b in $TARGET; do _pkgnames="$_pkgnames,${_b%%_*}"; done
+    {
+        echo "id=$ID"
+        echo "from=$FROM"
+        echo "to=$TO"
+        echo "direction=$DIRECTION"
+        echo "packages=${_pkgnames#,}"
+        echo "files=$TARGET"
+        echo "rollback=$ROLLBACK"
+        echo "archive=$FILE"
+    } > "$RUN/plan"
+    {
+        echo "id=$ID"
+        echo "state=pending"
+        echo "from=$FROM"
+        echo "to=$TO"
+        echo "packages=${_pkgnames#,}"
+        echo "rollback=$ROLLBACK"
+        echo "started=$(now)"
+    } > "$RUN/status"
+    if ! cp -- "$0" "$RUN/stage2"; then
+        start_failed "cannot copy the stage-2 code"
+    fi
+    if [ "$ROLLBACK" = bundle ]; then
+        rm -f -- "$DIR"/kept/*.deb
+        for _b in $SEED; do
+            mv -f -- "$RUN/pkg/$_b" "$DIR/kept/$_b" || start_failed "cannot keep the rollback set"
+        done
+        log info "run $ID: the bundle's $FROM packages are now the kept rollback set"
+    fi
+    for _b in $SEED; do rm -f -- "$RUN/pkg/$_b"; done
+    if ! systemd-run --unit="$UNIT_PREFIX$ID" --collect --quiet --property=RuntimeMaxSec=900 \
+            /bin/sh "$DIR/runs/$ID/stage2" "$ID" >> "$RUN/log" 2>&1; then
+        start_failed "systemd-run could not start the upgrade unit"
+    fi
+    log notice "run $ID: upgrade $FROM -> $TO started ($UNIT_PREFIX$ID.service, rollback: $ROLLBACK)"
+    echo "id=$ID"
+    echo "state=pending"
+    echo "from=$FROM"
+    echo "to=$TO"
+    exit 0
+}
+
+# start_failed <reason>: after the lock was taken - record, free the lock, exit 1
+start_failed() {
+    kv_set "$RUN/status" state failed
+    kv_set "$RUN/status" reason "$1"
+    kv_set "$RUN/status" finished "$(now)"
+    rm -f -- "$DIR/lock"
+    leave 1 "could not start: $1 (id $ID)"
+}
+
+# --- status and show ---------------------------------------------------------------
+
+cmd_status() {
+    is_hex16 "$1" || usage "status takes a run id (16 hex digits)"
+    _sf=$DIR/runs/$1/status
+    if [ ! -f "$_sf" ]; then
+        echo "$TAG: unknown id $1" >&2
+        exit 4
+    fi
+    reconcile "$1"
+    cat -- "$_sf"
+    case "$(kv "$_sf" state)" in
+        failed|rolled-back|rollback-failed) exit 1 ;;
+    esac
+    exit 0
+}
+
+cmd_show() {
+    echo "installed:"
+    for _c in common agent dispatcher; do
+        _s=$(pkg_state "ctrl-exec-$_c")
+        [ "$_s" = absent ] || echo "  ctrl-exec-$_c ${_s#installed }"
+    done
+    echo "kept:"
+    _any=""
+    for _k in "$DIR"/kept/*.deb; do
+        [ -f "$_k" ] || continue
+        echo "  ${_k##*/}"
+        _any=1
+    done
+    [ -n "$_any" ] || echo "  none"
+    echo "lock: $(cat "$DIR/lock" 2>/dev/null || echo none)"
+    echo "runs (newest first, at most five):"
+    _n=0
+    _list=""
+    for _d in "$DIR"/runs/*/status; do
+        [ -f "$_d" ] || continue
+        _r=${_d%/status}; _r=${_r##*/}
+        is_hex16 "$_r" || continue
+        _list="$_list$(kv "$_d" started) $_r
+"
+    done
+    for _r in $(printf '%s' "$_list" | sort -rn | cut -d' ' -f2); do
+        reconcile "$_r"
+        _f=$DIR/runs/$_r/status
+        echo "  $_r $(kv "$_f" state) $(kv "$_f" from) -> $(kv "$_f" to) started=$(kv "$_f" started)"
+        _n=$((_n + 1))
+        [ "$_n" -ge 5 ] && break
+    done
+    [ "$_n" -gt 0 ] || echo "  none"
+    exit 0
+}
+
+# --- stage 2 -------------------------------------------------------------------------
+
+st() { kv_set "$RUN/status" "$1" "$2"; }
+
+set_state() {
+    st state "$1"
+    log info "run $ID: state $1"
+}
+
+finish() {
+    st finished "$(now)"
+    if [ "$(cat "$DIR/lock" 2>/dev/null)" = "$ID" ]; then rm -f -- "$DIR/lock"; fi
+    log notice "run $ID: $(kv "$RUN/status" state) ($(kv "$RUN/status" from) -> $(kv "$RUN/status" to))"
+    exit 0
+}
+
+pairing_files() {
+    printf 'cert %s\nkey %s\nca %s\nmap %s\n' \
+        "$(conf_value cert /etc/ctrl-exec-agent/agent.crt)" \
+        "$(conf_value key /etc/ctrl-exec-agent/agent.key)" \
+        "$(conf_value ca /etc/ctrl-exec-agent/ca.crt)" \
+        "$(conf_value trusted_dispatchers_path "$R/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers")"
+}
+
+# doctor_problems: the ids of the agent doctor's open problems, one line, or
+# "unreadable"
+doctor_problems() {
+    ctrl-exec-agent doctor --json 2>/dev/null | perl -MJSON::PP -0777 -ne '
+        my $d = eval { decode_json($_) };
+        if (!$d || ref $d->{findings} ne "ARRAY") { print "unreadable\n"; exit 0 }
+        my %p = map { $_->{check} => 1 }
+                grep { $_->{severity} eq "problem" && !$_->{fixed} } @{ $d->{findings} };
+        print join(" ", sort keys %p), "\n";' 2>/dev/null || echo unreadable
+}
+
+# The checks a health pass runs, each only when it passed before the install.
+CHECKS="executor listen selfcheck selfping"
+
+# run_check <executor|listen|selfcheck|selfping>
+run_check() {
+    case "$1" in
+        executor)  check_executor ;;
+        listen)    check_listen ;;
+        selfcheck) check_selfcheck ;;
+        selfping)  check_selfping ;;
+        *) return 1 ;;
+    esac
+}
+
+check_executor() {
+    _sock=$(conf_value executor_socket "")
+    if [ -z "$_sock" ] || [ ! -S "$_sock" ]; then
+        HWHY="executor: no socket ${_sock:-(executor_socket unset)}"
+        return 1
+    fi
+    _dp=$(doctor_problems)
+    case " $_dp " in
+        " unreadable ") HWHY="executor: doctor --json gave no report"; return 1 ;;
+        *" executor "*) HWHY="executor: doctor reports an executor problem"; return 1 ;;
+    esac
+    return 0
+}
+
+# listen: something is in LISTEN state on the agent's port (agent.conf 'port',
+# default 7443) in /proc/net/tcp or tcp6. self-ping proves more but can fail
+# for reasons of the host's auth hook; this proves the agent came up and
+# stayed up long enough to bind.
+check_listen() {
+    _port=$(conf_value port 7443)
+    case "$_port" in
+        ''|*[!0-9]*) HWHY="listen: agent.conf port '$_port' is not a number"; return 1 ;;
+    esac
+    _hex=$(printf '%04X' "$_port")
+    if cat "$PROC/net/tcp" "$PROC/net/tcp6" 2>/dev/null \
+        | awk -v p=":$_hex" '$4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }'; then
+        return 0
+    fi
+    HWHY="listen: nothing listens on the agent's port $_port"
+    return 1
+}
+
+check_selfcheck() {
+    ctrl-exec-agent self-check > /dev/null 2>&1 || { HWHY="self-check: ctrl-exec-agent self-check failed"; return 1; }
+}
+
+check_selfping() {
+    ctrl-exec-agent self-ping > /dev/null 2>&1 || { HWHY="self-ping: ctrl-exec-agent self-ping failed"; return 1; }
+}
+
+snapshot() {
+    _f=$RUN/before
+    : > "$_f"
+    for _i in $(echo "$PACKAGES" | tr ',' ' '); do
+        echo "version.$_i=$(pkg_state "$_i")" >> "$_f"
+    done
+    for _s in $SERVICES; do
+        if systemctl is-active --quiet "$_s.service" 2>/dev/null; then
+            echo "active.$_s=1" >> "$_f"
+            echo "pid.$_s=$(systemctl show -p MainPID --value "$_s.service" 2>/dev/null)" >> "$_f"
+        else
+            echo "active.$_s=0" >> "$_f"
+        fi
+    done
+    for _c in $CHECKS; do
+        if run_check "$_c"; then echo "check.$_c=pass" >> "$_f"; else echo "check.$_c=fail" >> "$_f"; fi
+    done
+    pairing_files | while read -r _k _p; do
+        echo "sha.$_k=$(sha256_of "$_p")" >> "$_f"
+    done
+    echo "doctor=$(doctor_problems)" >> "$_f"
+    log info "run $ID: snapshot taken"
+}
+
+# restart_once <service> <why>: restart a service the snapshot had active, at
+# most once per health_wait (RESTARTED lists them). The package's postinst
+# restarts only the services that are active, so one that is down after the
+# install (or after a rollback) is started here; one still on the pid it had
+# before was not restarted and would answer on the old code.
+restart_once() {
+    case " $RESTARTED " in *" $1 "*) return 1 ;; esac
+    log notice "run $ID: $1 $2; restarting it once"
+    systemctl restart "$1.service" >> "$RUN/log" 2>&1 || true
+    RESTARTED="$RESTARTED $1"
+    return 0
+}
+
+# health <version>: one pass of every check against the snapshot. Returns 0
+# when all pass; else sets HWHY to the failed check. A service restarted by
+# restart_once fails the pass, so the caller's next pass checks it again.
+health() {
+    HWHY=""
+    for _i in $(echo "$PACKAGES" | tr ',' ' '); do
+        _s=$(pkg_state "$_i")
+        [ "$_s" = "installed $1" ] || { HWHY="package: $_i is '$_s', not installed at $1"; return 1; }
+    done
+    # every lagging service is restarted in the same pass; the pass then fails
+    # with the first one's reason
+    _sfail=""
+    for _s in $SERVICES; do
+        [ "$(kv "$RUN/before" "active.$_s")" = 1 ] || continue
+        if ! systemctl is-active --quiet "$_s.service" 2>/dev/null; then
+            _why="services: $_s is not active"
+            restart_once "$_s" "is not active" || _why="services: $_s is not active (after a restart)"
+            [ -n "$_sfail" ] || _sfail=$_why
+            continue
+        fi
+        _p=$(systemctl show -p MainPID --value "$_s.service" 2>/dev/null)
+        if [ "$_p" = "$(kv "$RUN/before" "pid.$_s")" ]; then
+            _why="services: $_s was not restarted by the install"
+            restart_once "$_s" "has the pid it had before the install" \
+                || _why="services: $_s was not restarted (same pid after a restart)"
+            [ -n "$_sfail" ] || _sfail=$_why
+        fi
+    done
+    [ -z "$_sfail" ] || { HWHY=$_sfail; return 1; }
+    for _c in $CHECKS; do
+        [ "$(kv "$RUN/before" "check.$_c")" = pass ] || continue
+        run_check "$_c" || return 1
+    done
+    for _k in cert key ca map; do
+        _want=$(kv "$RUN/before" "sha.$_k")
+        _p=$(pairing_files | sed -n "s/^$_k //p")
+        [ "$(sha256_of "$_p")" = "$_want" ] \
+            || { HWHY="pairing: the agent's $_k ($_p) changed"; return 1; }
+    done
+    return 0
+}
+
+# service_pids: the main pids of the services active before, one line
+service_pids() {
+    for _s in $SERVICES; do
+        [ "$(kv "$RUN/before" "active.$_s")" = 1 ] || continue
+        printf '%s=%s ' "$_s" "$(systemctl show -p MainPID --value "$_s.service" 2>/dev/null)"
+    done
+}
+
+# health_wait <version>: health, retried for up to HEALTH_SECS. Passes only on
+# two passes in a row, HEALTH_INTERVAL apart, with the same main pids: a
+# service that systemd keeps restarting (one that exits after it starts) can
+# look active at any one moment.
+health_wait() {
+    RESTARTED=""
+    _last=""
+    _tries=$((HEALTH_SECS / HEALTH_INTERVAL + 1))
+    while :; do
+        if health "$1"; then
+            _now=$(service_pids)
+            [ -n "$_last" ] && [ "$_now" = "$_last" ] && return 0
+            [ -n "$_last" ] && HWHY="services: still restarting ($_last then $_now)"
+            _last=$_now
+        else
+            _last=""
+        fi
+        _tries=$((_tries - 1))
+        [ "$_tries" -gt 0 ] || break
+        sleep "$HEALTH_INTERVAL"
+    done
+    [ -n "$HWHY" ] || HWHY="services: not settled within ${HEALTH_SECS}s"
+    log warning "run $ID: health check failed: $HWHY"
+    return 1
+}
+
+notes() {
+    for _c in $CHECKS; do
+        [ "$(kv "$RUN/before" "check.$_c")" = fail ] \
+            && kv_add "$RUN/status" note "$_c failed before the install (not a rollback reason)"
+    done
+    _was=" $(kv "$RUN/before" doctor) "
+    for _p in $(doctor_problems); do
+        [ "$_p" = unreadable ] && continue
+        case "$_was" in *" $_p "*) ;; *) kv_add "$RUN/status" note "doctor: new problem '$_p'" ;; esac
+    done
+}
+
+# apt_install <downgrade flag or empty> <files...>
+# Offline by construction: apt-get is given an empty source list (an empty
+# file and directory in runs/<id>/apt), so it has nowhere to download from;
+# stage 1's simulation already refused anything it would fetch. Not
+# --no-download: apt 3.0 (Debian 13) fails on a local .deb with it ("Internal
+# Error, Pathname to install is not absolute").
+apt_install() {
+    _flag=$1; shift
+    log info "run $ID: apt-get install $*"
+    rm -rf -- "$RUN/apt"
+    mkdir -p "$RUN/apt/sources.list.d" && : > "$RUN/apt/sources.list" || return 1
+    # shellcheck disable=SC2086  # the flag is one word or none
+    DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+        apt-get install -y $_flag \
+        -o Dir::Etc::SourceList="$RUN/apt/sources.list" \
+        -o Dir::Etc::SourceParts="$RUN/apt/sources.list.d" \
+        -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold \
+        "$@" >> "$RUN/log" 2>&1
+    _rc=$?
+    rm -rf -- "$RUN/apt"
+    return "$_rc"
+}
+
+rollback() {
+    _why=$1
+    if [ "$ROLLBACK_SET" = none ]; then
+        st reason "$_why"
+        set_state failed
+        kv_add "$RUN/status" note "--no-rollback: the host is as the package manager left it"
+        finish
+    fi
+    set_state rolling-back
+    st reason "$_why"
+    _kfiles=""
+    for _i in $(echo "$PACKAGES" | tr ',' ' '); do
+        for _k in "$DIR/kept/${_i}_${FROM}_"*.deb; do
+            [ -f "$_k" ] && _kfiles="$_kfiles $_k"
+        done
+    done
+    _ok=""
+    # shellcheck disable=SC2086  # _kfiles is a list of paths without spaces
+    if [ -n "$_kfiles" ] && apt_install --allow-downgrades $_kfiles; then
+        health_wait "$FROM" && _ok=1
+    else
+        HWHY="the rollback install failed (see $RUN/log)"
+    fi
+    if [ -n "$_ok" ]; then
+        set_state rolled-back
+        finish
+    fi
+    st reason "$_why; rollback: $HWHY"
+    set_state rollback-failed
+    kv_add "$RUN/status" recovery "dpkg --configure -a"
+    kv_add "$RUN/status" recovery "apt-get install --allow-downgrades${_kfiles:- ${DIR#"$R"}/kept/*.deb}"
+    kv_add "$RUN/status" recovery "systemctl restart ctrl-exec-executor ctrl-exec-agent"
+    kv_add "$RUN/status" recovery "ctrl-exec-agent self-check && ctrl-exec-agent self-ping"
+    log err "run $ID: rollback failed; recover at the console: dpkg --configure -a; apt-get install --allow-downgrades ${_kfiles:-${DIR#"$R"}/kept/*.deb}; systemctl restart ctrl-exec-executor ctrl-exec-agent"
+    finish
+}
+
+stage2() {
+    [ $# -eq 1 ] && is_hex16 "$1" || exit 2
+    ID=$1
+    RUN=$DIR/runs/$ID
+    RUN_KEEP=1
+    [ -f "$RUN/plan" ] && [ -f "$RUN/status" ] || exit 1
+    if [ "$(cat "$DIR/lock" 2>/dev/null)" != "$ID" ]; then
+        log err "run $ID: stage 2 does not hold the lock; nothing done"
+        st reason "stage 2 did not hold the lock"
+        set_state failed
+        st finished "$(now)"
+        exit 1
+    fi
+    FROM=$(kv "$RUN/plan" from)
+    TO=$(kv "$RUN/plan" to)
+    PACKAGES=$(kv "$RUN/plan" packages)
+    ROLLBACK_SET=$(kv "$RUN/plan" rollback)
+    _flag=""
+    [ "$(kv "$RUN/plan" direction)" = downgrade ] && _flag=--allow-downgrades
+    _files=""
+    for _b in $(kv "$RUN/plan" files); do _files="$_files $RUN/pkg/$_b"; done
+
+    # Let the stage-1 reply reach the caller before the executor restarts.
+    sleep "$WAIT"
+    snapshot
+    set_state installing
+    # shellcheck disable=SC2086  # _files is a list of paths without spaces
+    if ! apt_install "$_flag" $_files; then
+        rollback "install: apt-get install failed (see $RUN/log)"
+    fi
+    set_state checking
+    if ! health_wait "$TO"; then
+        rollback "$HWHY"
+    fi
+    notes
+    # The new rollback set is what is now installed.
+    rm -f -- "$DIR"/kept/*.deb
+    for _b in $(kv "$RUN/plan" files); do
+        mv -f -- "$RUN/pkg/$_b" "$DIR/kept/$_b"
+    done
+    rm -rf -- "$RUN/pkg"
+    set_state "done"
+    finish
+}
+
+# --- main ---------------------------------------------------------------------------
+
+# Stage 2 is this file run as runs/<id>/stage2 (it always exits).
+if [ "${0##*/}" = stage2 ]; then
+    stage2 "$@"
+fi
+
+[ $# -ge 1 ] || usage
+for _a in "$@"; do
+    case "$_a" in
+        ''|*[!A-Za-z0-9_.,:=@+-]*) usage "argument not allowed (plain tokens only): $_a" ;;
+    esac
+done
+_cmd=$1; shift
+case "$_cmd" in
+    upgrade) cmd_upgrade "$@" ;;
+    status)  [ $# -eq 1 ] || usage "status takes one id"; cmd_status "$1" ;;
+    show)    [ $# -eq 0 ] || usage "show takes no argument"; cmd_show ;;
+    *)       usage "unknown command: $_cmd" ;;
+esac

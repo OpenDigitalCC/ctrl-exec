@@ -71,6 +71,19 @@ case "$1" in
             chmod 755 /opt/ctrl-exec-scripts
             chown root:root /opt/ctrl-exec-scripts
         fi
+        # Self-upgrade directory (T-131): root only, created empty. Nothing
+        # uses it until the operator enables ctrl-exec-self-upgrade (its
+        # scripts.conf entry and root profile, INSTALL.md). An existing
+        # directory is left as it is.
+        for d in /var/lib/ctrl-exec-upgrade /var/lib/ctrl-exec-upgrade/incoming \
+                 /var/lib/ctrl-exec-upgrade/kept /var/lib/ctrl-exec-upgrade/runs; do
+            if [ ! -d "$d" ]; then
+                mkdir -p "$d"
+                chmod 700 "$d"
+                chown root:root "$d"
+            fi
+        done
+
         # Demonstrator script (disabled in scripts.conf by default).
         cp /usr/share/ctrl-exec/examples/ctrl-exec-demonstrator.sh \
            /opt/ctrl-exec-scripts/ctrl-exec-demonstrator.sh

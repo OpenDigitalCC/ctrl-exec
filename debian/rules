@@ -48,6 +48,10 @@ override_dh_auto_install:
 	# Makefile; install the root daemon to /usr/sbin.
 	install -d debian/tmp/usr/sbin
 	install -m755 src/ctrl-exec-executor debian/tmp/usr/sbin/ctrl-exec-executor
+	# Self-upgrade (T-131, agent package). Shipped but never enabled: the
+	# operator adds its scripts.conf entry and root profile by hand.
+	install -d debian/tmp/usr/lib/ctrl-exec
+	install -m755 libexec/ctrl-exec-self-upgrade debian/tmp/usr/lib/ctrl-exec/ctrl-exec-self-upgrade
 	# Bash completion (lazily loaded by command name; the short names ced and
 	# cea are links, see debian/*.links).
 	install -d debian/tmp/usr/share/bash-completion/completions
