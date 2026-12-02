@@ -5,6 +5,8 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.18 — (unreleased)
+
 ## 0.14.17 — upgrading an agent through ctrl-exec
 
 Upgrading from 0.14.16: nothing to do; the new upgrade script stays disabled until an operator enables it.
