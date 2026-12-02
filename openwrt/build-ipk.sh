@@ -23,6 +23,7 @@
 #   /usr/sbin/ctrl-exec-executor               the privileged executor (static)
 #   /usr/lib/ctrl-exec/                        the Exec:: library, VERSION and
 #                                              the JSON shim (JSON -> JSON::PP)
+#   /usr/lib/ctrl-exec/ctrl-exec-self-upgrade  self-upgrade (T-131; not enabled)
 #   /usr/share/ctrl-exec/examples/             example configs (postinst seeds
 #                                              /etc/ctrl-exec-agent from them)
 #   /usr/share/ctrl-exec/sbom-*.json           CycloneDX SBOMs, as in the .debs
@@ -116,6 +117,9 @@ cp "$W/exe/ctrl-exec-executor" "$R/usr/sbin/ctrl-exec-executor"
 
 cp -R "$REPO/lib/." "$R/usr/lib/ctrl-exec/"
 printf '%s\n' "$version" > "$R/usr/lib/ctrl-exec/VERSION"
+# The self-upgrade script (T-131), as in the agent .deb; never enabled by the
+# package (no scripts.conf entry).
+cp "$REPO/libexec/ctrl-exec-self-upgrade" "$R/usr/lib/ctrl-exec/ctrl-exec-self-upgrade"
 cp "$HERE/JSON.pm" "$R/usr/lib/ctrl-exec/JSON.pm"
 
 for f in agent.conf.example scripts.conf.example auth-hook-args.example \
@@ -139,6 +143,7 @@ cp "$HERE/keep.d" "$R/lib/upgrade/keep.d/$PKG"
 find "$R" -type d -exec chmod 0755 {} +
 find "$R" -type f -exec chmod 0644 {} +
 chmod 0755 "$R/usr/bin/ctrl-exec-agent" "$R/usr/sbin/ctrl-exec-executor" \
+    "$R/usr/lib/ctrl-exec/ctrl-exec-self-upgrade" \
     "$R/etc/init.d/ctrl-exec-agent" "$R/etc/init.d/ctrl-exec-executor" \
     "$R/etc/uci-defaults/99-ctrl-exec-agent" \
     "$R/usr/share/ctrl-exec/examples/auth-hook-args.example" \

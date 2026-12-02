@@ -30,6 +30,20 @@ package SelfUpgradeRig;
 #   sim-rc                     apt-get --simulate exit status
 # $rig->{r}/proc/net/tcp is rewritten by the stubs: a LISTEN line on 7443 while
 # the agent service is active and its version has no nolisten- flag.
+#
+# OpenWrt (T-131 phase 2): new(os => 'openwrt', pm => 'opkg'|'apk') makes the
+# root an OpenWrt one (etc/openwrt_release, the upgrade directory
+# etc/ctrl-exec-upgrade, procd init scripts in etc/init.d) with stubs for
+# ubus (procd's service list/add/delete, from the svc/ files and the units
+# below), and opkg or apk. An .ipk is a real one (a gzip tar holding
+# control.tar.gz); an .apk is a text file holding what `apk adbdump` prints
+# for it, which the apk stub's adbdump prints back. More state files:
+#   installed/perl, installed/openssl-util   the dependencies (installed by default)
+#   ubus-down                  ubus cannot connect
+#   ubus-add-fail              ubus call service add fails
+#   unit-exec                  service add runs the instance's command at once
+#   unit-<id>.done             the procd instance of that run exists, not running
+#   opkg-no-downgrade-flag     (recorded) opkg refused a downgrade without the flag
 use strict;
 use warnings;
 use File::Temp qw(tempdir);
@@ -218,22 +232,255 @@ fi
 exec /bin/df "$@"
 SH
 
+$STUB{ubus} = <<'SH';
+#!/bin/sh
+echo "ubus $*" >> "$STUB_S/calls"
+[ -f "$STUB_S/ubus-down" ] && { echo "Failed to connect to ubus" >&2; exit 4; }
+case "$1 ${2:-}" in
+    "list service") echo service; exit 0 ;;
+    "call service") ;;
+    *) exit 1 ;;
+esac
+name=$(printf '%s' "${4:-}" | sed -n 's/^{"name":"\([^"]*\)".*/\1/p')
+T=$(printf '\t')
+case "$3" in
+    list)
+        echo "{"
+        if [ "$name" = ctrl-exec-self-upgrade ]; then
+            any=""
+            for f in "$STUB_S"/unit-*.active "$STUB_S"/unit-*.done; do
+                [ -f "$f" ] && any=1
+            done
+            if [ -n "$any" ]; then
+                echo "$T\"$name\": {"
+                echo "$T$T\"instances\": {"
+                sep=""
+                for f in "$STUB_S"/unit-*.active "$STUB_S"/unit-*.done; do
+                    [ -f "$f" ] || continue
+                    i=${f##*/unit-}; i=${i%.*}
+                    [ -n "$sep" ] && echo "$T$T$T},"
+                    echo "$T$T$T\"$i\": {"
+                    case "$f" in
+                        *.active) echo "$T$T$T$T\"running\": true,"; echo "$T$T$T$T\"pid\": 4242," ;;
+                        *)        echo "$T$T$T$T\"running\": false,"; echo "$T$T$T$T\"exit_code\": 0," ;;
+                    esac
+                    echo "$T$T$T$T\"command\": ["
+                    echo "$T$T$T$T$T\"/bin/sh\","
+                    echo "$T$T$T$T$T\"x/stage2\""
+                    echo "$T$T$T$T],"
+                    echo "$T$T$T$T\"term_timeout\": 5"
+                    sep=1
+                done
+                [ -n "$sep" ] && echo "$T$T$T}"
+                echo "$T$T}"
+                echo "$T}"
+            fi
+        elif [ -n "$name" ]; then
+            v=$(cat "$STUB_S/installed/ctrl-exec-agent" 2>/dev/null)
+            if [ "$name" = ctrl-exec-agent ] && [ -f "$STUB_S/flap-$v" ]; then
+                p=$(cat "$STUB_S/svc/$name.pid" 2>/dev/null || echo 1000)
+                echo $((p + 1)) > "$STUB_S/svc/$name.pid"
+            fi
+            echo "$T\"$name\": {"
+            echo "$T$T\"instances\": {"
+            echo "$T$T$T\"instance1\": {"
+            if [ -f "$STUB_S/svc/$name.active" ]; then
+                echo "$T$T$T$T\"running\": true,"
+                echo "$T$T$T$T\"pid\": $(cat "$STUB_S/svc/$name.pid"),"
+            else
+                echo "$T$T$T$T\"running\": false,"
+            fi
+            echo "$T$T$T$T\"command\": ["
+            echo "$T$T$T$T$T\"/usr/bin/$name\""
+            echo "$T$T$T$T],"
+            echo "$T$T$T$T\"respawn\": {"
+            echo "$T$T$T$T$T\"threshold\": 3600,"
+            echo "$T$T$T$T$T\"retry\": 0"
+            echo "$T$T$T$T}"
+            echo "$T$T$T}"
+            echo "$T$T},"
+            echo "$T$T\"triggers\": ["
+            echo "$T$T]"
+            echo "$T}"
+        fi
+        echo "}" ;;
+    add)
+        [ -f "$STUB_S/ubus-add-fail" ] && { echo "Command failed: Invalid argument" >&2; exit 2; }
+        id=$(printf '%s' "$4" | sed -n 's/.*"instances":{"\([0-9a-f]*\)".*/\1/p')
+        cmd=$(printf '%s' "$4" | sed -n 's/.*"command":\["\/bin\/sh","\([^"]*\)","\([0-9a-f]*\)"\].*/\1 \2/p')
+        touch "$STUB_S/unit-$id.active"
+        if [ -f "$STUB_S/unit-exec" ]; then
+            # shellcheck disable=SC2086
+            /bin/sh $cmd > /dev/null 2>&1
+            mv "$STUB_S/unit-$id.active" "$STUB_S/unit-$id.done"
+        fi ;;
+    delete)
+        rm -f "$STUB_S"/unit-*.done ;;
+    *) exit 1 ;;
+esac
+exit 0
+SH
+
+# The install's effect on the services, as the OpenWrt package's prerm and
+# postinst have it: the active ones stopped and started (a new pid).
+my $OWRT_RESTART = <<'SH';
+[ -f "$STUB_S/no-restart" ] || for s in ctrl-exec-executor ctrl-exec-agent; do
+    [ -f "$STUB_S/svc/$s.active" ] && sh "$STUB_ROOT/etc/init.d/$s" restart
+done
+nv=$(cat "$STUB_S/installed/ctrl-exec-agent" 2>/dev/null)
+echo "  sl  local_address rem_address   st" > "$STUB_PROC/net/tcp"
+if [ -f "$STUB_S/svc/ctrl-exec-agent.active" ] && [ ! -f "$STUB_S/nolisten-$nv" ]; then
+    echo "   0: 00000000:1D13 00000000:0000 0A" >> "$STUB_PROC/net/tcp"
+fi
+SH
+
+$STUB{opkg} = <<'SH' . $OWRT_RESTART . "exit 0\n";
+#!/bin/sh
+echo "opkg $*" >> "$STUB_S/calls"
+cmp() { # dpkg's order for opkg's operators
+    case "$2" in '<<') o=lt ;; '>>') o=gt ;; '=') o=eq ;; '<=') o=le ;; '>=') o=ge ;; *) exit 255 ;; esac
+    /usr/bin/dpkg --compare-versions "$1" "$o" "$3"
+}
+case "$1" in
+    print-architecture) printf 'arch all 1\narch noarch 1\narch x86_64 10\n'; exit 0 ;;
+    compare-versions) cmp "$2" "$3" "$4"; exit $? ;;
+    status)
+        f=$STUB_S/installed/$2
+        [ -f "$f" ] || exit 0
+        st="install user installed"
+        [ -f "$f.status" ] && st=$(cat "$f.status")
+        printf 'Package: %s\nVersion: %s\nStatus: %s\nArchitecture: x86_64\n\n' "$2" "$(cat "$f")" "$st"
+        exit 0 ;;
+    install) ;;
+    *) exit 1 ;;
+esac
+shift
+force=""; pkgs=""
+for a; do
+    case "$a" in --force-downgrade) force=1 ;; *.ipk) pkgs="$pkgs $a" ;; esac
+done
+ctl() { tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control | sed -n "s/^$2: //p"; }
+for p in $pkgs; do
+    v=$(ctl "$p" Version)
+    if [ -f "$STUB_S/fail-install-$v" ]; then
+        echo " * pkg_run_script: package \"ctrl-exec-agent\" postinst script returned status 1."
+        exit 255
+    fi
+done
+for p in $pkgs; do
+    n=$(ctl "$p" Package); v=$(ctl "$p" Version)
+    cur=$(cat "$STUB_S/installed/$n" 2>/dev/null)
+    if [ -n "$cur" ] && [ -z "$force" ] && cmp "$v" '<<' "$cur"; then
+        # what opkg does: says so and exits 0
+        echo "Not downgrading package $n on root from $cur to $v."
+        touch "$STUB_S/opkg-no-downgrade-flag"
+        exit 0
+    fi
+    echo "$v" > "$STUB_S/installed/$n"
+    rm -f "$STUB_S/installed/$n.status"
+    [ -f "$STUB_S/change-cert-$v" ] && echo "changed by $v" > "$STUB_CERT"
+done
+SH
+
+$STUB{apk} = <<'SH' . $OWRT_RESTART . "exit 0\n";
+#!/bin/sh
+echo "apk $*" >> "$STUB_S/calls"
+field() { sed -n "s/^  $2: //p" "$1" | head -n 1; }
+case "$1" in
+    adbdump) cat "$2"; exit 0 ;;
+    info) [ "$2" = -e ] && [ -f "$STUB_S/installed/$3" ] && { echo "$3"; exit 0; }; exit 1 ;;
+    query) for p; do :; done
+           [ -f "$STUB_S/installed/$p" ] || exit 0
+           printf 'Name: %s\nVersion: %s\n' "$p" "$(cat "$STUB_S/installed/$p")"; exit 0 ;;
+    version) [ "$2" = -t ] || exit 1
+             if /usr/bin/dpkg --compare-versions "$3" lt "$4"; then echo '<'
+             elif /usr/bin/dpkg --compare-versions "$3" eq "$4"; then echo '='
+             else echo '>'; fi
+             exit 0 ;;
+    add) ;;
+    *) exit 1 ;;
+esac
+shift
+pkgs=""
+for a; do case "$a" in *.apk) pkgs="$pkgs $a" ;; esac; done
+for p in $pkgs; do
+    v=$(field "$p" version)
+    if [ -f "$STUB_S/fail-install-$v" ]; then
+        echo "ERROR: ctrl-exec-agent-$v: script exited with error 1"
+        exit 1
+    fi
+done
+for p in $pkgs; do
+    n=$(field "$p" name); v=$(field "$p" version)
+    echo "$v" > "$STUB_S/installed/$n"
+    [ -f "$STUB_S/change-cert-$v" ] && echo "changed by $v" > "$STUB_CERT"
+done
+SH
+
+# /etc/init.d/<service> for the OpenWrt root: restart (and start, stop) as
+# the systemctl stub does it
+my $INIT = <<'SH';
+#!/bin/sh
+u=${0##*/}
+echo "init.d/$u $*" >> "$STUB_S/calls"
+net_refresh() {
+    nv=$(cat "$STUB_S/installed/ctrl-exec-agent" 2>/dev/null)
+    echo "  sl  local_address rem_address   st" > "$STUB_PROC/net/tcp"
+    if [ -f "$STUB_S/svc/ctrl-exec-agent.active" ] && [ ! -f "$STUB_S/nolisten-$nv" ]; then
+        echo "   0: 00000000:1D13 00000000:0000 0A" >> "$STUB_PROC/net/tcp"
+    fi
+}
+case "$1" in
+    stop) rm -f "$STUB_S/svc/$u.active"; net_refresh; exit 0 ;;
+    start|restart)
+        v=$(cat "$STUB_S/installed/ctrl-exec-agent" 2>/dev/null)
+        if [ "$u" = ctrl-exec-agent ] && [ -f "$STUB_S/broken-$v" ]; then
+            rm -f "$STUB_S/svc/$u.active"
+            net_refresh
+            exit 1
+        fi
+        touch "$STUB_S/svc/$u.active"
+        p=$(cat "$STUB_S/svc/$u.pid" 2>/dev/null || echo 1000)
+        echo $((p + 1)) > "$STUB_S/svc/$u.pid"
+        net_refresh ;;
+    *) exit 1 ;;
+esac
+exit 0
+SH
+
 # new(%o): installed => { agent => '1.0.0', common => '1.0.0' } (default),
 # services => [ 'ctrl-exec-executor', 'ctrl-exec-agent' ] (active, default)
 sub new {
     my ($class, %o) = @_;
     my $t = tempdir(CLEANUP => 1);
+    my $os = $o{os} // 'debian';
+    my $pm = $os eq 'openwrt' ? ($o{pm} // 'opkg') : 'deb';
     my $self = bless { t => $t, r => "$t/root", s => "$t/state", bin => "$t/bin",
-                       debs => "$t/debs" }, $class;
+                       debs => "$t/debs", os => $os, pm => $pm }, $class;
     my ($r, $s) = @$self{qw(r s)};
     make_path("$s/installed", "$s/svc", $self->{bin}, $self->{debs},
-              "$r/run/systemd/system", "$r/etc/ctrl-exec-agent",
-              "$r/var/lib/ctrl-exec-agent", "$r/proc/net");
+              "$r/etc/ctrl-exec-agent", "$r/var/lib/ctrl-exec-agent", "$r/proc/net");
+    # opkg and apk are stubbed only on an OpenWrt root with that package manager
     for my $name (keys %STUB) {
+        next if $name eq 'opkg' && $pm ne 'opkg';
+        next if $name eq 'apk' && $pm ne 'apk';
         spew("$self->{bin}/$name", $STUB{$name});
         chmod 0755, "$self->{bin}/$name";
     }
-    $self->{dir} = "$r/var/lib/ctrl-exec-upgrade";
+    if ($os eq 'openwrt') {
+        make_path("$r/etc/init.d", "$r/etc/apk", "$r/usr");
+        spew("$r/etc/openwrt_release", "DISTRIB_ID='OpenWrt'\n");
+        spew("$r/etc/apk/arch", "x86_64\n") if $pm eq 'apk';
+        for my $svc (qw(ctrl-exec-agent ctrl-exec-executor)) {
+            spew("$r/etc/init.d/$svc", $INIT);
+            chmod 0755, "$r/etc/init.d/$svc";
+        }
+        $self->{dir} = "$r/etc/ctrl-exec-upgrade";
+        $self->install_state($_, '1') for @{ $o{deps} // [qw(perl openssl-util)] };
+    } else {
+        make_path("$r/run/systemd/system");
+        $self->{dir} = "$r/var/lib/ctrl-exec-upgrade";
+    }
     make_path("$self->{dir}/incoming", "$self->{dir}/kept", "$self->{dir}/runs");
     chmod 0700, $self->{dir};
 
@@ -256,7 +503,7 @@ sub new {
     $self->proc_entry($$, 'perl', 100);
     $self->proc_entry(100, 'ctrl-exec-execu', 1);
 
-    my $inst = $o{installed} // { agent => '1.0.0', common => '1.0.0' };
+    my $inst = $o{installed} // ($os eq 'openwrt' ? { agent => '1.0.0' } : { agent => '1.0.0', common => '1.0.0' });
     $self->install_state("ctrl-exec-$_", $inst->{$_}) for keys %$inst;
     my $pid = 500;
     for my $svc (@{ $o{services} // [qw(ctrl-exec-executor ctrl-exec-agent)] }) {
@@ -321,6 +568,68 @@ sub deb {
     return $out;
 }
 
+# ipk(<version>, %o): a real ctrl-exec-agent .ipk (gzip tar of debian-binary,
+# data.tar.gz, control.tar.gz). o{package}, o{control_version},
+# o{control_arch}, o{depends}, o{size} (Installed-Size, bytes), o{arch}.
+sub ipk {
+    my ($self, $ver, %o) = @_;
+    my $arch = $o{arch} // 'x86_64';
+    my $name = $o{file} // "ctrl-exec-agent_${ver}_${arch}.ipk";
+    my $dir = %o ? "$self->{debs}/v" . ++$self->{variants} : $self->{debs};
+    make_path($dir);
+    my $out = "$dir/$name";
+    return $out if -f $out;
+    my $tree = "$dir/build-$name";
+    make_path("$tree/c", "$tree/d/usr/share/x", "$tree/o");
+    spew("$tree/d/usr/share/x/agent", "agent $ver " . ($o{salt} // '') . "\n");
+    spew("$tree/c/control", join '',
+         "Package: " . ($o{package} // 'ctrl-exec-agent') . "\n",
+         "Version: " . ($o{control_version} // $ver) . "\n",
+         "Depends: " . ($o{depends} // 'perl, openssl-util') . "\n",
+         "Architecture: " . ($o{control_arch} // $arch) . "\n",
+         "Installed-Size: " . ($o{size} // 102400) . "\n",
+         "Description: test package\n");
+    spew("$tree/o/debian-binary", "2.0\n");
+    system('tar', '-czf', "$tree/o/control.tar.gz", '-C', "$tree/c", './control') == 0 or die;
+    system('tar', '-czf', "$tree/o/data.tar.gz", '-C', "$tree/d", './usr') == 0 or die;
+    system('tar', '-czf', $out, '-C', "$tree/o", './debian-binary', './data.tar.gz', './control.tar.gz') == 0 or die;
+    return $out;
+}
+
+# apkfile(<version>, %o): a stand-in .apk: the text `apk adbdump` prints for
+# one (the apk stub's adbdump prints it back). Options as ipk().
+sub apkfile {
+    my ($self, $ver, %o) = @_;
+    my $arch = $o{arch} // 'x86_64';
+    my $name = $o{file} // "ctrl-exec-agent_${ver}_${arch}.apk";
+    my $dir = %o ? "$self->{debs}/v" . ++$self->{variants} : $self->{debs};
+    make_path($dir);
+    my $out = "$dir/$name";
+    return $out if -f $out;
+    my @deps = split /,\s*/, ($o{depends} // 'perl, openssl-util');
+    spew($out, join '',
+         "#%SCHEMA: 676B6370\n# ADB block, size: 100, compat: 0, ver: 0\ninfo:\n",
+         "  name: " . ($o{package} // 'ctrl-exec-agent') . "\n",
+         "  version: " . ($o{control_version} // $ver) . "\n",
+         "  hashes: 087db8dd5cd713638a4f0e6fbeb5414c3ae6b4fe\n",
+         "  description: test package\n",
+         "  arch: " . ($o{control_arch} // $arch) . "\n",
+         "  installed-size: " . ($o{size} // 102400) . "\n",
+         "  depends: # " . scalar(@deps) . " items\n",
+         (map { "    - $_\n" } @deps),
+         "paths: # 1 items\n  - acl:\n      mode: 0755\n",
+         "# " . ($o{salt} // '') . "\n");
+    return $out;
+}
+
+# pkg(<component>, <version>, %o): the host's package format
+sub pkg {
+    my ($self, $comp, $ver, %o) = @_;
+    return $self->deb($comp, $ver, %o) if $self->{pm} eq 'deb';
+    return $self->ipk($ver, %o) if $self->{pm} eq 'opkg';
+    return $self->apkfile($ver, %o);
+}
+
 sub sha { my ($self, $f) = @_; my $o = `sha256sum '$f'`; return substr($o, 0, 64) }
 
 # bundle(<name>, [<deb paths>], %o): a gzip tar in incoming/; o{top} puts the
@@ -360,6 +669,7 @@ sub run_as {
         $ENV{CTRL_EXEC_UPGRADE_WAIT} = 0;
         $ENV{CTRL_EXEC_UPGRADE_HEALTH_SECS} = 10;
         $ENV{STUB_S} = $self->{s};
+        $ENV{STUB_ROOT} = $self->{r};
         $ENV{STUB_PROC} = "$self->{r}/proc";
         $ENV{STUB_CERT} = "$self->{r}/etc/ctrl-exec-agent/agent.crt";
         exec('/bin/sh', $script, @args) or POSIX::_exit(127);
@@ -389,6 +699,12 @@ sub status_kv {
 # installed version's as the rollback seed. Returns (name, sha256 list).
 sub std_bundle {
     my ($self, $name, $to, %o) = @_;
+    if ($self->{os} eq 'openwrt') {
+        my @p = ($self->pkg('agent', $to));
+        push @p, $self->pkg('agent', $o{seed}) if $o{seed};
+        $self->bundle($name, \@p, %{ $o{bundle} // {} });
+        return ($name, join(',', map { $self->sha($_) } @p));
+    }
     my @debs = ($self->deb('common', $to), $self->deb('agent', $to));
     push @debs, $self->deb('common', $o{seed}), $self->deb('agent', $o{seed}) if $o{seed};
     $self->bundle($name, \@debs, %{ $o{bundle} // {} });
@@ -398,6 +714,10 @@ sub std_bundle {
 # keep(<version>): a complete rollback set for <version> in kept/
 sub keep {
     my ($self, $ver) = @_;
+    if ($self->{os} eq 'openwrt') {
+        system('cp', $self->pkg('agent', $ver), "$self->{dir}/kept/") == 0 or die;
+        return;
+    }
     for my $c (qw(common agent)) {
         system('cp', $self->deb($c, $ver), "$self->{dir}/kept/") == 0 or die;
     }

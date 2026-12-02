@@ -77,6 +77,19 @@ if [ ! -d "$SCRIPTS_DIR" ]; then
     chmod 755 "$SCRIPTS_DIR"
     chown root:root "$SCRIPTS_DIR"
 fi
+# The self-upgrade directory (T-131), empty, root:root 0700: on flash, because
+# /var is RAM and a rollback set must survive a reboot. ctrl-exec-self-upgrade
+# is not enabled by the package; this is where it keeps its packages and runs
+# once the operator enables it. An existing directory is left alone.
+for d in /etc/ctrl-exec-upgrade /etc/ctrl-exec-upgrade/incoming \
+         /etc/ctrl-exec-upgrade/kept /etc/ctrl-exec-upgrade/runs; do
+    if [ ! -d "$d" ]; then
+        mkdir -p "$d"
+        chmod 700 "$d"
+        chown root:root "$d"
+    fi
+done
+
 # Demonstrator script (disabled in scripts.conf by default; needs bash).
 cp "$EXAMPLES/ctrl-exec-demonstrator.sh" "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
 chmod 755 "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
