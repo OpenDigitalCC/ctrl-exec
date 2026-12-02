@@ -5,6 +5,8 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.17 — (unreleased)
+
 ## 0.14.16 — async runs under privilege separation
 
 Upgrading from 0.14.15: nothing to do; the package restarts the executor. Until it has restarted, async runs on that host are refused with a reason.
