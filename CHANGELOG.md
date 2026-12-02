@@ -5,7 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.17 — (unreleased)
+## 0.14.17 — upgrading an agent through ctrl-exec
+
+Upgrading from 0.14.16: nothing to do; the new upgrade script stays disabled until an operator enables it.
 
 - **Added** upgrading a Debian agent through ctrl-exec, with no SSH: `ctrl-exec-self-upgrade`, shipped in the agent package and enabled only by the operator (one `scripts.conf` line and a root profile), checks the delivered packages against the release's sha256 list and hands the install to a systemd unit that survives the agent's restart, checks the host afterwards and rolls back to the kept previous version when a check fails; `status` reads the result. `--preview` shows the plan. Refused while other runs are in flight, for a downgrade unless asked for, and without a rollback set unless asked for. The release publishes a `.sha256` beside each `.deb`. Existing hosts see only a new, empty `/var/lib/ctrl-exec-upgrade`. (T-131)
 
