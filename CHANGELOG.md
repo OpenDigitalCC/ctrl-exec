@@ -11,6 +11,7 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 - **Fixed** an OpenWrt self-upgrade rollback after a failed postinst could let opkg remove an auto-installed dependency of the agent (`perl-net-ssleay`), leaving an agent that cannot start; the half-configured package is now flagged installed before the install, and every dependency is checked after the install and the rollback, with the missing ones named in the reason and the recovery. (T-131)
 - **Fixed** `doctor`, `self-check` and `self-ping` checked that the agent runs by connecting to its port and closing; each counted as a failed handshake from 127.0.0.1, so a few of them got loopback rate-blocked for an hour and `self-ping` then failed on a healthy agent. The check now reads `/proc/net/tcp` and makes no connection. (T-131)
 - **Fixed** the OpenWrt package's JSON module had no `JSON->new`, so `ctrl-exec-agent doctor --json` failed on OpenWrt (and with it self-upgrade's executor check). (T-131)
+- **Fixed** a reload (SIGHUP) that reached the agent while it was still starting stopped it, and systemd did not restart it; the agent now holds a HUP from its first statement and applies it as one reload once started, and the unit restarts the agent if a HUP ends it. (T-133)
 
 ## 0.14.17 — upgrading an agent through ctrl-exec
 

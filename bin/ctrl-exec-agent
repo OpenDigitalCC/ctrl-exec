@@ -1,5 +1,22 @@
 #!/usr/bin/perl
 
+# A reload (SIGHUP) can arrive while the agent is still starting: `systemctl
+# enable --now` followed at once by `systemctl reload`, or a postinst that
+# starts and then reloads. Its default action would end the process, and
+# systemd takes a SIGHUP death for a clean exit, so the agent stayed down
+# (T-133). From the first statement compiled, SIGHUP is blocked: one that
+# arrives stays pending (several are one), and interrupts nothing. serve
+# installs its reload handler once it can reload and then unblocks it, so a
+# HUP from start-up is applied as one reload; every other mode restores the
+# default action first (a HUP still ends a CLI command). Only when run as the
+# program: a test that loads this file keeps its own signal mask.
+BEGIN {
+    if ($0 eq __FILE__) {
+        require POSIX;
+        POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new(POSIX::SIGHUP()));
+    }
+}
+
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -58,6 +75,12 @@ sub main {
 
     $mode = shift @ARGV;
 
+    # Only serve reloads on SIGHUP (see the BEGIN block at the top).
+    if (!defined $mode || $mode ne 'serve') {
+        $SIG{HUP} = 'DEFAULT';
+        hup_unblock();
+    }
+
     # The certificates live beside agent.conf (/etc/ctrl-exec-agent by default).
     ($CERT_DIR = $CONFIG_PATH) =~ s{/[^/]*\z}{};
     $CERT_DIR = '.' unless length $CERT_DIR;
@@ -94,6 +117,13 @@ sub main {
 }
 
 # --- modes ---
+
+# hup_unblock: end the start-up block of SIGHUP (a pending one is delivered now)
+sub hup_unblock () {
+    require POSIX;
+    POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGHUP()));
+}
+
 
 # Operator commands (self-check, self-ping, pairing-status) read root-only files
 # (agent.conf, the key). Run unprivileged they used to report a config error or
@@ -592,6 +622,8 @@ MSG
         %rate_state = ();
     };
     $SIG{HUP} = sub { $reload->('signal') };
+    # A HUP that came while the agent was starting (T-133): one reload now.
+    hup_unblock();
 
     # Pre-flight: the agent cannot serve until it has been paired - pairing is
     # what installs the certificate, key, and CA the TLS listener needs. Without

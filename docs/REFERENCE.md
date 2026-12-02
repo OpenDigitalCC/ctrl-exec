@@ -1786,6 +1786,12 @@ systemctl reload ctrl-exec-agent
 kill -HUP $(pidof ctrl-exec-agent)
 ```
 
+A reload sent while the agent is still starting (for example `systemctl enable
+--now` followed at once by `systemctl reload`) is held until the agent can
+reload, then applied once (`REASON=signal`); it does not stop the agent. The
+unit also has `RestartForceExitStatus=SIGHUP`, so a HUP that lands before perl
+has started the agent's code is restarted rather than taken for a clean stop.
+
 `agent.conf` is parsed into a new configuration first and swapped in only if it
 parses. If it does not, the previous `agent.conf` and allowlist stay in force
 and the reason is logged once (`ACTION=reload-fail`) - a reload never leaves

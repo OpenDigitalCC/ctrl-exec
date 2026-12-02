@@ -24,6 +24,11 @@ RestartSec=5
 # paired yet (no cert/key/CA). Restarting cannot fix that, so do not respawn on
 # it: the unit fails once with the "not paired" message instead of looping.
 RestartPreventExitStatus=78
+# A SIGHUP that ends the process (one that arrives before perl has run the
+# agent's first statement, which holds it off) is a clean exit to systemd, so
+# Restart=on-failure would leave the agent down after an early reload: restart
+# it anyway.
+RestartForceExitStatus=SIGHUP
 
 # Give the process time to shut down cleanly
 TimeoutStopSec=10
