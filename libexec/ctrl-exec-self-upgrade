@@ -1305,12 +1305,65 @@ pkg_install() {
               return ;;
         opkg) _f=""
               [ "$_dg" = 1 ] && _f=--force-downgrade
+              opkg_settle "$@"
               log info "run $ID: opkg install $_f $*"
               # shellcheck disable=SC2086  # the flag is one word or none
               opkg install $_f "$@" >> "$RUN/log" 2>&1 ;;
         apk)  log info "run $ID: apk add $*"
               apk add --allow-untrusted --no-network "$@" >> "$RUN/log" 2>&1 ;;
         *)    return 1 ;;
+    esac
+}
+
+# opkg_settle <files...>: before opkg replaces a package, put an installed one
+# that a failed configure left 'unpacked' (or half-installed) back in the
+# 'installed' state. When opkg replaces a package it checks each auto-installed
+# dependency of the old one for other installed dependents and discounts the
+# old package itself; an old package that is not 'installed' was never
+# counted, so a dependency with exactly one other dependent (perl-net-ssleay,
+# needed by perl-io-socket-ssl too) is taken for an orphan and removed. That
+# is what a rollback after a failed postinst ran into. `opkg flag user` does
+# not help: opkg looks only at the auto-installed mark, which no opkg command
+# clears.
+opkg_settle() {
+    for _sf in "$@"; do
+        _sn=${_sf##*/}
+        _sn=${_sn%%_*}
+        _ss=$(pkg_state "$_sn")
+        case "$_ss" in absent|"installed "*) continue ;; esac
+        log notice "run $ID: $_sn is '$_ss'; flagged installed, so opkg keeps its dependencies"
+        opkg flag installed "$_sn" >> "$RUN/log" 2>&1 || true
+    done
+}
+
+# deps_missing <files...>: the Depends entries of these OpenWrt package files
+# that are not installed now (for a|b, the first name), one line, or nothing.
+# The package manager can remove a dependency while it replaces a package;
+# self-upgrade never downloads, so it cannot put one back.
+deps_missing() {
+    [ "$OS" = openwrt ] || return 0
+    _dm=""
+    for _dmf in "$@"; do
+        for _dmd in $(pkg_field "$_dmf" Depends); do
+            case "$_dmd" in !*|*:*) continue ;; esac
+            _dmok=""
+            for _dma in $(printf '%s\n' "$_dmd" | tr '|' ' '); do
+                case "$(pkg_state "${_dma%%[<>=~]*}")" in "installed "*) _dmok=1; break ;; esac
+            done
+            [ -n "$_dmok" ] && continue
+            _dmn=${_dmd%%|*}
+            _dmn=${_dmn%%[<>=~]*}
+            case " $_dm " in *" $_dmn "*) ;; *) _dm="$_dm $_dmn" ;; esac
+        done
+    done
+    printf '%s\n' "${_dm# }"
+}
+
+# deps_cmd: how the console installs missing dependencies (from a feed)
+deps_cmd() {
+    case "$PM" in
+        opkg) echo "opkg install" ;;
+        apk)  echo "apk add" ;;
     esac
 }
 
@@ -1340,11 +1393,21 @@ rollback() {
         done
     done
     _ok=""
+    _dmiss=""
     # shellcheck disable=SC2086  # _kfiles is a list of paths without spaces
     if [ -n "$_kfiles" ] && pkg_install 1 $_kfiles; then
-        health_wait "$FROM" && _ok=1
+        # shellcheck disable=SC2086
+        _dmiss=$(deps_missing $_kfiles)
+        if [ -n "$_dmiss" ]; then
+            HWHY="dependency: $_dmiss no longer installed (removed by $PM; self-upgrade never downloads)"
+            log err "run $ID: after the rollback install, $_dmiss no longer installed"
+        else
+            health_wait "$FROM" && _ok=1
+        fi
     else
         HWHY="the rollback install failed (see $RUN/log)"
+        # shellcheck disable=SC2086
+        [ -n "$_kfiles" ] && _dmiss=$(deps_missing $_kfiles)
     fi
     if [ -n "$_ok" ]; then
         set_state rolled-back
@@ -1354,11 +1417,21 @@ rollback() {
     set_state rollback-failed
     if [ "$OS" = openwrt ]; then
         _kshow=${_kfiles:- ${DIR#"$R"}/kept/*.$EXT}
+        _drec=""
+        if [ -n "$_dmiss" ]; then
+            kv_add "$RUN/status" recovery "$(deps_cmd) $_dmiss"
+            _drec="$(deps_cmd) $_dmiss (from a package feed or its package files); "
+        fi
+        if [ "$PM" = opkg ]; then
+            # a package left unpacked would have opkg drop its dependencies again
+            kv_add "$RUN/status" recovery "opkg flag installed ctrl-exec-agent"
+            _drec="${_drec}opkg flag installed ctrl-exec-agent; "
+        fi
         kv_add "$RUN/status" recovery "$(install_cmd)$_kshow"
         kv_add "$RUN/status" recovery "/etc/init.d/ctrl-exec-executor restart"
         kv_add "$RUN/status" recovery "/etc/init.d/ctrl-exec-agent restart"
         kv_add "$RUN/status" recovery "ctrl-exec-agent self-check && ctrl-exec-agent self-ping"
-        log err "run $ID: rollback failed; recover at the console: $(install_cmd)$_kshow; /etc/init.d/ctrl-exec-executor restart; /etc/init.d/ctrl-exec-agent restart"
+        log err "run $ID: rollback failed; recover at the console: $_drec$(install_cmd)$_kshow; /etc/init.d/ctrl-exec-executor restart; /etc/init.d/ctrl-exec-agent restart"
         finish
     fi
     kv_add "$RUN/status" recovery "dpkg --configure -a"
@@ -1398,6 +1471,12 @@ stage2() {
     # shellcheck disable=SC2086  # _files is a list of paths without spaces
     if ! pkg_install "$_dg" $_files; then
         rollback "install: $(install_cmd | cut -d' ' -f1-2) failed (see $RUN/log)"
+    fi
+    # shellcheck disable=SC2086
+    _dmiss=$(deps_missing $_files)
+    if [ -n "$_dmiss" ]; then
+        log err "run $ID: after the install, $_dmiss no longer installed"
+        rollback "dependency: $_dmiss no longer installed (removed by $PM; self-upgrade never downloads)"
     fi
     set_state checking
     if ! health_wait "$TO"; then

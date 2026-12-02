@@ -2713,6 +2713,12 @@ offline (Debian: `apt-get` given an empty source list; opkg: `opkg install`,
 with `--force-downgrade` for a downgrade or a rollback; apk: `apk add
 --allow-untrusted --no-network`), and checks the host for up to 60 seconds:
 
+- on OpenWrt, every dependency of the installed packages still installed
+  (`reason=dependency: <names> no longer installed`; the recovery installs
+  them first). Before each opkg install, a ctrl-exec package that a failed
+  postinst left `unpacked` is flagged `installed` (`opkg flag installed`):
+  opkg otherwise takes an auto-installed dependency that has one other
+  dependent (`perl-net-ssleay`) for an orphan and removes it;
 - every package installed at the target version and configured;
 - each of `ctrl-exec-executor`, `ctrl-exec-agent` and (Debian)
   `ctrl-exec-api` that was active is active, on a new pid (one not restarted

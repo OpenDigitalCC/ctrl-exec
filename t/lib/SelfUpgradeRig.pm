@@ -44,6 +44,11 @@ package SelfUpgradeRig;
 #   unit-exec                  service add runs the instance's command at once
 #   unit-<id>.done             the procd instance of that run exists, not running
 #   opkg-no-downgrade-flag     (recorded) opkg refused a downgrade without the flag
+#   opkg-orphans               (content: a package name) opkg's orphan removal: an
+#                              install while ctrl-exec-agent is not 'installed' (a
+#                              failed postinst leaves it 'unpacked', as opkg does)
+#                              removes that auto-installed dependency
+#   remove-on-install          (content: a package name) any install removes it
 use strict;
 use warnings;
 use File::Temp qw(tempdir);
@@ -344,6 +349,8 @@ cmp() { # dpkg's order for opkg's operators
 case "$1" in
     print-architecture) printf 'arch all 1\narch noarch 1\narch x86_64 10\n'; exit 0 ;;
     compare-versions) cmp "$2" "$3" "$4"; exit $? ;;
+    flag) [ "$2" = installed ] && [ -f "$STUB_S/installed/$3" ] && rm -f "$STUB_S/installed/$3.status"
+          exit 0 ;;
     status)
         f=$STUB_S/installed/$2
         [ -f "$f" ] || exit 0
@@ -360,9 +367,18 @@ for a; do
     case "$a" in --force-downgrade) force=1 ;; *.ipk) pkgs="$pkgs $a" ;; esac
 done
 ctl() { tar -xzOf "$1" ./control.tar.gz | tar -xzOf - ./control | sed -n "s/^$2: //p"; }
+if [ -f "$STUB_S/opkg-orphans" ] && [ -f "$STUB_S/installed/ctrl-exec-agent.status" ]; then
+    o=$(cat "$STUB_S/opkg-orphans")
+    echo "$o was autoinstalled and is now orphaned, removing."
+    rm -f "$STUB_S/installed/$o" "$STUB_S/installed/$o.status"
+fi
+[ -f "$STUB_S/remove-on-install" ] && rm -f "$STUB_S/installed/$(cat "$STUB_S/remove-on-install")"
 for p in $pkgs; do
     v=$(ctl "$p" Version)
     if [ -f "$STUB_S/fail-install-$v" ]; then
+        # as opkg: the package is unpacked, its postinst failed
+        echo "$v" > "$STUB_S/installed/$(ctl "$p" Package)"
+        echo "install user unpacked" > "$STUB_S/installed/$(ctl "$p" Package).status"
         echo " * pkg_run_script: package \"ctrl-exec-agent\" postinst script returned status 1."
         exit 255
     fi
@@ -403,6 +419,7 @@ esac
 shift
 pkgs=""
 for a; do case "$a" in *.apk) pkgs="$pkgs $a" ;; esac; done
+[ -f "$STUB_S/remove-on-install" ] && rm -f "$STUB_S/installed/$(cat "$STUB_S/remove-on-install")"
 for p in $pkgs; do
     v=$(field "$p" version)
     if [ -f "$STUB_S/fail-install-$v" ]; then

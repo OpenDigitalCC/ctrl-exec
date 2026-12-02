@@ -298,12 +298,42 @@ for my $pm (qw(opkg apk)) {
         like $st->{reason}, qr/^services: ctrl-exec-agent is not active.*; rollback: the rollback install failed/, "$pm: both reasons";
         my @rec = @{ $st->{recovery} // [] };
         my $inst = $pm eq 'opkg' ? 'opkg install --force-downgrade' : 'apk add --allow-untrusted --no-network';
+        if ($pm eq 'opkg') {
+            is shift(@rec), 'opkg flag installed ctrl-exec-agent', "$pm: recovery: the agent flagged installed first (opkg keeps its dependencies)";
+        }
         like $rec[0], qr{^\Q$inst\E \S+/etc/ctrl-exec-upgrade/kept/ctrl-exec-agent_1\.0\.0_x86_64\.$ext$}, "$pm: recovery: install the kept set";
         is $rec[1], '/etc/init.d/ctrl-exec-executor restart', "$pm: recovery: restart the executor";
         is $rec[2], '/etc/init.d/ctrl-exec-agent restart', "$pm: recovery: restart the agent";
         like $rec[3], qr/^ctrl-exec-agent self-check && ctrl-exec-agent self-ping$/, "$pm: recovery: check";
-        like $rig->syslog, qr/-p user\.err -- run $id: rollback failed; recover at the console: \Q$inst\E /, "$pm: the recovery is in syslog";
+        like $rig->syslog, qr/-p user\.err -- run $id: rollback failed; recover at the console: (?:opkg flag installed ctrl-exec-agent; )?\Q$inst\E /, "$pm: the recovery is in syslog";
         ok !-e "$rig->{dir}/lock", "$pm: rollback-failed: lock released";
+    }
+    # 0.14.18: a package manager that drops a dependency during the install
+    if ($pm eq 'opkg') {
+        # the bench router: the new version's postinst fails (opkg leaves it
+        # unpacked); the rollback's opkg install then took perl-net-ssleay (one
+        # other dependent, auto-installed) for an orphan and removed it
+        my $rig = $owrt->();
+        $rig->flag('fail-install-1.1.0');
+        $rig->flag('opkg-orphans', 'perl');
+        my ($id, $st) = $upgrade->($rig);
+        is $st->{state}, 'rolled-back', "$pm: postinst fails, opkg orphan removal: rolled back" or diag $rig->status_file($id);
+        is $rig->state_of('installed/perl'), '1', "$pm: the dependency is still installed";
+        like $rig->calls, qr/^opkg flag installed ctrl-exec-agent\nopkg install --force-downgrade /m,
+            "$pm: the unpacked agent flagged installed before the rollback install";
+        like SelfUpgradeRig::slurp("$rig->{dir}/runs/$id/log"), qr/ctrl-exec-agent is 'unpacked 1\.1\.0'; flagged installed/,
+            "$pm: and the run's log says so";
+    }
+    {
+        my $rig = $owrt->();
+        $rig->flag('remove-on-install', 'perl');
+        my ($id, $st) = $upgrade->($rig);
+        is $st->{state}, 'rollback-failed', "$pm: a dependency removed by the install: rollback-failed" or diag $rig->status_file($id);
+        like $st->{reason}, qr/^dependency: perl no longer installed \(removed by $pm; self-upgrade never downloads\); rollback: dependency: perl no longer installed/,
+            "$pm: the reason names the dependency, for the install and the rollback";
+        my @rec = @{ $st->{recovery} // [] };
+        is $rec[0], ($pm eq 'opkg' ? 'opkg install perl' : 'apk add perl'), "$pm: recovery: install the dependency first";
+        like $rig->syslog, qr/-p user\.err -- run $id: after the install, perl no longer installed/, "$pm: logged";
     }
     {
         my $rig = $owrt->();
