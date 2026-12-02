@@ -388,6 +388,9 @@ OpenWrt, `/var/lib/ctrl-exec-agent` is the package's link to
 /etc/ctrl-exec-dispatcher/         dispatcher config, CA material, auth hook
 /etc/ctrl-exec-agent/              agent config and certs
 /opt/ctrl-exec-scripts/            managed scripts on agent hosts
+/usr/lib/ctrl-exec/ctrl-exec-self-upgrade
+                                   self-upgrade, agent .deb only (not enabled by default)
+/var/lib/ctrl-exec-upgrade/        its directory (root 0700), agent .deb only
 /var/lib/ctrl-exec/pairing/        pending pairing requests
 /var/lib/ctrl-exec/agents/         agent registry
 /var/lib/ctrl-exec/locks/          concurrency lock files (transient)
@@ -446,6 +449,75 @@ directory whose CA your agents trust, merge what you need from the other into
 symlink to the new directory), and make the paths inside
 `/etc/ctrl-exec-dispatcher/ctrl-exec.conf` (`cert`, `key`, `ca`, `auth_hook`,
 ...) begin `/etc/ctrl-exec-dispatcher/`. See `DOCKER.md` for containers.
+
+### Upgrading an agent through ctrl-exec (Debian)
+
+An agent installed from the `.deb` packages, in executor mode, can be
+upgraded with no SSH: `ctrl-exec-self-upgrade` (shipped in `ctrl-exec-agent`
+at `/usr/lib/ctrl-exec/ctrl-exec-self-upgrade`) checks the packages and hands
+the install to a systemd unit that survives the executor and agent restarts,
+checks the host afterwards and rolls back when a check fails. REFERENCE.md
+describes its calls, checks and exit codes; SECURITY.md what enabling it
+grants. Dispatcher hosts and OpenWrt are not covered yet (the script refuses
+them).
+
+It is not enabled by the package. On each host that should allow it, add
+once, by hand (both files are read-only to every action) - the release that
+first ships the script is installed the usual way, so this is done then:
+
+```ini
+# /etc/ctrl-exec-agent/scripts.conf (one line; dispatchers= names the
+# dispatcher(s) allowed to upgrade this host)
+ctrl-exec-self-upgrade = /usr/lib/ctrl-exec/ctrl-exec-self-upgrade profile=self-upgrade dispatchers=d1
+
+# /etc/ctrl-exec-agent/agent.conf
+[profile self-upgrade]
+run_as   = root
+writable = /var/lib/ctrl-exec-upgrade
+```
+
+The profile keeps no capabilities: the script reads the archive, writes its
+own directory and asks systemd to start the unit. The packages are delivered
+by the file transfer plugin's receiver (`agent-file-receive`), which must be
+able to write `/var/lib/ctrl-exec-upgrade/incoming` (root-owned, 0700): give
+its profile `run_as = root` and that directory in its `writable` list. Also
+limit both scripts in the dispatcher's auth hook (an upgrade token).
+
+The upgrade directory, created empty by the package (root:root 0700):
+
+`/var/lib/ctrl-exec-upgrade/incoming/`
+: Where the archive arrives.
+
+`/var/lib/ctrl-exec-upgrade/kept/`
+: The packages of the installed version: the rollback set.
+
+`/var/lib/ctrl-exec-upgrade/runs/<id>/`
+: One upgrade: `status`, `log`, `plan`, the snapshot `before`, the
+  `stage2` code the unit runs, and the target packages of a failed run.
+
+An upgrade from the dispatcher host, with the release's packages and their
+`.sha256` files in the current directory (here 0.14.16 to 0.14.17; the
+installed version's packages go in too the first time, as the rollback set -
+later upgrades roll back to the kept set):
+
+```bash
+tar -czf upgrade.tar.gz ctrl-exec-common_0.14.17_all.deb ctrl-exec-agent_0.14.17_amd64.deb \
+    ctrl-exec-common_0.14.16_all.deb ctrl-exec-agent_0.14.16_amd64.deb
+sha=$(cat ctrl-exec-common_0.14.17_all.deb.sha256 ctrl-exec-agent_0.14.17_amd64.deb.sha256 \
+      ctrl-exec-common_0.14.16_all.deb.sha256 ctrl-exec-agent_0.14.16_amd64.deb.sha256 \
+      | cut -d' ' -f1 | paste -sd,)
+ce-push-blob --host agent-01 --file upgrade.tar.gz --port 7450 \
+    --output /var/lib/ctrl-exec-upgrade/incoming/upgrade.tar.gz
+ced run agent-01 ctrl-exec-self-upgrade -- upgrade --file upgrade.tar.gz --sha256 "$sha" --preview
+ced run agent-01 ctrl-exec-self-upgrade -- upgrade --file upgrade.tar.gz --sha256 "$sha"
+# id=3f9c0a6e2b71d845 ...; the agent restarts within a minute
+ced run agent-01 ctrl-exec-self-upgrade -- status 3f9c0a6e2b71d845
+ced ping agent-01
+```
+
+`status` fails to connect while the agent restarts; call it again until it
+reads `state=done` (or `rolled-back`, with the reason). A host with
+`state=rollback-failed` needs the console: the status lists the commands.
 
 ### ctrl-exec group
 

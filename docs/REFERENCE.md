@@ -2640,6 +2640,113 @@ everything it checks.
 Exit code: 0 when no problem was found (notes may remain), 1 when one was, 2 on
 bad usage.
 
+### ctrl-exec-self-upgrade
+
+Upgrades the host's ctrl-exec packages through a ctrl-exec run (Debian with
+systemd; OpenWrt and dispatcher hosts are later phases). A script shipped in
+the agent package at `/usr/lib/ctrl-exec/ctrl-exec-self-upgrade`, run through
+`ced run` like any script. The package never enables it: the operator adds
+its `scripts.conf` entry and root profile (INSTALL.md, *Upgrading an agent
+through ctrl-exec*).
+
+```bash
+ced run agent-01 ctrl-exec-self-upgrade -- upgrade --file <name> \
+    --sha256 <hex>[,<hex>...] [--allow-downgrade] [--no-rollback] [--preview]
+ced run agent-01 ctrl-exec-self-upgrade -- status <id>
+ced run agent-01 ctrl-exec-self-upgrade -- show
+```
+
+Every argument is a plain token (letters, digits, `_ . , : = @ + -`); none is a
+path or a URL. `--file` names a gzip tar archive in
+`/var/lib/ctrl-exec-upgrade/incoming/` by its base name (the file transfer
+plugin's receiver puts it there). The archive holds the package files flat, or
+under one top directory, and nothing else: `ctrl-exec-common` and every other
+ctrl-exec package installed on the host, at one version. It may also hold the
+installed version's packages, which then become the rollback set.
+
+`--sha256`
+: The sha256 of each package file, as the release publishes them
+  (`ctrl-exec-<pkg>_<v>_<arch>.deb.sha256`, or the list
+  `ctrl-exec_<v>_debs.sha256`), comma-separated. Every package must match one
+  value and every value one package.
+
+`--allow-downgrade`
+: Allow a target lower than the installed version.
+
+`--no-rollback`
+: Proceed when no rollback set is kept for the installed version.
+
+`--preview`
+: Run every check, print the plan under `PREVIEW - nothing changed` (each
+  package from and to, the services the install restarts, the rollback set,
+  free and needed space, how the unit starts), and exit 10.
+
+**upgrade** checks the archive and its packages, then hands the install to a
+transient systemd unit, `ctrl-exec-self-upgrade-<id>`, and returns at once
+with `id=<id>`, `state=pending`, `from=` and `to=`. The unit runs as root
+outside the executor and the profile, so the restart of the executor and the
+agent does not end it. It waits 5 seconds (for the reply to reach the caller),
+records the host's state, installs with `apt-get` given an empty source list
+(nothing can be downloaded), and checks the host for up to 60 seconds:
+
+- every package installed at the target version and configured;
+- each of `ctrl-exec-executor`, `ctrl-exec-agent` and `ctrl-exec-api` that was
+  active is active, on a new pid (one not restarted by the install is
+  restarted once, then checked again);
+- the executor socket exists and `doctor --json` reports no `executor`
+  problem; something listens on the agent's `port` (from `/proc/net/tcp` or
+  `tcp6`); `self-check` and `self-ping` pass;
+- the agent certificate, key, `ca.crt` and the trusted-dispatcher map are
+  unchanged;
+- all of these pass twice in a row, 5 seconds apart, with the same main pids:
+  a service that systemd keeps restarting is a failure
+  (`reason=services: still restarting ...`).
+
+A check that failed before the install is recorded as a `note=` and is not a
+reason to roll back; nor is a new `doctor` problem outside these checks. When
+every check passes the installed packages become the kept rollback set
+(`state=done`). When the install or a check fails, the kept set is installed
+back and checked the same way (`state=rolled-back`, `reason=` the first failed
+check); if that fails too, `state=rollback-failed` with `recovery=` lines: the
+commands that finish the recovery at the console. With `--no-rollback` a
+failure is `state=failed`, the host as the package manager left it.
+
+Refused (exit 3), nothing started: not `run_as = root` under the executor; not
+a Debian dpkg install with systemd (a tarball, NixOS or container install); a
+dispatcher host; another upgrade in progress; an archive member that is not a
+regular file named `ctrl-exec-(common|agent|dispatcher)_<v>_<arch>.deb`; a
+sha256 not in the list, or a value matching no package; control data that does
+not match the file name; an architecture the host does not install; more than
+one target version; an installed component missing, or a component not
+installed (self-upgrade never adds one); a downgrade without
+`--allow-downgrade`; a dependency the offline `apt-get --simulate` would fetch,
+or a package it would remove; no rollback set for the installed version
+(neither kept nor in the archive) without `--no-rollback`; less free space than
+twice the installed size plus the archive; another run in flight on the
+executor (its restart would end it).
+
+**status** prints the run's `key=value` lines (`id`, `state`, `from`, `to`,
+`packages`, `rollback`, `started`, `finished`, `reason`, `note`, `recovery`).
+While the agent restarts the call cannot connect: retry. A run whose unit is
+gone in a non-final state (a reboot during the install) is reported, and
+recorded, as `failed` with `reason=the upgrade unit ended without a result`.
+
+**show** lists the installed versions, the kept set, the lock and the last
+five runs.
+
+Each step is logged with the tag `ctrl-exec-self-upgrade` and in
+`/var/lib/ctrl-exec-upgrade/runs/<id>/log`; nothing but the result goes to the
+run's output.
+
+| Code | upgrade | status |
+|---|---|---|
+| 0 | started (id printed), or `NO CHANGE` (the installed version) | `pending`, `installing`, `checking`, `rolling-back`, `done` |
+| 1 | could not start (the unit, a write) | `failed`, `rolled-back`, `rollback-failed` |
+| 2 | usage | usage |
+| 3 | refused | - |
+| 4 | the archive is not in `incoming/` | unknown id |
+| 10 | preview | - |
+
 ---
 
 ## ctrl-exec-api

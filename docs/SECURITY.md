@@ -1432,6 +1432,61 @@ For operational security guidance (monitoring, incident response, known
 limitations, Docker-specific notes), see SECURITY-OPERATIONS.md.
 
 
+## Self-upgrade (ctrl-exec-self-upgrade)
+
+`ctrl-exec-self-upgrade` (Debian agents; REFERENCE.md, INSTALL.md) installs
+ctrl-exec packages as root, from a run. It is shipped in the agent package and
+never enabled by it: it runs only on a host whose operator added its
+`scripts.conf` entry and its `run_as = root` profile by hand.
+
+What enabling it grants
+: A caller allowed to run it, with packages it supplies, can run code as root
+  on the host: a crafted package named `ctrl-exec-agent` passes every check of
+  the file. The `--sha256` list ties the install to the package files the
+  release published, against a corrupted or swapped transfer; it does not
+  authenticate the caller's choice of hashes. The controls are `dispatchers=`
+  on its `scripts.conf` entry (only the named dispatchers may run it; the
+  executor checks the entry itself) and the dispatcher's auth hook (an upgrade
+  token). A detached signature checked against a release key on the host is a
+  later addition.
+
+Leaving the profile
+: The install runs in a transient systemd unit, as root, outside the executor
+  and outside the script's profile: that is what lets it survive the executor
+  restart and write `/etc/ctrl-exec-agent`. The run itself (stage 1) keeps the
+  profile: no capabilities, and with `writable = /var/lib/ctrl-exec-upgrade`
+  everything else is read-only, `/etc/ctrl-exec-agent` and
+  `/var/lib/ctrl-exec-agent` included. The unit runs a copy of the installed
+  version's script (`runs/<id>/stage2`), never code from the archive.
+
+Arguments and archive
+: Arguments are plain tokens; none is a path. The archive is named by its base
+  name and read from `incoming/` only. Its members must be regular files named
+  `ctrl-exec-(common|agent|dispatcher)_<v>_<arch>.deb`, flat or under one
+  directory; a link, a device, `..`, an absolute name or any other member is
+  refused before extraction, and the extracted files are checked again.
+  Extraction is into a new run directory, without the archive's owners or
+  modes. Each package's control data must name what its file name names, and
+  nothing that would fetch (an offline `apt-get --simulate`) or remove a
+  package is installed, and the install itself is given an empty source list:
+  self-upgrade never downloads.
+
+Directory
+: `/var/lib/ctrl-exec-upgrade` is root:root 0700 (files 0600); the script
+  refuses a directory writable by group or other. The agent user never writes
+  it. The kept rollback set is in it.
+
+Downgrades and runs in flight
+: A lower version is refused without `--allow-downgrade` (a rollback is a
+  downgrade by design and needs none). An upgrade is refused while the
+  executor holds another run, which the restart would end.
+
+Pairing
+: The check after the install compares the agent certificate, key, `ca.crt`
+  and trusted-dispatcher map with the snapshot taken before it; a change is a
+  failed upgrade. Reinstalling the old packages does not restore those files,
+  so such a failure ends `rollback-failed`, for the console.
+
 ## Threat Summary
 
 | Threat | Mitigation |
@@ -1473,6 +1528,7 @@ limitations, Docker-specific notes), see SECURITY-OPERATIONS.md.
 | Cert remaining valid after unpair | Revocation list on agent; add serial and reload |
 | Compromised dispatcher cert | Add serial to revoked-serials on all agents; reload |
 | Secret script output at rest on the dispatcher | `output=confidential` in the agent's `scripts.conf`: output returned to the caller only, run store keeps exit status; async refused (depends on the agent's declaration; older agents send no mark) |
+| Root code through self-upgrade | Not enabled by the package; `dispatchers=` and the auth hook limit who may run it; `--sha256` ties it to the published package files; arguments are tokens, the archive members checked, nothing downloaded; the install runs a copy of the installed version's code (*Self-upgrade*) |
 | Token leaking via logs | Tokens never logged by dispatcher or agent |
 | Token leaking via ps | Use `ENVEXEC_TOKEN` env var not `--token` flag |
 

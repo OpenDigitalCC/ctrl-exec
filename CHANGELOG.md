@@ -7,6 +7,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.17 — (unreleased)
 
+- **Added** upgrading a Debian agent through ctrl-exec, with no SSH: `ctrl-exec-self-upgrade`, shipped in the agent package and enabled only by the operator (one `scripts.conf` line and a root profile), checks the delivered packages against the release's sha256 list and hands the install to a systemd unit that survives the agent's restart, checks the host afterwards and rolls back to the kept previous version when a check fails; `status` reads the result. `--preview` shows the plan. Refused while other runs are in flight, for a downgrade unless asked for, and without a rollback set unless asked for. The release publishes a `.sha256` beside each `.deb`. Existing hosts see only a new, empty `/var/lib/ctrl-exec-upgrade`. (T-131)
+
 ## 0.14.16 — async runs under privilege separation
 
 Upgrading from 0.14.15: nothing to do; the package restarts the executor. Until it has restarted, async runs on that host are refused with a reason.
