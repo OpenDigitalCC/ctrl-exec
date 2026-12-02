@@ -57,6 +57,24 @@ write_checksum() {
     echo "$hash  $(basename "$tb")" > "$tb.sha256"
 }
 
+# Write a .sha256 beside each .deb of release $2 in $1=dist dir, as for the
+# .ipk and .apk, and the list of them all, ctrl-exec_<version>_debs.sha256
+# (sha256sum format, bare file names). The hashes are what
+# ctrl-exec-self-upgrade --sha256 takes (T-131): the sha256 of each package
+# file, as the release publishes them.
+write_deb_checksums() {
+    local dist="$1" version="$2" f list
+    list="$dist/ctrl-exec_${version}_debs.sha256"
+    : > "$list"
+    for f in "$dist"/ctrl-exec*_"${version}"_*.deb; do
+        [[ -e "$f" ]] || continue
+        write_checksum "$f"
+        cat "$f.sha256" >> "$list"
+    done
+    [[ -s "$list" ]] || { rm -f "$list"; return 0; }
+    info "Wrote $(wc -l < "$list") .deb checksum(s) and $(basename "$list")"
+}
+
 # Build the versioned .deb packages from debian/ and place them alongside the
 # release tarball in $1=dist dir, for release version $2. Keeps the Debian
 # changelog version in step with the release. Skips gracefully (warn, no fail)
@@ -106,6 +124,7 @@ build_debs() {
         moved=$((moved + 1))
     done
     info "Placed $moved .deb artifact(s) in $dist/"
+    write_deb_checksums "$dist" "$version"
 
     # Prune stale-version artefacts so dist/ carries only the current release
     # (the .deb is committed; keeping every past version would bloat the repo).
@@ -113,6 +132,8 @@ build_debs() {
     local removed=0 old
     if [[ "$DRY_RUN" -ne 1 ]]; then
         for old in "$dist"/ctrl-exec*.deb \
+                   "$dist"/ctrl-exec*.deb.sha256 \
+                   "$dist"/ctrl-exec_*_debs.sha256 \
                    "$dist"/ctrl-exec_*.buildinfo \
                    "$dist"/ctrl-exec_*.changes; do
             [[ -e "$old" ]] || continue
@@ -617,6 +638,8 @@ cleanup() {
         rm -f "$DIST_DIR/ctrl-exec-${VERSION}.tar.gz" \
               "$DIST_DIR/ctrl-exec-${VERSION}.tar.gz.sha256" \
               "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb \
+              "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb.sha256 \
+              "$DIST_DIR"/ctrl-exec_"${VERSION}"_debs.sha256 \
               "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.buildinfo \
               "$DIST_DIR"/ctrl-exec_"${VERSION}"_*.changes \
               "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk \
@@ -815,6 +838,7 @@ if [[ "$BUILD_DEBS" -eq 1 ]] && compgen -G "$DIST_DIR/ctrl-exec*_${VERSION}_*.de
     echo "  Packages:  $DIST_DIR/ctrl-exec-common_${VERSION}_all.deb"
     echo "             $DIST_DIR/ctrl-exec-agent_${VERSION}_*.deb   (arch-specific: ships the C executor)"
     echo "             $DIST_DIR/ctrl-exec-dispatcher_${VERSION}_all.deb"
+    echo "             (+ .sha256 each, and $DIST_DIR/ctrl-exec_${VERSION}_debs.sha256)"
 fi
 if [[ -z "$OPENWRT_SKIPPED" ]]; then
     for f in "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk; do
@@ -841,7 +865,8 @@ elif [[ "$AUTO" -eq 1 ]]; then
     git add -u                             # stages tarball/deb deletions from git rm above
     git add sbom.json VERSION NEXT_VERSION debian/changelog
     git add -f "$TARBALL" "${TARBALL}.sha256"
-    [[ "$BUILD_DEBS" -eq 1 ]] && git add "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb 2>/dev/null
+    [[ "$BUILD_DEBS" -eq 1 ]] && git add "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb \
+        "$DIST_DIR"/ctrl-exec*_"${VERSION}"_*.deb.sha256 "$DIST_DIR"/ctrl-exec_"${VERSION}"_debs.sha256 2>/dev/null
     if [[ -z "$OPENWRT_SKIPPED" ]]; then
         git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256
         git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk.sha256
@@ -879,7 +904,7 @@ else
     echo "       git add sbom.json VERSION NEXT_VERSION debian/changelog"
     echo "       git add -f $TARBALL ${TARBALL}.sha256"
     if [[ "$BUILD_DEBS" -eq 1 ]]; then
-        echo "       git add $DIST_DIR/ctrl-exec*_${VERSION}_*.deb"
+        echo "       git add $DIST_DIR/ctrl-exec*_${VERSION}_*.deb $DIST_DIR/ctrl-exec*_${VERSION}_*.deb.sha256 $DIST_DIR/ctrl-exec_${VERSION}_debs.sha256"
     fi
     if [[ -z "$OPENWRT_SKIPPED" ]]; then
         echo "       git add $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk.sha256"
