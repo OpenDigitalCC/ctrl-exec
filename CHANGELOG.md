@@ -9,6 +9,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 - **Added** upgrading an OpenWrt agent through ctrl-exec, with no SSH: the `.ipk` (opkg, 24.10) and `.apk` (apk, 25.12) now ship `ctrl-exec-self-upgrade`, not enabled, with the same commands, checks, rollback and status as on Debian. The install runs as a procd service that survives the agent's restart; the package arrives as the run's confidential input (a new `receive` command), since routers have no file transfer receiver. Its directory is on flash so the rollback set survives a reboot. Existing routers see only a new, empty `/etc/ctrl-exec-upgrade`; Debian agents see no change. (T-131)
 - **Fixed** an OpenWrt self-upgrade rollback after a failed postinst could let opkg remove an auto-installed dependency of the agent (`perl-net-ssleay`), leaving an agent that cannot start; the half-configured package is now flagged installed before the install, and every dependency is checked after the install and the rollback, with the missing ones named in the reason and the recovery. (T-131)
+- **Fixed** `doctor`, `self-check` and `self-ping` checked that the agent runs by connecting to its port and closing; each counted as a failed handshake from 127.0.0.1, so a few of them got loopback rate-blocked for an hour and `self-ping` then failed on a healthy agent. The check now reads `/proc/net/tcp` and makes no connection. (T-131)
+- **Fixed** the OpenWrt package's JSON module had no `JSON->new`, so `ctrl-exec-agent doctor --json` failed on OpenWrt (and with it self-upgrade's executor check). (T-131)
 
 ## 0.14.17 — upgrading an agent through ctrl-exec
 

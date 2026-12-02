@@ -2557,8 +2557,11 @@ Start it with:
 ```
 
 The start command shown matches the host's init system (systemd, `/etc/init.d`,
-or `ctrl-exec-agent serve`). The check is a plain TCP connect to loopback, so it
-needs no root. `self-check` makes no network connection for its checks, but adds
+or `ctrl-exec-agent serve`). The check reads `/proc/net/tcp` and `tcp6` for a
+listening socket on the port (on the `bind` address or a wildcard), so it needs
+no root and makes no connection: a connect-and-close would count against the
+agent's probe limit for 127.0.0.1. Only where `/proc` cannot be read is it a
+plain TCP connect to loopback. `self-check` makes no network connection for its checks, but adds
 an informational `Agent: running` or `Agent: ctrl-exec-agent is not running`
 line.
 

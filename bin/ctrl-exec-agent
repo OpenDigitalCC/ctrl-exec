@@ -107,10 +107,19 @@ sub _need_root ($mode, @paths) {
     exit 1;
 }
 
-# Is the agent listening on its port? A plain TCP connect to loopback: needs no
-# root and no TLS material, and works the same under systemd, OpenRC, procd or a
-# hand-started process.
+# Is the agent listening on its port? Read from /proc/net/tcp and tcp6: a
+# socket in LISTEN on the port, on the 'bind' address or a wildcard. Needs no
+# root and no TLS material, works under systemd, OpenRC, procd or a
+# hand-started process, and makes no connection: a probe that connects and
+# closes is a failed handshake from 127.0.0.1 to the agent, and three of them
+# in ten minutes (doctor, self-check, self-ping all asked) had the agent's probe
+# limit block loopback for an hour, so self-ping then failed on a healthy host.
+# A plain TCP connect only where /proc cannot be read. $PROC_DIR: a test seam
+# (set at run time, so main(), which runs before this file's body, sees undef).
+our $PROC_DIR;
 sub _agent_listening ($port, $bind = undef) {
+    my $seen = _listening_in_proc($port, $bind);
+    return $seen if defined $seen;
     # With 'bind' set the agent answers on that address only (T-092). A
     # wildcard bind answers on loopback of its family.
     my $host = !defined $bind ? '127.0.0.1' : $bind eq '0.0.0.0' ? '127.0.0.1' : $bind eq '::' ? '::1' : $bind;
@@ -122,6 +131,37 @@ sub _agent_listening ($port, $bind = undef) {
         Timeout  => 3,
     );
     return $probe ? 1 : 0;
+}
+
+# 1 or 0 from /proc/net/tcp and tcp6, undef when neither can be read. The
+# kernel prints an address as the hex of its 32-bit words in host order, so
+# pack('L') gives back the bytes in network order on any endianness.
+sub _listening_in_proc ($port, $bind = undef) {
+    require Socket;
+    my $want;
+    if (defined $bind && $bind ne '0.0.0.0' && $bind ne '::') {
+        my $fam = $bind =~ /:/ ? Socket::AF_INET6() : Socket::AF_INET();
+        my $b = Socket::inet_pton($fam, $bind);
+        $want = Socket::inet_ntop($fam, $b) if defined $b;
+    }
+    my $read = 0;
+    my $proc = $PROC_DIR // '/proc';
+    for my $f ("$proc/net/tcp", "$proc/net/tcp6") {
+        open(my $fh, '<', $f) or next;
+        $read = 1;
+        while (my $line = <$fh>) {
+            my (undef, $local, undef, $st) = split ' ', $line;
+            next unless defined $st && $st eq '0A';
+            my ($addr, $p) = split /:/, $local;
+            next unless defined $p && hex($p) == $port;
+            return 1 unless defined $want;
+            my $ip = length $addr == 8
+                ? Socket::inet_ntop(Socket::AF_INET(), pack('L', hex $addr))
+                : Socket::inet_ntop(Socket::AF_INET6(), pack('L4', map { hex } $addr =~ /(.{8})/g));
+            return 1 if $ip eq $want || $ip eq '0.0.0.0' || $ip eq '::';
+        }
+    }
+    return $read ? 0 : undef;
 }
 
 # The command that starts the agent on this host, for the not-running message.
