@@ -46,7 +46,7 @@ Options:
 : leave the last scenario's containers up to inspect. The next run (or
   `--cleanup`) removes them.
 
-Scenarios: `s1 s1b s2 s3 s4 s5 s6`, default all. Exit 0 only when every scenario
+Scenarios: `s1 s1b s2 s3 s4 s5 s6 s7`, default all. Exit 0 only when every scenario
 passed.
 
 Needs docker (with compose), git and `dpkg-buildpackage` on the host; no root.
@@ -66,9 +66,10 @@ with apt each run (network needed) and removes them afterwards.
 | s4 | Dispatcher and agent hosts, FROM then TO; after the upgrade the agent adopts an `input=fields` script. A job pipes `--input-fields -` to `ctrl-exec-cli`, plain HTTP to `http://dispatcher:7445` (not loopback), captures `2>&1` and parses it with jq (the shape of `deploy-cert.sh`) | both hosts | the CLI exits 0, the captured output parses, result exit 0, the field reached the script, the value is not in the output. A control run of the same job on loopback must pass, so a failure is the plain-HTTP handling only |
 | s5 | Agent and dispatcher installed on TO only (no upgrade), the s1 layout with `/srv/scripts` root-owned and `agent-cert-deploy` declared `input=fields` (T-059) | none | with no reload of the agent: A the field sequence (deploy `--test` without input, deploy with three fields, then the context scripts, twice) all run; B the deploy line pasted with NBSPs, tabs or CRLF runs as the plain line does, with one `config-nonascii-space` notice; C `input=fields` edited onto the context lines, a script added and one removed are in effect at the next run, with no mismatch refusal; D a line naming an undefined profile skips only that script; E SIGHUP still reloads |
 | s6 | Dispatcher A and an agent on FROM, paired; a second dispatcher B installed on TO with its own CA (T-062) | A, then the agent: `dpkg -i` of the TO debs; then the agent is paired with B the usual way (`request-pairing --dispatcher dispatcher2`, `approve` on B) | A runs after the upgrade; after pairing with B the agent's key and certificate are unchanged, its bundle holds both CAs and its map both dispatchers, B's registry pins the agent's CA, both A and B run the script, the agent was not restarted (same MainPID, `ca-bundle-reload` logged), and no file of B holds a line of A's CA key; `doctor` on the agent and on B reports no problems; after `remove-dispatcher` of A, `doctor` notes that no trusted dispatcher can renew the agent's certificate, its fix (re-key with B) works, A's CA left unused is removed by `doctor --fix`, a second `--fix` changes nothing, and B still runs the script |
+| s7 | A dispatcher and an agent on TO, the agent's common and agent debs relabelled as three versions of one build (V1 installed, V2, V3 whose agent exits at start); `ctrl-exec-self-upgrade` enabled with its documented entry and root profile; bundles put in its `incoming/` (T-131) | through `ced run` only: V1 to V2, then V2 to V3 | preview exits 10 and changes nothing; no rollback set, a wrong sha256 and a run in flight are refused (3); V2 starts (an id), the unit outlives the executor and agent restarts, `status` reads done, both packages at V2, the services restarted, V2 kept, scripts run; V3 starts, `status` reads rolled-back naming the agent service, V2 installed again and scripts run |
 
-s5 checks the release under test rather than an upgrade: run it as
-`run.sh --from <last release> --to <ref> s5` (FROM is not installed).
+s5 and s7 check the release under test rather than an upgrade: run them as
+`run.sh --from <last release> --to <ref> s5 s7` (FROM is not installed).
 
 Every other scenario first checks that its estate works on FROM; if not it reports
 `ERROR` (the estate, not the upgrade, is wrong). The estates are generic
