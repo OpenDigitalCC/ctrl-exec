@@ -209,6 +209,9 @@ The package:
   zone) **disabled** and with no source address, on a fresh install where no
   rule of that name exists and the router has a `wan` zone - see
   *The 7443 firewall rule on OpenWrt* below;
+- ships `ctrl-exec-self-upgrade` (not enabled) and creates its directory
+  `/etc/ctrl-exec-upgrade` (root:root 0700, empty) - *Upgrading the agent
+  through ctrl-exec (OpenWrt)* below;
 - lists `/etc/ctrl-exec-agent/` and `/opt/ctrl-exec-scripts/` in
   `/lib/upgrade/keep.d`, so a sysupgrade that keeps settings keeps the config,
   certificates, state and scripts (reinstall the package after the sysupgrade).
@@ -239,6 +242,76 @@ off by default in `scripts.conf`) is a bash script: `opkg install bash` (or
 `apk add bash`) before enabling it. Moving a router from a tarball install to
 the package: run `./install.sh --uninstall` from the tarball first (it keeps
 the config and certificates), then install the package.
+
+#### Upgrading the agent through ctrl-exec (OpenWrt)
+
+From the release after 0.14.18 on, a router whose agent runs the executor can
+be upgraded with no SSH, as a Debian agent can (*Upgrading an agent through
+ctrl-exec (Debian)* below; REFERENCE.md has the calls, checks and exit
+codes). `ctrl-exec-self-upgrade` checks the package and hands the install to
+procd as a transient service (added over ubus, with no init script, so the
+package's prerm does not stop it), which installs with opkg (24.10) or apk
+(25.12), checks the router and rolls back to the kept package when a check
+fails. The package arrives as the run's confidential input, in base64: the
+file transfer plugin's receiver needs bash and openssl, which a router does
+not have.
+
+It is not enabled by the package. Add once, by hand (0.14.18 is installed the
+usual way, so this is done then):
+
+```ini
+# /etc/ctrl-exec-agent/scripts.conf (two lines, one script; dispatchers= names
+# the dispatcher(s) allowed to upgrade this router)
+ctrl-exec-self-upgrade = /usr/lib/ctrl-exec/ctrl-exec-self-upgrade profile=self-upgrade dispatchers=d1
+ctrl-exec-self-upgrade-receive = /usr/lib/ctrl-exec/ctrl-exec-self-upgrade profile=self-upgrade input=raw dispatchers=d1
+
+# /etc/ctrl-exec-agent/agent.conf
+[profile self-upgrade]
+run_as = root
+```
+
+Then `/etc/init.d/ctrl-exec-executor restart` and `/etc/init.d/ctrl-exec-agent
+reload`. The profile has no `writable`, unlike Debian's: a profile with
+`writable` gets a private `/tmp`, and on OpenWrt `/var/run` (procd's ubus
+socket) is under `/tmp`, so the script could not reach procd (it refuses and
+says so). It keeps no capabilities, and `/etc/ctrl-exec-agent` stays read-only
+to it. Limit both entries in the dispatcher's auth hook too (an upgrade
+token).
+
+`/etc/ctrl-exec-upgrade` holds `incoming/` (the archive), `kept/` (the
+installed version's package: the rollback set) and `runs/<id>/`. It is on
+flash because `/var` is RAM and the rollback set must survive a reboot; it is
+not in the sysupgrade keep list (after a sysupgrade the package is reinstalled
+anyway, and the next upgrade seeds the rollback set again).
+
+Space, on the flash overlay: the upgrade needs free at least twice the
+package's installed size plus the archive - about 2.4 MB for a 0.14 agent
+(installed size 0.9 MB, archive 0.3 MB, 0.6 MB with the rollback seed) - and
+afterwards `kept/` keeps one package (about 0.3 MB). `df -h /overlay` (or `/`
+on an ext4 image) shows it; `--preview` prints the free and needed space.
+
+An upgrade from the dispatcher host, with the release's packages and their
+`.sha256` files in the current directory (here 0.14.18 to 0.14.19; the
+installed version's package goes in too the first time, as the rollback set):
+
+```bash
+tar -czf upgrade.tar.gz ctrl-exec-agent_0.14.19_x86_64.ipk ctrl-exec-agent_0.14.18_x86_64.ipk
+base64 upgrade.tar.gz > upgrade.b64
+sha=$(cut -d' ' -f1 ctrl-exec-agent_0.14.19_x86_64.ipk.sha256 \
+      ctrl-exec-agent_0.14.18_x86_64.ipk.sha256 | paste -sd,)
+ced run router-01 ctrl-exec-self-upgrade-receive --input-file upgrade.b64 -- receive --file upgrade.tar.gz
+ced run router-01 ctrl-exec-self-upgrade -- upgrade --file upgrade.tar.gz --sha256 "$sha" --preview
+ced run router-01 ctrl-exec-self-upgrade -- upgrade --file upgrade.tar.gz --sha256 "$sha"
+# id=3f9c0a6e2b71d845 ...; the agent restarts within a minute
+ced run router-01 ctrl-exec-self-upgrade -- status 3f9c0a6e2b71d845
+ced ping router-01
+```
+
+On 25.12 the same with the `.apk` files. The input is limited by
+`max_input_bytes` on the dispatcher and in the router's `agent.conf` (default
+1048576 bytes, enough for the two packages in base64, about 0.8 MB); a larger
+archive needs both raised (at most 4194304, the executor's limit). The
+archive is removed from flash once the upgrade has started.
 
 #### Upgrading a router from OpenWrt 24.10 to 25.12
 
@@ -458,8 +531,8 @@ at `/usr/lib/ctrl-exec/ctrl-exec-self-upgrade`) checks the packages and hands
 the install to a systemd unit that survives the executor and agent restarts,
 checks the host afterwards and rolls back when a check fails. REFERENCE.md
 describes its calls, checks and exit codes; SECURITY.md what enabling it
-grants. Dispatcher hosts and OpenWrt are not covered yet (the script refuses
-them).
+grants. OpenWrt routers: *Upgrading the agent through ctrl-exec (OpenWrt)*
+above. Dispatcher hosts are not covered yet (the script refuses them).
 
 It is not enabled by the package. On each host that should allow it, add
 once, by hand (both files are read-only to every action) - the release that

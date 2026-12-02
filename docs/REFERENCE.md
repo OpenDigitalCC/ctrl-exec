@@ -2642,27 +2642,45 @@ bad usage.
 
 ### ctrl-exec-self-upgrade
 
-Upgrades the host's ctrl-exec packages through a ctrl-exec run (Debian with
-systemd; OpenWrt and dispatcher hosts are later phases). A script shipped in
-the agent package at `/usr/lib/ctrl-exec/ctrl-exec-self-upgrade`, run through
-`ced run` like any script. The package never enables it: the operator adds
-its `scripts.conf` entry and root profile (INSTALL.md, *Upgrading an agent
-through ctrl-exec*).
+Upgrades the host's ctrl-exec packages through a ctrl-exec run: Debian with
+systemd (dpkg and apt-get), and OpenWrt with procd (opkg and `.ipk` on 24.10,
+apk and `.apk` on 25.12); dispatcher hosts are a later phase. A script shipped
+in the agent package (the `.deb`, the `.ipk` and the `.apk`) at
+`/usr/lib/ctrl-exec/ctrl-exec-self-upgrade`, run through `ced run` like any
+script. The package never enables it: the operator adds its `scripts.conf`
+entry and root profile (INSTALL.md, *Upgrading an agent through ctrl-exec*,
+and for OpenWrt *Upgrading the agent through ctrl-exec (OpenWrt)*).
 
 ```bash
 ced run agent-01 ctrl-exec-self-upgrade -- upgrade --file <name> \
     --sha256 <hex>[,<hex>...] [--allow-downgrade] [--no-rollback] [--preview]
 ced run agent-01 ctrl-exec-self-upgrade -- status <id>
 ced run agent-01 ctrl-exec-self-upgrade -- show
+# OpenWrt: the archive in base64 as the run's input (an input=raw entry)
+ced run router-01 ctrl-exec-self-upgrade-receive --input-file <name>.b64 -- receive --file <name>
 ```
 
 Every argument is a plain token (letters, digits, `_ . , : = @ + -`); none is a
-path or a URL. `--file` names a gzip tar archive in
-`/var/lib/ctrl-exec-upgrade/incoming/` by its base name (the file transfer
-plugin's receiver puts it there). The archive holds the package files flat, or
-under one top directory, and nothing else: `ctrl-exec-common` and every other
-ctrl-exec package installed on the host, at one version. It may also hold the
-installed version's packages, which then become the rollback set.
+path or a URL. `--file` names a gzip tar archive in the upgrade directory's
+`incoming/` by its base name: `/var/lib/ctrl-exec-upgrade/incoming/` on
+Debian (the file transfer plugin's receiver puts it there),
+`/etc/ctrl-exec-upgrade/incoming/` on OpenWrt (on flash: `/var` is RAM there;
+`receive` puts it there). The archive holds the package files flat, or under
+one top directory, and nothing else: on Debian `ctrl-exec-common` and every
+other ctrl-exec package installed on the host, at one version; on OpenWrt the
+one `ctrl-exec-agent_<v>_<arch>.ipk` (opkg) or `.apk` (apk). It may also hold
+the installed version's packages, which then become the rollback set.
+
+**receive** `--file <name>` (OpenWrt, where the file transfer's receiver,
+which needs bash and openssl, does not run) reads the run's input - the one
+field of a `scripts.conf` entry with `input=raw`, the archive in base64 - and
+writes it to `incoming/<name>` (0600; written beside the final name and
+renamed). Anything but base64 (an entry without `input=raw` gets the context
+JSON on stdin) is refused (exit 3) and nothing is written. It prints
+`received=`, `bytes=` and `sha256=` (of the archive) and exits 0; 1 when the
+file cannot be written (a full flash). The input is bounded by
+`max_input_bytes` on the dispatcher and the agent (default 1048576: an
+archive of up to about 750 KB) and by the executor's 4 MiB.
 
 `--sha256`
 : The sha256 of each package file, as the release publishes them
@@ -2682,17 +2700,25 @@ installed version's packages, which then become the rollback set.
   free and needed space, how the unit starts), and exit 10.
 
 **upgrade** checks the archive and its packages, then hands the install to a
-transient systemd unit, `ctrl-exec-self-upgrade-<id>`, and returns at once
-with `id=<id>`, `state=pending`, `from=` and `to=`. The unit runs as root
-outside the executor and the profile, so the restart of the executor and the
-agent does not end it. It waits 5 seconds (for the reply to reach the caller),
-records the host's state, installs with `apt-get` given an empty source list
-(nothing can be downloaded), and checks the host for up to 60 seconds:
+unit the service manager runs and returns at once with `id=<id>`,
+`state=pending`, `from=` and `to=`. On Debian that is a transient systemd
+unit, `ctrl-exec-self-upgrade-<id>`; on OpenWrt an instance `<id>` of the
+procd service `ctrl-exec-self-upgrade`, added over ubus (`ubus call service
+add`): a service with no init script, so no package's prerm stops it, and no
+respawn. The next `upgrade` or `status` removes a finished instance from
+procd. The unit runs as root outside the executor and the profile, so the
+restart of the executor and the agent does not end it. It waits 5 seconds
+(for the reply to reach the caller), records the host's state, installs
+offline (Debian: `apt-get` given an empty source list; opkg: `opkg install`,
+with `--force-downgrade` for a downgrade or a rollback; apk: `apk add
+--allow-untrusted --no-network`), and checks the host for up to 60 seconds:
 
 - every package installed at the target version and configured;
-- each of `ctrl-exec-executor`, `ctrl-exec-agent` and `ctrl-exec-api` that was
-  active is active, on a new pid (one not restarted by the install is
-  restarted once, then checked again);
+- each of `ctrl-exec-executor`, `ctrl-exec-agent` and (Debian)
+  `ctrl-exec-api` that was active is active, on a new pid (one not restarted
+  by the install is restarted once, then checked again); on OpenWrt active
+  and the pid are procd's (`ubus call service list`), the restart is
+  `/etc/init.d/<name> restart`;
 - the executor socket exists and `doctor --json` reports no `executor`
   problem; something listens on the agent's `port` (from `/proc/net/tcp` or
   `tcp6`); `self-check` and `self-ping` pass;
@@ -2709,21 +2735,30 @@ every check passes the installed packages become the kept rollback set
 back and checked the same way (`state=rolled-back`, `reason=` the first failed
 check); if that fails too, `state=rollback-failed` with `recovery=` lines: the
 commands that finish the recovery at the console. With `--no-rollback` a
-failure is `state=failed`, the host as the package manager left it.
+failure is `state=failed`, the host as the package manager left it. On
+OpenWrt the archive is removed from `incoming/` once the unit has started
+(flash is small; the packages are in the run and in `kept/`).
 
 Refused (exit 3), nothing started: not `run_as = root` under the executor; not
-a Debian dpkg install with systemd (a tarball, NixOS or container install); a
-dispatcher host; another upgrade in progress; an archive member that is not a
-regular file named `ctrl-exec-(common|agent|dispatcher)_<v>_<arch>.deb`; a
-sha256 not in the list, or a value matching no package; control data that does
-not match the file name; an architecture the host does not install; more than
+a Debian dpkg install with systemd, nor an OpenWrt opkg or apk install with
+procd reachable over ubus (a tarball, NixOS or container install; on OpenWrt
+a profile with `writable`, whose private `/tmp` hides `/var/run` and the
+ubus socket); a dispatcher host; another upgrade in progress; an archive
+member that is not a regular file named for this host's package format
+(`ctrl-exec-(common|agent|dispatcher)_<v>_<arch>.deb`; on OpenWrt
+`ctrl-exec-agent_<v>_<arch>.ipk` or `.apk`); a sha256 not in the list, or a
+value matching no package; control data (the `.ipk`'s control file, the
+`.apk`'s `apk adbdump`) that does not match the file name; an architecture the
+host does not install (`opkg print-architecture`, `/etc/apk/arch`); more than
 one target version; an installed component missing, or a component not
 installed (self-upgrade never adds one); a downgrade without
-`--allow-downgrade`; a dependency the offline `apt-get --simulate` would fetch,
-or a package it would remove; no rollback set for the installed version
-(neither kept nor in the archive) without `--no-rollback`; less free space than
-twice the installed size plus the archive; another run in flight on the
-executor (its restart would end it).
+`--allow-downgrade`; a dependency the offline `apt-get --simulate` would
+fetch, or a package it would remove (OpenWrt: a `Depends` entry that is not
+installed); no rollback set for the installed version (neither kept nor in
+the archive) without `--no-rollback`; less free space than twice the
+installed size plus the archive (on OpenWrt on the flash overlay, which holds
+`/usr` and `/etc/ctrl-exec-upgrade`); another run in flight on the executor
+(its restart would end it).
 
 **status** prints the run's `key=value` lines (`id`, `state`, `from`, `to`,
 `packages`, `rollback`, `started`, `finished`, `reason`, `note`, `recovery`).
@@ -2735,7 +2770,7 @@ recorded, as `failed` with `reason=the upgrade unit ended without a result`.
 five runs.
 
 Each step is logged with the tag `ctrl-exec-self-upgrade` and in
-`/var/lib/ctrl-exec-upgrade/runs/<id>/log`; nothing but the result goes to the
+`runs/<id>/log` of the upgrade directory; nothing but the result goes to the
 run's output.
 
 | Code | upgrade | status |

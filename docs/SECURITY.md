@@ -1434,7 +1434,7 @@ limitations, Docker-specific notes), see SECURITY-OPERATIONS.md.
 
 ## Self-upgrade (ctrl-exec-self-upgrade)
 
-`ctrl-exec-self-upgrade` (Debian agents; REFERENCE.md, INSTALL.md) installs
+`ctrl-exec-self-upgrade` (Debian and OpenWrt agents; REFERENCE.md, INSTALL.md) installs
 ctrl-exec packages as root, from a run. It is shipped in the agent package and
 never enabled by it: it runs only on a host whose operator added its
 `scripts.conf` entry and its `run_as = root` profile by hand.
@@ -1459,6 +1459,28 @@ Leaving the profile
   `/var/lib/ctrl-exec-agent` included. The unit runs a copy of the installed
   version's script (`runs/<id>/stage2`), never code from the archive.
 
+Leaving the profile on OpenWrt
+: The install runs as an instance of the procd service
+  `ctrl-exec-self-upgrade`, added over ubus by the run: a transient service
+  with no init script (no package's prerm stops it) and no respawn, run by
+  procd as root. ubus admits root, which the run is. The OpenWrt profile has
+  no `writable` (a `writable` profile's private `/tmp` would hide the ubus
+  socket, `/var/run` being under `/tmp` there), so stage 1 is confined less
+  than on Debian: no capabilities and `/etc/ctrl-exec-agent` and
+  `/var/lib/ctrl-exec-agent` read-only as for every profile, but the rest of
+  the filesystem as root's file modes allow. Stage 1 writes only
+  `/etc/ctrl-exec-upgrade`; what it may run as root comes from its own checked
+  arguments and archive, as on Debian.
+
+Delivery on OpenWrt
+: `receive` writes the archive from the run's confidential input (an
+  `input=raw` entry, base64): never on a command line, in a log or in the run
+  store. It accepts only base64 (decoded by perl's own `unpack`, no helper
+  program) and writes only `incoming/<name>` (a plain base name), beside the
+  final name first and then renamed. The `.ipk` and `.apk` are unsigned (the
+  `.apk` is installed with `--allow-untrusted`); the `--sha256` list is the
+  check on the file, as on Debian.
+
 Arguments and archive
 : Arguments are plain tokens; none is a path. The archive is named by its base
   name and read from `incoming/` only. Its members must be regular files named
@@ -1472,9 +1494,10 @@ Arguments and archive
   self-upgrade never downloads.
 
 Directory
-: `/var/lib/ctrl-exec-upgrade` is root:root 0700 (files 0600); the script
-  refuses a directory writable by group or other. The agent user never writes
-  it. The kept rollback set is in it.
+: `/var/lib/ctrl-exec-upgrade` (OpenWrt: `/etc/ctrl-exec-upgrade`, on flash)
+  is root:root 0700 (files 0600); the script refuses a directory writable by
+  group or other. The agent user never writes it. The kept rollback set is in
+  it.
 
 Downgrades and runs in flight
 : A lower version is refused without `--allow-downgrade` (a rollback is a
