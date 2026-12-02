@@ -10,6 +10,8 @@
 # HUP from start-up is applied as one reload; every other mode restores the
 # default action first (a HUP still ends a CLI command). Only when run as the
 # program: a test that loads this file keeps its own signal mask.
+use strict;
+use warnings;
 BEGIN {
     if ($0 eq __FILE__) {
         require POSIX;
@@ -17,8 +19,6 @@ BEGIN {
     }
 }
 
-use strict;
-use warnings;
 use feature qw(signatures);
 no warnings qw(experimental::signatures);
 use FindBin qw($Bin);
