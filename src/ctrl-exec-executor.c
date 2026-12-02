@@ -936,6 +936,8 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  *       [u32 nfields] nfields*([field name] [field value])     (T-013)
  *   v3: [u32 total] [u32 FRAME_V3_MAGIC] [field caller] then v2 from [field reqid]
  *       on                                                      (T-101)
+ *   v4: [u32 total] [u32 FRAME_V4_MAGIC] [u32 grace] [field caller] then v2
+ *       from [field reqid] on; an empty caller is none          (T-017)
  * Response (executor -> front-end):
  *   [i32 exit] [u32 len][stdout] [u32 len][stderr]
  * Length-prefixed throughout so args/stdin may hold arbitrary bytes (args still
@@ -968,7 +970,22 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  * or forks; the agent then sends the run again without the name. Every refusal
  * of a malformed v2 or v3 frame here says "malformed input frame", never the
  * old "malformed request", so the agent cannot mistake this executor for an
- * older one. */
+ * older one.
+ *
+ * v4 is an async run (T-017): v3 plus the run's grace, sent by the agent's
+ * detached job, which runs as the agent's own user, holds this connection for
+ * the run's lifetime and writes the agent's run store itself. Everything is
+ * decided exactly as for v1-v3 (path, profile, input mode, dispatchers=), and
+ * every refusal is the usual reply. Only when the action is about to start
+ * does the executor first write [u32 FRAME_V4_MAGIC] ("accepted"), then the
+ * usual response when it ends. And while it runs, the connection closing
+ * (the job has gone: killed, or its host shutting down) stops the action:
+ * SIGTERM to its process group, then SIGKILL after the grace - so no action
+ * outlives the job that would record it. Nothing else changes: the same stop
+ * bytes, the same response, nothing written anywhere. FRAME_V4_MAGIC is
+ * larger than MAX_FRAME too, so an executor that predates v4 replies
+ * "malformed request" without running anything, and the agent refuses the
+ * async run with a reason, as before. */
 
 #define MAX_FRAME   (16 * 1024 * 1024)   /* 16MB request cap */
 #define MAX_ARGS    256
@@ -980,6 +997,8 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  * here with a reason that names the limit. */
 #define FRAME_V2_MAGIC   0xCE0E0002u
 #define FRAME_V3_MAGIC   0xCE0E0003u
+#define FRAME_V4_MAGIC   0xCE0E0004u
+#define MAX_HANGUP_GRACE 300            /* the agent's MAX_GRACE (T-124) */
 #define MAX_CALLER_NAME  64
 
 /* A v3 caller name (T-101): 1..MAX_CALLER_NAME of A-Z a-z 0-9 . _ @ -, the
@@ -1657,11 +1676,17 @@ static double mono_now(void) {
  * The action leads its own process group (T-124). cfd is the agent's
  * connection, read for stop bytes while the action runs. A stop byte only ever
  * signals this connection's own action: what runs, as whom and under which
- * profile is still decided from this process's own config alone. */
+ * profile is still decided from this process's own config alone.
+ *
+ * hangup_grace (T-017) is -1 for a sync run: the connection closing stops
+ * nothing, as before. For an async run (a v4 frame) it is the run's grace:
+ * the connection closing means the agent's job has gone, and the action is
+ * stopped as the job would have stopped it - SIGTERM, then SIGKILL when the
+ * grace is over. */
 static int run_with_profile(const profile_t *p, const char *path, char *const argv[],
                             const char *indata, size_t inlen, int allow_unpriv,
                             int ownership_strict, const char *path_env,
-                            const run_input_t *ri, int cfd,
+                            const run_input_t *ri, int cfd, int hangup_grace,
                             int *exit_out, buf_t *out, buf_t *err) {
     int o[2], e[2], in[2];
     if (pipe(o) || pipe(e) || pipe(in)) return -1;
@@ -1847,20 +1872,40 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
     int watch = cfd;            /* the agent's connection, until it stops us */
     int stop = 0;               /* 0 running, 1 SIGTERM sent, 2 SIGKILL sent */
     double drain_end = 0;
+    double kill_at = 0;         /* async: SIGKILL due after the job has gone (T-017) */
     while (open_n > 0 || infd >= 0) {
         fd_set rd, wr; FD_ZERO(&rd); FD_ZERO(&wr); int mx = -1;
         for (int i = 0; i < 2; i++) if (fds[i] >= 0) { FD_SET(fds[i], &rd); if (fds[i] > mx) mx = fds[i]; }
         if (infd >= 0) { FD_SET(infd, &wr); if (infd > mx) mx = infd; }
         if (watch >= 0) { FD_SET(watch, &rd); if (watch > mx) mx = watch; }
         if (mx < 0) break;
-        /* After SIGKILL, wake regularly to end the drain in time. */
-        struct timeval tv = { 0, 200000 };
-        if (select(mx + 1, &rd, &wr, NULL, stop == 2 ? &tv : NULL) < 0) { if (errno == EINTR) continue; break; }
+        /* After SIGKILL, wake regularly to end the drain in time; while an
+         * async run's SIGKILL is due, wake for it. */
+        struct timeval tv = { 0, 200000 }, *tvp = NULL;
+        if (stop == 2) tvp = &tv;
+        else if (kill_at > 0) {
+            double left = kill_at - mono_now();
+            if (left < 0) left = 0;
+            tv.tv_sec = (time_t)left;
+            tv.tv_usec = (suseconds_t)((left - (double)tv.tv_sec) * 1e6);
+            tvp = &tv;
+        }
+        if (select(mx + 1, &rd, &wr, NULL, tvp) < 0) { if (errno == EINTR) continue; break; }
         if (watch >= 0 && FD_ISSET(watch, &rd)) {
             unsigned char cb[16];
             ssize_t n = recv(watch, cb, sizeof(cb), MSG_DONTWAIT);
             if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                watch = -1;     /* end of the request, or the agent gone: nothing changes */
+                watch = -1;     /* end of the request, or the agent gone */
+                if (hangup_grace >= 0) {
+                    /* An async run (T-017): its job has gone. Sync: nothing changes. */
+                    if (stop < 1) {
+                        fprintf(stderr, "ctrl-exec-executor: the agent's async job has gone; "
+                                        "SIGTERM to the action's process group\n");
+                        kill(-pid, SIGTERM);
+                        stop = 1;
+                    }
+                    if (stop == 1) kill_at = mono_now() + hangup_grace;
+                }
             }
             for (ssize_t i = 0; i < n; i++) {
                 if (cb[i] == STOP_TERM && stop < 1) {
@@ -1877,6 +1922,13 @@ static int run_with_profile(const profile_t *p, const char *path, char *const ar
                     watch = -1;
                 }
             }
+        }
+        if (stop == 1 && kill_at > 0 && mono_now() >= kill_at) {
+            fprintf(stderr, "ctrl-exec-executor: the async run's grace is over; SIGKILL "
+                            "to the action's process group\n");
+            kill(-pid, SIGKILL);
+            stop = 2;
+            drain_end = mono_now() + KILL_DRAIN_SECS;
         }
         if (stop == 2 && mono_now() >= drain_end) break;
         if (infd >= 0 && FD_ISSET(infd, &wr)) {
@@ -1938,17 +1990,33 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
     if (read_all(cfd, frame, total) != 0) { wipe(frame, total); free(frame); return; }
 
     uint32_t off = 0;
-    int v3 = (total >= 4 && be32(frame) == FRAME_V3_MAGIC);
+    int v4 = (total >= 4 && be32(frame) == FRAME_V4_MAGIC);
+    int v3 = v4 || (total >= 4 && be32(frame) == FRAME_V3_MAGIC);   /* v4 is v3 + grace */
     int v2 = v3 || (total >= 4 && be32(frame) == FRAME_V2_MAGIC);   /* v3 is v2 + caller */
     if (v2) off = 4;
+    /* v4: an async run (T-017) and its grace, bounded as the agent bounds it. */
+    int hangup_grace = -1;
+    int grace_bad = 0;
+    if (v4) {
+        if (total - off < 4) grace_bad = 1;
+        else {
+            uint32_t g = be32(frame + off);
+            off += 4;
+            if (g > MAX_HANGUP_GRACE) grace_bad = 1;
+            else hangup_grace = (int)g;
+        }
+    }
     /* v3: the caller's name (T-101), held to its shape; an invalid one is
      * dropped (the run goes on without it) and logged without the value. */
     char *callerv = NULL;
     uint32_t callerlen = 0;
     int caller_bad = 0;
-    if (v3) {
+    if (v3 && !grace_bad) {
         callerv = take_field(frame, total, &off, &callerlen);
         if (!callerv) caller_bad = 1;
+        else if (v4 && callerlen == 0) {
+            free(callerv); callerv = NULL;      /* v4: an empty caller is none */
+        }
         else if (!caller_name_ok(callerv, callerlen)) {
             fprintf(stderr, "ctrl-exec-executor: dropped an invalid caller name "
                             "(allowed: A-Z a-z 0-9 . _ @ -, 1-%d characters)\n", MAX_CALLER_NAME);
@@ -1961,7 +2029,7 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
     char *script = take_field(frame, total, &off, NULL);
     uint32_t inlen = 0;
     char *indata = take_field(frame, total, &off, &inlen);
-    int bad = (caller_bad || !reqid || !disp || !script || !indata);
+    int bad = (grace_bad || caller_bad || !reqid || !disp || !script || !indata);
 
     /* v2: the context for CTRL_EXEC_CONTEXT - an environment string, so no NUL. */
     char *ctxenv = NULL;
@@ -2151,12 +2219,19 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
             }
             if (why[0]) {
                 buf_add(&err, why, strlen(why));
+            } else if (v4 && write_u32(cfd, FRAME_V4_MAGIC) != 0) {
+                /* An async run whose job has already gone: nobody would record
+                 * it, so it does not start. */
+                fprintf(stderr, "ctrl-exec-executor: the agent's async job went before "
+                                "its run started; not started\n");
             } else {
+                /* v4: "accepted" is written above, just before the action
+                 * starts; everything that refuses the run is before it. */
                 argv[0] = spath;                      /* argv[0] = resolved path */
                 run_with_profile(p, spath, argv, feed, feedlen, allow_unpriv,
                                  cfg->ownership_strict, cfg->path_env,
                                  (ri.env[0] || ri.env[2] || ri.dir) ? &ri : NULL, cfd,
-                                 &ecode, &out, &err);
+                                 hangup_grace, &ecode, &out, &err);
             }
             /* The action has been reaped (or never started): the directory goes
              * whatever way it ended. */

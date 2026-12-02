@@ -15,7 +15,10 @@ package Exec::Agent::ExecClient;
 #               [u32 nfields] nfields*([field name][field value])
 #   request v3: [u32 total][u32 FRAME_V3_MAGIC][field caller] then v2 from
 #               [field reqid] on
-#   response:   [i32 exit][field stdout][field stderr]
+#   request v4: [u32 total][u32 FRAME_V4_MAGIC][u32 grace][field caller] then
+#               v2 from [field reqid] on (an empty caller is none)
+#   response:   [i32 exit][field stdout][field stderr]; for v4, when the run
+#               starts, [u32 FRAME_V4_MAGIC] first
 #
 # v2 carries confidential run input (T-013): stdin is the context JSON for an
 # input=context script (with 'input' when there is input), context is the JSON
@@ -34,6 +37,16 @@ package Exec::Agent::ExecClient;
 # any frame, and replies "executor: malformed request" before it looks up
 # or runs anything; run() then sends the same run once more without the
 # name (v1/v2 as above) and says so (executor_no_caller).
+#
+# v4 (T-017) is an async run: the agent's detached job (its own user) sends it
+# and holds the connection for the run's lifetime. The executor decides the
+# run exactly as for v1-v3; when the action is about to start it writes
+# FRAME_V4_MAGIC ("accepted"), and the usual response when it ends. A refusal
+# is the usual response with nothing before it. While the action runs, the
+# connection closing stops it (SIGTERM, the grace, SIGKILL), so a job that is
+# killed does not leave its script running. An executor older than v4 replies
+# "executor: malformed request" without running anything: run() reports it
+# (executor_no_async) and the agent refuses the async run with that reason.
 
 use strict;
 use warnings;
@@ -77,6 +90,9 @@ sub _field ($s) { pack('N', length $s) . $s }
 use constant {
     FRAME_V2_MAGIC => 0xCE0E0002,
     FRAME_V3_MAGIC => 0xCE0E0003,
+    FRAME_V4_MAGIC => 0xCE0E0004,
+    MAX_GRACE      => 300,                 # the executor's bound for a v4 grace
+    STOP_POLL      => 0.25,                # seconds between looks at a stop_check
     MAX_FRAME      => 16 * 1024 * 1024,    # the executor's request cap
     STOP_TERM      => 'T',                 # T-124 stop bytes (src/ctrl-exec-executor.c)
     STOP_KILL      => 'K',
@@ -85,6 +101,12 @@ use constant {
 
 # The old executor's reply to a frame it cannot parse.
 my $OLD_EXECUTOR_REPLY = "executor: malformed request\n";
+
+sub old_executor_async_message () {
+    return "ctrl-exec-executor does not support async runs: it is older than this "
+         . "agent. Restart ctrl-exec-executor.service so the upgraded executor "
+         . "runs, or run synchronously.";
+}
 
 sub old_executor_message () {
     return "ctrl-exec-executor does not support run input: it is older than this "
@@ -135,8 +157,16 @@ sub _read_field ($sock) {
 # watch (a handle readable when the caller has gone) the run is stopped as
 # described above; the result then has exit -1 and stopped => 'deadline' or
 # 'caller-gone', with the output when the executor replied within the grace.
+#
+# With async => 1 (T-017) a v4 frame is sent: on_accept (a coderef) is called
+# when the executor has accepted the run and its action is starting, and
+# stop_check (a coderef, polled every STOP_POLL seconds) stops the run like
+# the deadline does (stopped => 'requested'). A run the executor did not start
+# returns refused => 1 with its reply (exit, stdout, stderr, error), or
+# executor_no_async when the executor predates v4; on_accept is not called.
 sub run (%o) {
     my $caller = $o{caller_name};
+    return _run_once($caller, %o) if $o{async};
     return _run_once(undef, %o) unless defined $caller && length $caller;
     my $r = _run_once($caller, %o);
     return $r unless $r->{executor_no_v3};
@@ -154,7 +184,8 @@ sub _run_once ($caller, %o) {
     my $stdin = defined $o{stdin} ? $o{stdin} : '';
     my $reqid = $o{reqid} // '';
     my $disp  = $o{dispatcher_id} // '';
-    my $v3    = defined $caller;
+    my $v4    = $o{async} ? 1 : 0;
+    my $v3    = $v4 || defined $caller;
     my $v2    = $v3 || defined $o{context} || defined $o{input};
 
     my $inner;
@@ -166,7 +197,11 @@ sub _run_once ($caller, %o) {
             utf8::encode($bytes);
             $fields .= _field($name) . _field($bytes);
         }
-        $inner = ($v3 ? pack('N', FRAME_V3_MAGIC) . _field($caller) : pack('N', FRAME_V2_MAGIC))
+        my $grace = int($o{grace} // 5);
+        $grace = MAX_GRACE if $grace > MAX_GRACE;
+        $grace = 0 if $grace < 0;
+        $inner = ($v4 ? pack('NN', FRAME_V4_MAGIC, $grace) . _field($caller // '')
+                 : $v3 ? pack('N', FRAME_V3_MAGIC) . _field($caller) : pack('N', FRAME_V2_MAGIC))
                . _field($reqid) . _field($disp) . _field($script) . _field($stdin)
                . _field($o{context} // '')
                . pack('N', scalar @args) . join('', map { _field($_) } @args)
@@ -195,15 +230,41 @@ sub _run_once ($caller, %o) {
             unless defined $w && $w == length $frame;
     }
 
+    # v4: "accepted" before the action starts, or a refusal (the usual reply).
+    my $eh;
+    if ($v4) {
+        $eh = _read_all($sock, 4);
+        return { exit => -1, error => 'executor closed before responding', refused => 1 }
+            unless defined $eh;
+        if ($eh eq pack('N', FRAME_V4_MAGIC)) {
+            undef $eh;
+            $o{on_accept}->() if $o{on_accept};
+        }
+        else {
+            my $exit = unpack 'l>', $eh;
+            my $out  = _read_field($sock);
+            my $err  = _read_field($sock);
+            return { exit => -1, error => 'truncated executor response', refused => 1 }
+                unless defined $out && defined $err;
+            return { exit => -1, error => old_executor_async_message(), refused => 1,
+                     executor_no_async => 1 }
+                if $exit == -1 && $out eq '' && $err eq $OLD_EXECUTOR_REPLY;
+            (my $why = Encode::decode('UTF-8', $err)) =~ s/\s+\z//;
+            return { exit => $exit, stdout => Encode::decode('UTF-8', $out),
+                     stderr => Encode::decode('UTF-8', $err), refused => 1,
+                     error => (length $why ? $why : 'the executor did not start the run') };
+        }
+    }
+
     my $stopped;
-    if (defined $o{stop_at} || $o{watch}) {
-        $stopped = _await_reply($sock, $o{stop_at}, $o{grace}, $o{watch});
+    if (defined $o{stop_at} || $o{watch} || $o{stop_check}) {
+        $stopped = _await_reply($sock, $o{stop_at}, $o{grace}, $o{watch}, $o{stop_check});
         return { exit => -1, stdout => '', stderr => '', stopped => $stopped->{reason} }
             if $stopped && $stopped->{closed};
         $stopped = $stopped->{reason} if $stopped;
     }
 
-    my $eh = _read_all($sock, 4);
+    $eh = _read_all($sock, 4);
     return { exit => -1, stdout => '', stderr => '', stopped => $stopped } if $stopped && !defined $eh;
     return { exit => -1, error => 'executor closed before responding' } unless defined $eh;
     my $exit = unpack 'l>', $eh;                  # signed 32-bit big-endian
@@ -225,12 +286,13 @@ sub _run_once ($caller, %o) {
              ($stopped ? (stopped => $stopped) : ()) };
 }
 
-# Wait for the executor's reply until stop_at or until $watch is readable
-# (T-124). Returns undef when the reply is ready to read before either.
+# Wait for the executor's reply until stop_at, until $watch is readable
+# (T-124) or until $check returns true (T-017; polled every STOP_POLL
+# seconds). Returns undef when the reply is ready to read before any of them.
 # Otherwise STOP_TERM is sent and the reply awaited for the grace, then
 # STOP_KILL and the reply awaited for KILL_WAIT; returns { reason } when it
 # came, or { reason, closed => 1 } when the connection was closed without one.
-sub _await_reply ($sock, $stop_at, $grace, $watch) {
+sub _await_reply ($sock, $stop_at, $grace, $watch, $check = undef) {
     my $reason;
     while (1) {
         my $rin = '';
@@ -241,11 +303,13 @@ sub _await_reply ($sock, $stop_at, $grace, $watch) {
             $wait = $stop_at - Time::HiRes::time();
             $wait = 0 if $wait < 0;
         }
+        $wait = STOP_POLL if $check && (!defined $wait || $wait > STOP_POLL);
         my $n = select(my $rout = $rin, undef, undef, $wait);
         next if $n < 0 && $!{EINTR};
         return if $n > 0 && vec($rout, fileno($sock), 1);
         if ($n > 0 && $watch && vec($rout, fileno($watch), 1)) { $reason = 'caller-gone'; last }
         if (defined $stop_at && Time::HiRes::time() >= $stop_at) { $reason = 'deadline'; last }
+        if ($check && $check->()) { $reason = 'requested'; last }
         return if $n < 0;    # a select error: read the reply as usual
     }
     for my $step ([ STOP_TERM, $grace // 5 ], [ STOP_KILL, KILL_WAIT ]) {

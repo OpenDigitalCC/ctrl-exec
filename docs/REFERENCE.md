@@ -203,6 +203,20 @@ connection close and an agent restart; its result is held on the agent and
 fetched on demand. Agent-side concurrency still applies: a second async run
 of the same script on a host is refused while the first is in flight.
 
+With `executor_socket` set, an async run goes through the executor and runs
+under the script's profile exactly as a sync run does. The agent's detached
+job, which runs as the agent's own user, hands the run to the executor, holds
+its connection for the run's lifetime and writes the result to the agent's
+run store itself; the executor writes nothing there. `status`, `wait`, `stop`
+and the run deadline work as without an executor. If the job is killed, the
+executor stops the script (SIGTERM, the run's grace, SIGKILL) and the run is
+reported lost. A restart of `ctrl-exec-executor.service` ends the runs it
+holds, which are then recorded with exit -1 and the reason. A refusal (a script
+the executor does not permit, an executor that is down) is reported for that
+host as `ERROR` with the reason, as for a sync run. An executor older than the
+agent (not restarted since the upgrade) refuses async runs with a reason that
+says to restart it; sync runs are not affected.
+
 #### Dispatch host resolution
 
 When a host argument matches a registered agent name, both the connect
@@ -342,8 +356,8 @@ API runs the auth hook (action `stop`).
 
 Async runs only. A sync run has no reqid to stop by: its deadline
 (`run --timeout`, `run_deadline`) ends it, and `ced stop` on one says so and
-exits 1. Async runs are not available with the executor, so neither is stop
-there.
+exits 1. Under the executor the stop reaches the script through the
+executor, the same way.
 
 ---
 

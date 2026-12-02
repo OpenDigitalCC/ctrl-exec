@@ -1605,7 +1605,13 @@ Ctrl-C ends its workers the same way. Without a deadline nothing is watched.
 
 **Async runs** get a deadline only from an explicit caller timeout; the
 AsyncRunner job counts it from its start and records `timed_out`. There is no
-connection to watch. Async runs are still refused with an executor.
+connection to watch. With an executor (T-017) the job sends a v4 frame
+(v3 plus the grace) through `ExecClient::run(async => 1)`: the executor writes
+FRAME_V4_MAGIC when the action starts (`on_accept`; `AsyncRunner::submit`
+waits for that or the refusal on a pipe from the job), and the job stops the
+run with the stop bytes at the deadline or when the stop marker appears
+(`stop_check`). If the job's connection closes while the action runs, the
+executor stops it itself (SIGTERM, the grace, SIGKILL).
 
 **Not built:** stopping a run by reqid (filed separately, for async runs).
 

@@ -7,6 +7,8 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 ## 0.14.16 — (unreleased)
 
+- **Added** async runs on agents with `executor_socket` set (until now refused there), so hosts that run every script through the executor, such as the OpenWrt agent, can run long jobs detached and stop them by reqid: the script runs under its profile exactly as a sync run does, the agent's detached job (its own user) records the result in its run store, and `status`, `wait`, `stop`, the run deadline and lost-run detection work as without an executor; a job that is killed has its script stopped by the executor. An executor not yet restarted after the upgrade refuses async runs with a reason that says to restart it; sync runs are unchanged. (T-017)
+
 ## 0.14.15 — OpenWrt 25.12 packages
 
 Upgrading from 0.14.14: nothing to do.

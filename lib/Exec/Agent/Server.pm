@@ -472,18 +472,6 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             });
             return;
         }
-        # Async runs still go through the in-process AsyncRunner, which would not
-        # apply the script's security profile. Rather than silently run an async
-        # job with the wrong (front-end) privilege, refuse it while the executor
-        # is configured. Async-through-executor is a follow-on (2c).
-        if ($config->{executor_socket}) {
-            _send_json($conn, {
-                script => $name, exit => -1, reqid => $reqid,
-                error  => 'async runs are not yet supported with the executor '
-                        . '(privilege separation); run synchronously',
-            });
-            return;
-        }
         unless (length $reqid && $reqid =~ /^[A-Za-z0-9_-]+\z/) {
             _send_json($conn, {
                 script => $name, exit => -1, reqid => $reqid,
@@ -507,6 +495,14 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             stdin_timeout => $config->{stdin_timeout} // 10,
             path          => Exec::Agent::Config::script_path($config),
             (defined $deadline ? (deadline => $deadline, grace => $grace) : ()),
+            # With an executor (T-017) the detached job - this agent's user -
+            # hands the run to the executor, which applies the script's
+            # profile exactly as for a sync run, and records the outcome here
+            # itself. Without one the job runs the script directly, as before.
+            ($config->{executor_socket}
+                ? (executor => _executor_request($config, $reqid, $dispatcher, $name, $args,
+                                                 $context, $input, $input_mode, $caller_name))
+                : ()),
         );
 
         if (!$sub->{ok} && ($sub->{reason} // '') eq 'busy') {
@@ -520,6 +516,23 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
                 script => $name, status => 'busy', reqid => $reqid,
                 error  => 'script already running',
             }));
+            return;
+        }
+        if (!$sub->{ok} && ($sub->{reason} // '') eq 'refused') {
+            # The executor did not start it: the reason, as a sync run gets it.
+            my $why = $sub->{executor_no_async}    ? 'executor does not support async runs'
+                    : $sub->{executor_unavailable} ? 'executor unavailable'
+                    :                                'refused by the executor';
+            Exec::Log::log_action('ERR', {
+                ACTION => 'run-async-refused', REASON => $why, SCRIPT => $name,
+                PEER => $peer, DISPATCHER => $dispatcher, REQID => $reqid,
+                ERROR => $sub->{error},
+            });
+            _send_json($conn, {
+                script => $name, exit => $sub->{exit} // -1, reqid => $reqid,
+                stdout => $sub->{stdout} // '', stderr => $sub->{stderr} // '',
+                error  => $sub->{error},
+            });
             return;
         }
         if (!$sub->{ok}) {
@@ -552,29 +565,9 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
     my %stop = defined $stop_at ? (stop_at => $stop_at, grace => $grace, watch => $conn) : ();
     my $result;
     if ($config->{executor_socket}) {
-        require Exec::Agent::ExecClient;
-        # Confidential input (T-013): the executor takes the input mode from its
-        # own scripts.conf, so it is given everything any mode needs, built as
-        # Runner builds it: the stdin JSON for input=context (with 'input' when
-        # there is any), the CTRL_EXEC_CONTEXT JSON for raw and fields (no input,
-        # and no token: the environment reaches every child the script starts),
-        # and the fields. With no input for an input=context script the frame
-        # is the old one, so such runs work with an executor of either age.
-        my %frame_input;
-        if ($input || $input_mode ne 'context') {
-            my %ctx = %$context;
-            delete $ctx{token};
-            %frame_input = (context => encode_json(\%ctx), input => $input // {});
-        }
         my $r = Exec::Agent::ExecClient::run(
-            socket        => $config->{executor_socket},
-            reqid         => $reqid,
-            dispatcher_id => $dispatcher,
-            script        => $name,
-            args          => $args,
-            stdin         => encode_json($input ? { %$context, input => $input } : $context),
-            %frame_input,
-            (defined $caller_name ? (caller_name => $caller_name) : ()),
+            %{ _executor_request($config, $reqid, $dispatcher, $name, $args,
+                                 $context, $input, $input_mode, $caller_name) },
             %stop,
         );
         if ($r->{executor_no_caller}) {
@@ -665,6 +658,35 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             : ()),
         ($confidential ? (output_confidential => JSON::true) : ()),
     });
+}
+
+# The executor request for a run (Exec::Agent::ExecClient::run's arguments,
+# without the stop options), sync or async (T-017).
+# Confidential input (T-013): the executor takes the input mode from its own
+# scripts.conf, so it is given everything any mode needs, built as Runner
+# builds it: the stdin JSON for input=context (with 'input' when there is any),
+# the CTRL_EXEC_CONTEXT JSON for raw and fields (no input, and no token: the
+# environment reaches every child the script starts), and the fields. With no
+# input for an input=context script a sync frame is the old one, so such runs
+# work with an executor of either age.
+sub _executor_request ($config, $reqid, $dispatcher, $name, $args, $context, $input,
+                       $input_mode, $caller_name) {
+    my %frame_input;
+    if ($input || $input_mode ne 'context') {
+        my %ctx = %$context;
+        delete $ctx{token};
+        %frame_input = (context => encode_json(\%ctx), input => $input // {});
+    }
+    return {
+        socket        => $config->{executor_socket},
+        reqid         => $reqid,
+        dispatcher_id => $dispatcher,
+        script        => $name,
+        args          => $args,
+        stdin         => encode_json($input ? { %$context, input => $input } : $context),
+        %frame_input,
+        (defined $caller_name ? (caller_name => $caller_name) : ()),
+    };
 }
 
 # Largest deadline and grace an agent accepts (T-124), in seconds.

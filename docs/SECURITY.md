@@ -876,7 +876,32 @@ Stopping an async run (T-125)
   API checks the stop through the auth hook (action `stop`, with the reqid and
   recorded submitter, denied as 404 as for `/status`). Sync runs and the
   executor path are unchanged: a stop reaches only runs the agent started
-  itself and records, and async runs are not available under the executor.
+  itself and records. Under the executor the job stops its run with the stop
+  bytes (see the next entry).
+
+Async runs under the executor (T-017)
+: With `executor_socket` set, an async run runs under the script's profile,
+  as a sync run does. The detached job is the agent's own process (the
+  agent's user): it sends the run to the executor in frame v4 (frame v3 plus
+  the run's grace) and holds that connection until the run ends. The
+  executor decides everything exactly as for a sync run - path, profile,
+  identity, capabilities, writable paths, input mode and `dispatchers=` from
+  its own root-owned config, the same privilege-drop order - and refuses with
+  the usual reply. When the action is about to start it first writes an
+  "accepted" word, so a refusal reaches the dispatcher in the `/run` reply
+  and no record is kept. The job writes the run store
+  (`runs/<owner>/<reqid>.json`) as before, so `/result` and `/stop` keep their
+  owner-scoped lookup and owner gate; root never writes the agent's store and
+  the executor writes no file. A stop request or the run deadline reaches the
+  action through the stop bytes. The one thing a v4 connection adds: if it
+  closes while the action runs (the job was killed), the executor sends
+  SIGTERM to that action's process group and SIGKILL after the grace (at most
+  300 s), so an action the agent's user could not signal never outlives the
+  job that would record it; the run is then reported lost. A sync run is not
+  stopped by its connection closing, as before. No new privilege: the
+  executor signals only the action of the connection, which the agent's uid
+  opened. An executor older than v4 replies "malformed request" without
+  running anything, and the agent refuses the async run with that reason.
 
 Token logging
 : Tokens are never logged by the dispatcher or the agent. They appear in the

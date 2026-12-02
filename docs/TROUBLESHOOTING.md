@@ -92,9 +92,11 @@ is the executor required to activate profiles?
   unset.
 
 can `--async` and the executor be used together?
-: No. They are mutually exclusive. While `executor_socket` is set, detached
-  (`--async`) runs are unavailable; leave `executor_socket` unset to use
-  `--async`. Routing async jobs through the executor is a deferred item.
+: Yes. With `executor_socket` set an async run goes through the executor and
+  runs under the script's profile; `status`, `wait`, `stop` and the run
+  deadline work as without one. An async run refused with "ctrl-exec-executor
+  does not support async runs: it is older than this agent" means the
+  executor running predates the agent: restart `ctrl-exec-executor.service`.
 
 what if a script names a profile that is not defined?
 : The agent refuses to start (fail-closed) and exits with a clear configuration

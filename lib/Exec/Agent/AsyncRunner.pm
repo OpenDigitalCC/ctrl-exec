@@ -15,11 +15,13 @@ use Time::HiRes qw();
 use Exec::FileUtil qw(slurp_maybe flock_path_nb sweep_lock_files);
 
 use Exec::Agent::Runner qw();
+use Exec::Agent::ExecClient qw();
 use Exec::Log qw();
 
 
 my $DEFAULT_RUNS_DIR = '/var/lib/ctrl-exec-agent/runs';
 my $DEFAULT_TTL      = 86400;   # seconds; results older than this are purged
+my $START_WAIT       = 30;      # seconds submit waits for an executor job to start
 
 
 # Start an allowlisted script detached and persist its result, keyed by reqid,
@@ -70,11 +72,33 @@ my $DEFAULT_TTL      = 86400;   # seconds; results older than this are purged
 #   grace       => $sec       (seconds between SIGTERM and SIGKILL when the
 #                              run is stopped, at the deadline or by stop();
 #                              default 5)
+#   executor    => \%req      (T-017: run the script through the privileged
+#                              executor, under its profile, instead of
+#                              Runner. %req is the Exec::Agent::ExecClient::run
+#                              request: socket, reqid, dispatcher_id, script,
+#                              args, stdin, context, input, caller_name. The
+#                              detached job - this agent's own user - is the
+#                              helper: it holds the executor's connection for
+#                              the run's lifetime, stops the run through it
+#                              (stop marker, deadline) and writes the record
+#                              itself; the executor writes nothing here.
+#                              script_path, input_mode, input_tmpdir and path
+#                              are then unused: the executor decides them
+#                              from its own root-owned config.)
 #
 # Returns a hashref:
 #   { ok => 1 }                       job spawned and recorded 'running'
 #   { ok => 0, reason => 'busy' }     same script already running (no record written)
 #   { ok => 0, reason => 'error' }    fork failed; could not spawn
+#   { ok => 0, reason => 'refused', error => $why, ... }
+#                                     executor only: it did not start the run
+#                                     (no record kept). Also exit, stdout and
+#                                     stderr of its reply, and executor_no_async
+#                                     or executor_unavailable when that is why.
+#
+# With an executor, submit returns once the executor has accepted the run (its
+# action is starting) or refused it, so a refusal reaches the caller as it
+# does for a sync run.
 sub submit (%opts) {
     my $reqid       = $opts{reqid}       or croak "reqid required";
     my $script_path = $opts{script_path} or croak "script_path required";
@@ -123,10 +147,21 @@ sub submit (%opts) {
         owner   => $owner,
         started => $started,
         (defined $opts{grace} ? (grace => $opts{grace}) : ()),
+        ($opts{executor} ? (executor => JSON::true) : ()),
     });
+
+    # With an executor the job says whether the run started: one JSON line.
+    my ($ready_r, $ready_w);
+    if ($opts{executor}) {
+        pipe($ready_r, $ready_w) or do {
+            unlink _record_path($runs_dir, $owner, $reqid);
+            return { ok => 0, reason => 'error' };
+        };
+    }
 
     my $stop_file = _stop_path($runs_dir, $owner, $reqid);
     my $spawned = _spawn_detached(sub {
+        close $ready_r if $ready_r;
         # T-128: say what this job is, so a reader can tell it is gone. The pid
         # alone is not enough (a pid is reused); its start time makes it unique.
         my $start = _proc_start($$);
@@ -137,6 +172,7 @@ sub submit (%opts) {
             owner   => $owner,
             started => $started,
             (defined $opts{grace} ? (grace => $opts{grace}) : ()),
+            ($opts{executor} ? (executor => JSON::true) : ()),
             job_pid => $$, job_start => $start,
         );
         _write_record($runs_dir, $owner, $reqid, { %running }) if defined $start;
@@ -148,18 +184,56 @@ sub submit (%opts) {
                 { %running, script_pid => $spid, script_start => $sstart });
         };
         my $deadline = $opts{deadline};
-        my $result = Exec::Agent::Runner::run_script(
-            $script_path, $args, $context, $timeout,
-            { mode => $input_mode, input => $input, tmpdir => $opts{input_tmpdir},
-              caller_name => $opts{caller_name},
-              (defined $deadline
-                  ? (stop_at => Time::HiRes::time() + $deadline)
-                  : ()),
-              grace => $opts{grace}, on_start => $on_start,
-              # A stop request (T-125) is a marker file beside the record.
-              stop_check => sub { -e $stop_file } },
-            $opts{path},
-        );
+        my $stop_at  = defined $deadline ? Time::HiRes::time() + $deadline : undef;
+        my $result;
+        if (my $req = $opts{executor}) {
+            # T-017: the executor runs the script under its profile; this job
+            # holds the connection, stops the run through it and records it.
+            # The script's pid is the executor's to know: a lost run's script
+            # is stopped by the executor when this job's connection closes.
+            my $accepted = 0;
+            my $r = Exec::Agent::ExecClient::run(
+                %$req, async => 1, grace => $opts{grace},
+                (defined $stop_at ? (stop_at => $stop_at) : ()),
+                stop_check => sub { -e $stop_file },
+                on_accept  => sub { $accepted = 1; _report($ready_w, { ok => 1 }) },
+            );
+            unless ($accepted) {
+                # Nothing ran: no record is kept, as for a busy script, and
+                # the script's lock is let go before the caller hears.
+                unlink _record_path($runs_dir, $owner, $reqid);
+                unlink $stop_file;
+                undef $lock_fh;
+                my $why = $r->{error} // 'the executor did not start the run';
+                return if _report($ready_w, { ok => 0, reason => 'refused', error => $why,
+                    map { defined $r->{$_} ? ($_ => $r->{$_}) : () }
+                        qw(exit stdout stderr executor_no_async executor_unavailable) });
+                # submit stopped waiting (START_WAIT) and reported the run
+                # accepted: the refusal is its result.
+                _write_record($runs_dir, $owner, $reqid, {
+                    reqid => $reqid, status => 'done', script => $script, owner => $owner,
+                    started => $started, finished => _now(), exit => -1,
+                    stdout => $r->{stdout} // '', stderr => $r->{stderr} // '',
+                    executor => JSON::true, error => $why,
+                });
+                return;
+            }
+            $result = { exit => $r->{exit}, stdout => $r->{stdout} // '',
+                        stderr => $r->{stderr} // ($r->{error} // ''),
+                        stopped => $r->{stopped} };
+        }
+        else {
+            $result = Exec::Agent::Runner::run_script(
+                $script_path, $args, $context, $timeout,
+                { mode => $input_mode, input => $input, tmpdir => $opts{input_tmpdir},
+                  caller_name => $opts{caller_name},
+                  (defined $stop_at ? (stop_at => $stop_at) : ()),
+                  grace => $opts{grace}, on_start => $on_start,
+                  # A stop request (T-125) is a marker file beside the record.
+                  stop_check => sub { -e $stop_file } },
+                $opts{path},
+            );
+        }
         my $stopped = $result->{stopped};
         if ($stopped) {
             Exec::Log::log_action('WARNING', {
@@ -177,6 +251,7 @@ sub submit (%opts) {
             exit     => $result->{exit},
             stdout   => $result->{stdout},
             stderr   => $result->{stderr},
+            ($opts{executor} ? (executor => JSON::true) : ()),
             ($stopped
                 ? (($stopped eq 'requested' ? (stopped => JSON::true) : (timed_out => JSON::true)),
                    error => Exec::Agent::Runner::stopped_error($stopped, $deadline))
@@ -188,7 +263,52 @@ sub submit (%opts) {
         undef $lock_fh;
     });
 
-    return $spawned ? { ok => 1 } : { ok => 0, reason => 'error' };
+    return { ok => 0, reason => 'error' } unless $spawned;
+    return { ok => 1 } unless $ready_r;
+
+    # The executor job's word on whether the run started (T-017). A job that
+    # ends without one has not started it (it says so first when it has); one
+    # still silent after START_WAIT is left to finish and record the run itself.
+    close $ready_w;
+    my $line = _read_line_within($ready_r, $START_WAIT);
+    close $ready_r;
+    return { ok => 1 } unless defined $line;
+    my $said = eval { decode_json($line) };
+    return $said if ref $said eq 'HASH';
+    unlink _record_path($runs_dir, $owner, $reqid);
+    return { ok => 0, reason => 'error' };
+}
+
+# One line from $fh within $secs: the line, '' when $fh closed first, or undef
+# on timeout.
+sub _read_line_within ($fh, $secs) {
+    my $buf = '';
+    my $until = Time::HiRes::time() + $secs;
+    while (1) {
+        my $left = $until - Time::HiRes::time();
+        return if $left <= 0;
+        my $rin = '';
+        vec($rin, fileno($fh), 1) = 1;
+        my $n = select(my $rout = $rin, undef, undef, $left);
+        next if $n < 0 && $!{EINTR};
+        next if $n == 0;
+        my $r = sysread($fh, my $chunk, 4096);
+        next if !defined $r && $!{EINTR};
+        return $buf unless $r;
+        $buf .= $chunk;
+        return $1 if $buf =~ /\A([^\n]*)\n/;
+    }
+}
+
+# The job's word to submit (T-017): one JSON line on the ready pipe, once.
+# True when it was written (false when submit has stopped listening).
+sub _report ($fh, $said) {
+    return 0 unless $fh && defined fileno $fh;
+    local $SIG{PIPE} = 'IGNORE';
+    my $line = encode_json($said) . "\n";
+    my $w = syswrite $fh, $line;
+    close $fh;
+    return (defined $w && $w == length $line) ? 1 : 0;
 }
 
 # Stop a running async run (T-125). The same owner-scoped lookup and owner
@@ -265,7 +385,11 @@ sub _close_if_lost ($rec, $runs_dir, $owner, $reqid) {
 
     # The script outlives its job: stop its process group, only if that pid is
     # still the process the job started (same start time, never a reused pid).
-    my $stopped = _stop_script($now->{script_pid}, $now->{script_start}, $now->{grace});
+    # Through the executor (T-017) the script is the executor's: it stops it
+    # itself when the job's connection closes, so there is nothing to signal.
+    my $stopped = $now->{executor}
+        ? 'executor'
+        : _stop_script($now->{script_pid}, $now->{script_start}, $now->{grace});
 
     my %lost = (
         %$now,
@@ -273,7 +397,9 @@ sub _close_if_lost ($rec, $runs_dir, $owner, $reqid) {
         finished => _now(),
         exit     => -1,
         lost     => JSON::true,
-        error    => 'the run ended without a result' . ($stopped ? '; its script was stopped' : ''),
+        error    => 'the run ended without a result'
+                  . ($stopped eq 'executor' ? '; the executor stops its script'
+                     : $stopped           ? '; its script was stopped' : ''),
     );
     delete @lost{qw(job_pid job_start script_pid script_start)};
     _write_record($runs_dir, $owner, $reqid, \%lost);

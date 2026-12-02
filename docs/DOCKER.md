@@ -1156,8 +1156,11 @@ in the container can do, so run the agent container under `userns-remap` (see
 *Host and container hardening*), where container root is an unprivileged user
 on the host.
 
-Asynchronous runs (`--async`) are not available while `executor_socket` is set,
-on a host or in a container: the executor does not handle detached jobs.
+Asynchronous runs (`--async`) work with `executor_socket` set, on a host or in
+a container: the agent's detached job hands the run to the executor and holds
+its connection until the run ends, so the script runs under its profile.
+Restarting the executor container ends the async runs it holds (they are
+recorded with exit -1 and the reason).
 
 ### Agent state
 

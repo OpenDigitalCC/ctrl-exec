@@ -364,6 +364,10 @@ detached, so it survives the connection close and an agent restart
 An agent refuses an async run of an `output=confidential` script (its output
 would have to be stored to be fetched later); that host is reported with
 `status` `error` and the reason in `error`. Run such scripts synchronously.
+On an agent with `executor_socket` set the run goes through the executor,
+under the script's profile; a refusal there (a script the executor does not
+permit, an executor that is down or older than the agent) is reported the
+same way, with the reason.
 The calling programme controls the polling cadence; there is no push or
 callback. The CLI `ced wait <reqid>` implements this poll loop.
 
