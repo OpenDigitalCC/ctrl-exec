@@ -110,4 +110,17 @@ if [ "${PKG_UPGRADE}" != "1" ] && [ -n "${seeded:-}" ]; then
     echo "    ctrl-exec-agent request-pairing --dispatcher <dispatcher-host>"
     echo "    /etc/init.d/ctrl-exec-agent start     # once the dispatcher has approved"
 fi
+
+# The result, checked: without these the agent cannot start or loses its
+# pairing at reboot. Non-zero keeps the first-boot script for the next boot.
+missing=
+for p in "$CONF_DIR/agent.conf" "$CONF_DIR/scripts.conf"; do
+    [ -f "$p" ] || missing="$missing $p"
+done
+[ -d "$STATE_DIR/runs" ] || missing="$missing $STATE_DIR/runs"
+[ -L "$VAR_STATE" ] || [ -d "$VAR_STATE" ] || missing="$missing $VAR_STATE"
+if [ -n "$missing" ]; then
+    echo "ctrl-exec-agent setup: not complete, missing:$missing" >&2
+    exit 1
+fi
 exit 0

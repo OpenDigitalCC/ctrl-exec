@@ -188,6 +188,22 @@ init_start_says > /dev/null
 check "state link made again by the init script" [ "$(readlink "$R/var/lib/ctrl-exec-agent")" = /etc/ctrl-exec-agent/state ]
 check "the pairing state survived (it is on flash)" inr grep -qx pairing /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
 
+echo "== an incomplete setup fails, and first boot keeps its script for the next boot"
+mv "$R/usr/share/ctrl-exec/examples/agent.conf.example" "$R/tmp/agent.conf.example.t136"
+mv "$R/etc/ctrl-exec-agent/agent.conf" "$R/tmp/agent.conf.t136"
+inr sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup > /tmp/incomplete.log 2>&1
+rc=$?
+check "the routine exits non-zero when agent.conf cannot be made" [ "$rc" != 0 ]
+check "and names what is missing" grep -q "missing: /etc/ctrl-exec-agent/agent.conf" /tmp/incomplete.log
+printf '%s\n' 'sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup' > "$R/etc/uci-defaults/98-ctrl-exec-agent-setup"
+first_boot > /dev/null 2>&1
+check "first boot keeps 98-ctrl-exec-agent-setup when the setup failed" [ -e "$R/etc/uci-defaults/98-ctrl-exec-agent-setup" ]
+mv "$R/tmp/agent.conf.example.t136" "$R/usr/share/ctrl-exec/examples/agent.conf.example"
+first_boot > /dev/null 2>&1
+check "the next boot completes it and deletes the script" [ ! -e "$R/etc/uci-defaults/98-ctrl-exec-agent-setup" ]
+check "agent.conf is there again (seeded from the example)" [ -f "$R/etc/ctrl-exec-agent/agent.conf" ]
+rm -f "$R/tmp/agent.conf.t136"
+
 echo "== the setup run against an image root does nothing"
 rm -rf "$R/opt/ctrl-exec-scripts" "$R/etc/ctrl-exec-upgrade"
 IPKG_INSTROOT="$R" sh "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" > /dev/null 2>&1
