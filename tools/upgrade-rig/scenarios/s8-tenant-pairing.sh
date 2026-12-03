@@ -148,7 +148,9 @@ out=$(x "$AGENT" 'cat /tmp/rp.out' || true)
 { echo "== rp.out at the end (exit $rc_now)"; echo "$out"; } >> "$EV"
 if [ -n "$fin" ] && [ "$rc_now" = 0 ]; then ok "6. request-pairing ended with success (exit 0)"; else nok "6. request-pairing ended with success (exit $rc_now)"; fi
 check "6. the agent's output reports the pairing as complete" "$out" '[Pp]aired|[Cc]ertificate|[Aa]pproved'
-check_not "6. rp.out holds no Perl warnings and fewer than 12 lines (retries every 5 s, reason printed once)" "$(x "$AGENT" 'head -n 8 /tmp/rp.out;  test $(wc -l < /tmp/rp.out) -lt 12 || echo too-many-lines')" 'Use of uninitialized|too-many-lines'
+counts=$(x "$AGENT" 'printf "warnings=%s waiting=%s\n" "$(grep -c "Use of uninitialized" /tmp/rp.out)" "$(grep -c "^Waiting for the dispatcher" /tmp/rp.out)"')
+{ echo "== rp.out counts"; echo "$counts"; } >> "$EV"
+check "6. rp.out holds no Perl warnings and the wait reason once (retries every 5 s, reason printed once)" "$counts" '^warnings=0 waiting=1$'
 if x "$AGENT" "test ! -e $PRF"; then ok "6. the pairing-request file is gone"; else nok "6. the pairing-request file is gone"; fi
 out=$(x "$DA" 'ctrl-exec-dispatcher list-agents 2>&1' || true)
 { echo "== list-agents"; echo "$out"; } >> "$EV"
