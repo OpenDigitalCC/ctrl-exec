@@ -46,7 +46,7 @@ Options:
 : leave the last scenario's containers up to inspect. The next run (or
   `--cleanup`) removes them.
 
-Scenarios: `s1 s1b s2 s3 s4 s5 s6 s7`, default all. Exit 0 only when every scenario
+Scenarios: `s1 s1b s2 s3 s4 s5 s6 s7 s8`, default all. Exit 0 only when every scenario
 passed.
 
 Needs docker (with compose), git and `dpkg-buildpackage` on the host; no root.
@@ -67,9 +67,10 @@ with apt each run (network needed) and removes them afterwards.
 | s5 | Agent and dispatcher installed on TO only (no upgrade), the s1 layout with `/srv/scripts` root-owned and `agent-cert-deploy` declared `input=fields` (T-059) | none | with no reload of the agent: A the field sequence (deploy `--test` without input, deploy with three fields, then the context scripts, twice) all run; B the deploy line pasted with NBSPs, tabs or CRLF runs as the plain line does, with one `config-nonascii-space` notice; C `input=fields` edited onto the context lines, a script added and one removed are in effect at the next run, with no mismatch refusal; D a line naming an undefined profile skips only that script; E SIGHUP still reloads |
 | s6 | Dispatcher A and an agent on FROM, paired; a second dispatcher B installed on TO with its own CA (T-062) | A, then the agent: `dpkg -i` of the TO debs; then the agent is paired with B the usual way (`request-pairing --dispatcher dispatcher2`, `approve` on B) | A runs after the upgrade; after pairing with B the agent's key and certificate are unchanged, its bundle holds both CAs and its map both dispatchers, B's registry pins the agent's CA, both A and B run the script, the agent was not restarted (same MainPID, `ca-bundle-reload` logged), and no file of B holds a line of A's CA key; `doctor` on the agent and on B reports no problems; after `remove-dispatcher` of A, `doctor` notes that no trusted dispatcher can renew the agent's certificate, its fix (re-key with B) works, A's CA left unused is removed by `doctor --fix`, a second `--fix` changes nothing, and B still runs the script |
 | s7 | A dispatcher and an agent on TO, the agent's common and agent debs relabelled as three versions of one build (V1 installed, V2, V3 whose agent exits at start); `ctrl-exec-self-upgrade` enabled with its documented entry and root profile; bundles put in its `incoming/` (T-131) | through `ced run` only: V1 to V2, then V2 to V3 | preview exits 10 and changes nothing; no rollback set, a wrong sha256 and a run in flight are refused (3); V2 starts (an id), the unit outlives the executor and agent restarts, `status` reads done, both packages at V2, the services restarted, V2 kept, scripts run; V3 starts, `status` reads rolled-back naming the agent service, V2 installed again and scripts run |
+| s8 | A dispatcher and an agent, a fresh install of TO (T-135): the agent runs `request-pairing --wait 60` with stdout to a file before the dispatcher opens pairing mode | none | the wait reason shows and the request has not failed; once pairing mode opens the `Pairing code:` line is in the file and the state directory's `pairing-request` file (mode 640, same code) while the command runs; `list-requests --json` is valid JSON with that one request; `approve --expect-code` with a wrong code exits 4 and approves nothing; `approve --expect-name --expect-ip --expect-code` with no id approves, the wait ends 0 and the file is gone; the approve output calls the seen address where the request came from; the agent runs a script; without `--wait` a closed pairing mode fails in under 3 s |
 
-s5 and s7 check the release under test rather than an upgrade: run them as
-`run.sh --from <last release> --to <ref> s5 s7` (FROM is not installed).
+s5, s7 and s8 check the release under test rather than an upgrade: run them as
+`run.sh --from <last release> --to <ref> s5 s7 s8` (FROM is not installed).
 
 Every other scenario first checks that its estate works on FROM; if not it reports
 `ERROR` (the estate, not the upgrade, is wrong). The estates are generic
