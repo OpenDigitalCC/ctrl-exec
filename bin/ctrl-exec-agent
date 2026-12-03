@@ -31,6 +31,7 @@ use Exec::CertInfo              qw();
 use Exec::Hostname              qw();
 use Exec::Agent::Server         qw();
 use Exec::Random                qw();
+use Time::HiRes                qw();
 use Exec::RateLimit qw();
 use Exec::Http           qw();
 use Exec::Log            qw();
@@ -935,7 +936,7 @@ MSG
 # it first holds or changes. With --wait 0 (the default) the limit is now, so
 # the first failure dies as it always has.
 sub _wait_or_die ($w, $reason, $message) {
-    my $left = $w->{until} - time;
+    my $left = $w->{until} - Time::HiRes::time();
     if ($left <= 0) {
         die $message . ($w->{seconds} ? "Gave up after waiting $w->{seconds} seconds.\n" : '');
     }
@@ -945,7 +946,7 @@ sub _wait_or_die ($w, $reason, $message) {
         Exec::Log::log_action('INFO', { ACTION => 'pair-wait', REASON => $reason,
             DISPATCHER_HOST => $w->{host} });
     }
-    sleep($left < $WAIT_INTERVAL ? $left : $WAIT_INTERVAL);
+    Time::HiRes::sleep($left < $WAIT_INTERVAL ? $left : $WAIT_INTERVAL);
     return;
 }
 
@@ -957,7 +958,7 @@ sub mode_request_pairing ($opts) {
         or die "--dispatcher <host> required for request-pairing\n";
     my $wait_seconds = $opts->{wait} // 0;
     die "--wait must be a whole number of seconds\n" unless $wait_seconds =~ /\A\d+\z/;
-    my %wait = (until => time + $wait_seconds, seconds => $wait_seconds + 0,
+    my %wait = (until => Time::HiRes::time() + $wait_seconds, seconds => $wait_seconds + 0,
                 host => $ctrl_exec_host, quiet => ($opts->{background} ? 1 : 0));
     my $background  = $opts->{background} // 0;
     my $timeout     = $opts->{timeout}    // 30;
