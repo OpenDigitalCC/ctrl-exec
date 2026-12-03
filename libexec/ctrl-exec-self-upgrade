@@ -20,6 +20,13 @@
 # snapshot taken before the install, and rolls back to the kept set when a
 # check that passed before fails after.
 #
+# A dispatcher host (ctrl-exec-dispatcher installed, Debian) is upgraded through
+# its own agent with one bundle of ctrl-exec-common, -agent and -dispatcher at
+# one version (every installed package must be in the bundle); the install
+# restarts ctrl-exec-api, stage 2 waits for the dispatcher's maintenance run
+# (ctrl-exec-maintenance.service) before it installs, and the health check adds
+# the dispatcher's version, its doctor, its certificate, CA and registry.
+#
 # receive (OpenWrt, where the file transfer's receiver does not run: no bash,
 # no openssl) writes the bundle into incoming/ from the run's input: a
 # scripts.conf entry with input=raw whose one field is the bundle in base64.
@@ -29,7 +36,7 @@
 #
 # Exit codes, upgrade: 0 started (id printed) or NO CHANGE; 1 could not start;
 # 2 usage; 3 refused; 4 archive not in incoming/; 10 preview.
-# status: 0 pending, installing, checking, rolling-back, done; 1 failed,
+# status: 0 pending, waiting, installing, checking, rolling-back, done; 1 failed,
 # rolled-back, rollback-failed; 2 usage; 4 unknown id.
 # receive: 0 written; 1 could not write; 2 usage; 3 refused (not base64).
 #
@@ -48,9 +55,14 @@ PATH=${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
 R=${CTRL_EXEC_UPGRADE_ROOT:-}
 WAIT=${CTRL_EXEC_UPGRADE_WAIT:-5}
 HEALTH_SECS=${CTRL_EXEC_UPGRADE_HEALTH_SECS:-60}
-case "$WAIT$HEALTH_SECS" in *[!0-9]*) WAIT=5; HEALTH_SECS=60 ;; esac
+MAINT_SECS=${CTRL_EXEC_UPGRADE_MAINT_SECS:-120}
+case "$WAIT$HEALTH_SECS$MAINT_SECS" in *[!0-9]*) WAIT=5; HEALTH_SECS=60; MAINT_SECS=120 ;; esac
 
 AGENT_CONF=$R/etc/ctrl-exec-agent/agent.conf
+DISP_DIR=$R/etc/ctrl-exec-dispatcher
+DISP_CONF=$DISP_DIR/ctrl-exec.conf
+REGISTRY=$R/var/lib/ctrl-exec/agents
+MAINT_UNIT=ctrl-exec-maintenance.service
 PROC=$R/proc
 TAG=ctrl-exec-self-upgrade
 UNIT_PREFIX=ctrl-exec-self-upgrade-
@@ -162,13 +174,15 @@ sha256_of() { sha256sum -- "$1" 2>/dev/null | cut -c1-64; }
 # shellcheck disable=SC2012  # one path; only its mode and owner are read
 mode_owner() { ls -ldn -- "$1" 2>/dev/null | awk 'NR == 1 { print $1, $3 }'; }
 
-# conf_value <key> <default>: a top-level key of agent.conf (before the first
-# [section]); full-line comments only, as the agent reads it
+# conf_value <key> <default> [<file>]: a top-level key of agent.conf (or of
+# the file named; before the first [section]); full-line comments only, as the
+# agent reads it
 conf_value() {
     _cv=""
-    if [ -r "$AGENT_CONF" ]; then
+    _cf=${3:-$AGENT_CONF}
+    if [ -r "$_cf" ]; then
         _cv=$(sed -n -e '/^[[:space:]]*\[/q' \
-            -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$AGENT_CONF" \
+            -e "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$_cf" \
             | tail -n 1 | sed 's/[[:space:]]*$//')
     fi
     [ -n "$_cv" ] || _cv=$2
@@ -361,8 +375,6 @@ preflight() {
             || refuse "package manager not supported (no dpkg/apt-get)"
         [ "$(pkg_state ctrl-exec-agent)" != absent ] \
             || refuse "package manager not supported (ctrl-exec-agent is not installed by dpkg: tarball, NixOS or Docker install)"
-        [ "$(pkg_state ctrl-exec-dispatcher)" = absent ] \
-            || refuse "a dispatcher host (ctrl-exec-dispatcher installed): not supported yet"
     fi
     if [ ! -d "$DIR" ] || [ -L "$DIR" ]; then
         refuse "no $DIR (the ctrl-exec-agent package creates it)"
@@ -787,6 +799,26 @@ check_space() {
     done
 }
 
+# is_dispatcher_host: ctrl-exec-dispatcher is installed (stage 1), or is in
+# the run's package list (stage 2)
+is_dispatcher_host() {
+    if [ -n "${PACKAGES:-}" ]; then
+        case ",$PACKAGES," in *,ctrl-exec-dispatcher,*) return 0 ;; esac
+        return 1
+    fi
+    case " $INSTALLED " in *" ctrl-exec-dispatcher "*) return 0 ;; esac
+    return 1
+}
+
+# maintenance_busy: the dispatcher's periodic maintenance run (a oneshot
+# service, so "activating" while it runs) is in progress
+maintenance_busy() {
+    case "$(systemctl is-active "$MAINT_UNIT" 2>/dev/null)" in
+        active|activating|reloading|deactivating) return 0 ;;
+    esac
+    return 1
+}
+
 active_services() {
     _as=""
     for _s in $SERVICES; do
@@ -820,7 +852,17 @@ print_preview() {
     echo "direction: $DIRECTION"
     _act=$(active_services)
     echo "restarts: ${_act:-none} (the active ones of $(echo "$SERVICES" | sed 's/ /, /g'))"
-    echo "interrupts: no runs in flight"
+    if is_dispatcher_host; then
+        echo "interrupts: no runs in flight; ctrl-exec-api restarts, so API calls in progress are cut (an async run's result stays on its agent and in /var/lib/ctrl-exec/runs)"
+        echo "bundle: ctrl-exec-common, ctrl-exec-agent and ctrl-exec-dispatcher at $TO"
+        if maintenance_busy; then
+            echo "maintenance: $MAINT_UNIT is running now; stage 2 waits up to ${MAINT_SECS}s for it, then refuses"
+        else
+            echo "maintenance: $MAINT_UNIT is idle; stage 2 waits up to ${MAINT_SECS}s if it is running when the install would start"
+        fi
+    else
+        echo "interrupts: no runs in flight"
+    fi
     case "$ROLLBACK" in
         kept)   echo "rollback: the kept set ($FROM)" ;;
         bundle) echo "rollback: from the bundle ($FROM), kept on start" ;;
@@ -1080,10 +1122,10 @@ pairing_files() {
         "$(conf_value trusted_dispatchers_path "$R/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers")"
 }
 
-# doctor_problems: the ids of the agent doctor's open problems, one line, or
-# "unreadable"
+# doctor_problems [<program>]: the ids of a doctor's open problems (the
+# agent's by default), one line, or "unreadable"
 doctor_problems() {
-    ctrl-exec-agent doctor --json 2>/dev/null | perl -MJSON::PP -0777 -ne '
+    "${1:-ctrl-exec-agent}" doctor --json 2>/dev/null | perl -MJSON::PP -0777 -ne '
         my $d = eval { decode_json($_) };
         if (!$d || ref $d->{findings} ne "ARRAY") { print "unreadable\n"; exit 0 }
         my %p = map { $_->{check} => 1 }
@@ -1145,6 +1187,66 @@ check_selfping() {
     ctrl-exec-agent self-ping > /dev/null 2>&1 || { HWHY="self-ping: ctrl-exec-agent self-ping failed"; return 1; }
 }
 
+# The dispatcher host's pairing material: its own certificate and the CA
+# certificate, at the paths ctrl-exec.conf names (the defaults otherwise).
+dispatcher_pairing_files() {
+    printf 'dcert %s\ndca %s\n' \
+        "$(conf_value cert "$DISP_DIR/dispatcher.crt" "$DISP_CONF")" \
+        "$(conf_value ca "$DISP_DIR/ca.crt" "$DISP_CONF")"
+}
+
+# registry_count: the agents the dispatcher has registered (one <host>.json each)
+registry_count() {
+    _n=0
+    for _rf in "$REGISTRY"/*.json; do
+        [ -f "$_rf" ] && _n=$((_n + 1))
+    done
+    echo "$_n"
+}
+
+# The problems of ctrl-exec-dispatcher doctor that make ced or the API unable
+# to run: a new one after the install is a rollback reason. Any other new
+# problem is a note (a new release may add checks).
+DISP_FATAL="not-set-up config-dir api-config"
+
+# check_dispatcher <version>: the dispatcher host's checks after an install
+check_dispatcher() {
+    _out=$(ctrl-exec-dispatcher --version 2>/dev/null)
+    _dv=${_out##* }
+    if [ "$_dv" != "$1" ] && [ "$_dv" != "${1%%-*}" ]; then
+        HWHY="dispatcher: ctrl-exec-dispatcher --version reports '${_dv:-nothing}', not $1"
+        return 1
+    fi
+    _dp=$(doctor_problems ctrl-exec-dispatcher)
+    _was=" $(kv "$RUN/before" ddoctor) "
+    if [ "$_dp" = unreadable ]; then
+        case "$_was" in
+            *" unreadable "*) ;;
+            *) HWHY="dispatcher: doctor --json gave no report"; return 1 ;;
+        esac
+    else
+        for _p in $_dp; do
+            case " $DISP_FATAL " in *" $_p "*) ;; *) continue ;; esac
+            case "$_was" in
+                *" $_p "*) ;;
+                *) HWHY="dispatcher: doctor reports a new problem '$_p'"; return 1 ;;
+            esac
+        done
+    fi
+    dispatcher_pairing_files | while read -r _k _p; do
+        [ "$(sha256_of "$_p")" = "$(kv "$RUN/before" "sha.$_k")" ] || echo "$_k $_p"
+    done > "$RUN/pairing-changed"
+    if [ -s "$RUN/pairing-changed" ]; then
+        read -r _k _p < "$RUN/pairing-changed"
+        HWHY="pairing: the dispatcher's $_k ($_p) changed"
+        return 1
+    fi
+    _rn=$(registry_count)
+    [ "$_rn" = "$(kv "$RUN/before" registry)" ] \
+        || { HWHY="pairing: the registry holds $_rn agents, $(kv "$RUN/before" registry) before"; return 1; }
+    return 0
+}
+
 snapshot() {
     _f=$RUN/before
     : > "$_f"
@@ -1166,6 +1268,13 @@ snapshot() {
         echo "sha.$_k=$(sha256_of "$_p")" >> "$_f"
     done
     echo "doctor=$(doctor_problems)" >> "$_f"
+    if is_dispatcher_host; then
+        echo "ddoctor=$(doctor_problems ctrl-exec-dispatcher)" >> "$_f"
+        dispatcher_pairing_files | while read -r _k _p; do
+            echo "sha.$_k=$(sha256_of "$_p")" >> "$_f"
+        done
+        echo "registry=$(registry_count)" >> "$_f"
+    fi
     log info "run $ID: snapshot taken"
 }
 
@@ -1221,6 +1330,9 @@ health() {
         [ "$(sha256_of "$_p")" = "$_want" ] \
             || { HWHY="pairing: the agent's $_k ($_p) changed"; return 1; }
     done
+    if is_dispatcher_host; then
+        check_dispatcher "$1" || return 1
+    fi
     return 0
 }
 
@@ -1267,6 +1379,35 @@ notes() {
     for _p in $(doctor_problems); do
         [ "$_p" = unreadable ] && continue
         case "$_was" in *" $_p "*) ;; *) kv_add "$RUN/status" note "doctor: new problem '$_p'" ;; esac
+    done
+    is_dispatcher_host || return 0
+    _was=" $(kv "$RUN/before" ddoctor) "
+    for _p in $(doctor_problems ctrl-exec-dispatcher); do
+        [ "$_p" = unreadable ] && continue
+        case "$_was" in *" $_p "*) ;; *) kv_add "$RUN/status" note "dispatcher doctor: new problem '$_p'" ;; esac
+    done
+}
+
+# maintenance_wait: the dispatcher's maintenance run (ctrl-exec-maintenance
+# .service, the timer's job: certificate renewal and rotation) is waited for,
+# at most MAINT_SECS. Still running after that: nothing is installed and the
+# run ends in the failed state, refused=maintenance-active, so the caller
+# retries later.
+maintenance_wait() {
+    maintenance_busy || return 0
+    set_state waiting
+    log notice "run $ID: $MAINT_UNIT is running; waiting up to ${MAINT_SECS}s for it"
+    _mt=$((MAINT_SECS / HEALTH_INTERVAL + 1))
+    while maintenance_busy; do
+        _mt=$((_mt - 1))
+        if [ "$_mt" -le 0 ]; then
+            log warning "run $ID: $MAINT_UNIT still running after ${MAINT_SECS}s; nothing installed"
+            st refused maintenance-active
+            st reason "$MAINT_UNIT was still running after ${MAINT_SECS}s: nothing was installed; retry later"
+            set_state failed
+            finish
+        fi
+        sleep "$HEALTH_INTERVAL"
     done
 }
 
@@ -1466,6 +1607,7 @@ stage2() {
 
     # Let the stage-1 reply reach the caller before the executor restarts.
     sleep "$WAIT"
+    if is_dispatcher_host; then maintenance_wait; fi
     snapshot
     set_state installing
     # shellcheck disable=SC2086  # _files is a list of paths without spaces

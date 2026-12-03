@@ -87,7 +87,7 @@ sub refused {
     $rig->install_state('ctrl-exec-agent', '1.0.0');
 
     $rig->install_state('ctrl-exec-dispatcher', '1.0.0');
-    refused($rig, 'a dispatcher host', qr/dispatcher host/, @up);
+    refused($rig, 'a dispatcher host and a bundle without the dispatcher package', qr/no ctrl-exec-dispatcher at 1\.1\.0/, @up);
     unlink "$rig->{s}/installed/ctrl-exec-dispatcher";
 
     chmod 0770, $rig->{dir};

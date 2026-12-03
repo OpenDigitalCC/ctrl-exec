@@ -28,6 +28,20 @@ package SelfUpgradeRig;
 #   df-avail                   df reports that many free KiB
 #   sim-extra                  extra lines apt-get --simulate prints
 #   sim-rc                     apt-get --simulate exit status
+# Dispatcher host (T-131 phase 3): new(dispatcher => 1) installs
+# ctrl-exec-dispatcher too, adds ctrl-exec-api to the active services, makes the
+# dispatcher certificate, CA and a registry of two agents under the root, and
+# stubs ctrl-exec-dispatcher (--version, doctor --json). The install restarts
+# ctrl-exec-api when it is active. More state files:
+#   svc/ctrl-exec-maintenance.activating   the maintenance run is in progress
+#                              (systemctl is-active prints "activating"); .active: active
+#   maint-ends-after-<n>       the maintenance run ends once is-active was asked n times
+#   dispver-wrong-<version>    with that version installed, --version reports 0.0.1
+#   ddoctor-<version>.json     ctrl-exec-dispatcher doctor --json with that version
+#   api-broken-<version>       with that dispatcher version, ctrl-exec-api will not start
+#   change-dcert-<version>     installing that version rewrites the dispatcher cert
+#   change-dca-<version>       ... the CA certificate
+#   change-registry-<version>  ... removes a registry entry
 # $rig->{r}/proc/net/tcp is rewritten by the stubs: a LISTEN line on 7443 while
 # the agent service is active and its version has no nolisten- flag.
 #
@@ -129,12 +143,18 @@ for d in $debs; do
     echo "$v" > "$STUB_S/installed/$p"
     rm -f "$STUB_S/installed/$p.status"
     [ -f "$STUB_S/change-cert-$v" ] && echo "changed by $v" > "$STUB_CERT"
+    [ -f "$STUB_S/change-dcert-$v" ] && echo "changed by $v" > "$STUB_ROOT/etc/ctrl-exec-dispatcher/dispatcher.crt"
+    [ -f "$STUB_S/change-dca-$v" ] && echo "changed by $v" > "$STUB_ROOT/etc/ctrl-exec-dispatcher/ca.crt"
+    [ -f "$STUB_S/change-registry-$v" ] && rm -f "$STUB_ROOT/var/lib/ctrl-exec/agents/agent-b.json"
 done
-# the agent postinst: restart the active executor and agent
+# the agent postinst: restart the active executor and agent; the dispatcher's
+# postinst: the API when it is active
 [ -f "$STUB_S/no-restart" ] && { net_refresh; exit 0; }
 for s in ctrl-exec-executor ctrl-exec-agent; do
     [ -f "$STUB_S/svc/$s.active" ] && systemctl restart "$s.service"
 done
+[ -f "$STUB_S/installed/ctrl-exec-dispatcher" ] && [ -f "$STUB_S/svc/ctrl-exec-api.active" ] \
+    && systemctl restart ctrl-exec-api.service
 net_refresh
 exit 0
 SH
@@ -149,16 +169,32 @@ net_refresh() {
         echo "   0: 00000000:1D13 00000000:0000 0A" >> "$STUB_PROC/net/tcp"
     fi
 }
-[ "$1" = --quiet ] && shift
+quiet=""
+[ "$1" = --quiet ] && { quiet=1; shift; }
 cmd=$1; shift
-[ "${1:-}" = --quiet ] && shift
+[ "${1:-}" = --quiet ] && { quiet=1; shift; }
 case "$cmd" in
     is-active)
         u=${1%.service}
         case "$u" in
             ctrl-exec-self-upgrade-*) [ -f "$STUB_S/unit-${u#ctrl-exec-self-upgrade-}.active" ]; exit $? ;;
+            ctrl-exec-maintenance)
+                # a oneshot service: "activating" while it runs; it may end after n asks
+                if [ -f "$STUB_S/svc/$u.activating" ]; then
+                    n=$(cat "$STUB_S/maint-asked" 2>/dev/null || echo 0); n=$((n + 1))
+                    echo "$n" > "$STUB_S/maint-asked"
+                    lim=$(cat "$STUB_S/maint-ends-after" 2>/dev/null)
+                    if [ -n "$lim" ] && [ "$n" -gt "$lim" ]; then
+                        rm -f "$STUB_S/svc/$u.activating"
+                    else
+                        [ -z "$quiet" ] && echo activating
+                        exit 3
+                    fi
+                fi ;;
         esac
-        [ -f "$STUB_S/svc/$u.active" ]; exit $? ;;
+        if [ -f "$STUB_S/svc/$u.active" ]; then [ -z "$quiet" ] && echo active; exit 0; fi
+        [ -z "$quiet" ] && echo inactive
+        exit 3 ;;
     show)
         # show -p MainPID --value <unit>
         for u; do :; done
@@ -175,6 +211,11 @@ case "$cmd" in
         if [ "$u" = ctrl-exec-agent ] && [ -f "$STUB_S/broken-$v" ]; then
             rm -f "$STUB_S/svc/$u.active"
             net_refresh
+            exit 1
+        fi
+        dv=$(cat "$STUB_S/installed/ctrl-exec-dispatcher" 2>/dev/null)
+        if [ "$u" = ctrl-exec-api ] && [ -n "$dv" ] && [ -f "$STUB_S/api-broken-$dv" ]; then
+            rm -f "$STUB_S/svc/$u.active"
             exit 1
         fi
         [ "$cmd" = try-restart ] && [ ! -f "$STUB_S/svc/$u.active" ] && exit 0
@@ -212,6 +253,21 @@ case "$1" in
         if [ -f "$STUB_S/doctor-$v.json" ]; then cat "$STUB_S/doctor-$v.json"
         elif [ -f "$STUB_S/executor-fail-$v" ]; then
             echo '{"findings":[{"check":"executor","fix":"","fixed":false,"severity":"problem","what":"x"}],"ok":false}'
+        else echo '{"findings":[],"ok":true}'; fi ;;
+    *) exit 2 ;;
+esac
+SH
+
+$STUB{'ctrl-exec-dispatcher'} = <<'SH';
+#!/bin/sh
+echo "ctrl-exec-dispatcher $*" >> "$STUB_S/calls"
+v=$(cat "$STUB_S/installed/ctrl-exec-dispatcher" 2>/dev/null)
+case "$1" in
+    --version)
+        if [ -f "$STUB_S/dispver-wrong-$v" ]; then echo "ctrl-exec-dispatcher 0.0.1"
+        else echo "ctrl-exec-dispatcher $v"; fi ;;
+    doctor)
+        if [ -f "$STUB_S/ddoctor-$v.json" ]; then cat "$STUB_S/ddoctor-$v.json"
         else echo '{"findings":[],"ok":true}'; fi ;;
     *) exit 2 ;;
 esac
@@ -521,9 +577,19 @@ sub new {
     $self->proc_entry(100, 'ctrl-exec-execu', 1);
 
     my $inst = $o{installed} // ($os eq 'openwrt' ? { agent => '1.0.0' } : { agent => '1.0.0', common => '1.0.0' });
+    my @svcs = @{ $o{services} // [qw(ctrl-exec-executor ctrl-exec-agent)] };
+    if ($o{dispatcher}) {
+        $inst = { %$inst, dispatcher => $inst->{agent} } unless $inst->{dispatcher};
+        push @svcs, 'ctrl-exec-api' unless $o{services};
+        my $dd = "$r/etc/ctrl-exec-dispatcher";
+        make_path($dd, "$r/var/lib/ctrl-exec/agents");
+        spew("$dd/$_", "$_ content\n") for qw(dispatcher.crt dispatcher.key ca.crt);
+        spew("$dd/ctrl-exec.conf", "cert = $dd/dispatcher.crt\nkey = $dd/dispatcher.key\nca = $dd/ca.crt\n");
+        spew("$r/var/lib/ctrl-exec/agents/$_.json", "{\"hostname\":\"$_\"}\n") for qw(agent-a agent-b);
+    }
     $self->install_state("ctrl-exec-$_", $inst->{$_}) for keys %$inst;
     my $pid = 500;
-    for my $svc (@{ $o{services} // [qw(ctrl-exec-executor ctrl-exec-agent)] }) {
+    for my $svc (@svcs) {
         spew("$s/svc/$svc.active", '');
         spew("$s/svc/$svc.pid", $pid++ . "\n");
     }
@@ -562,7 +628,7 @@ sub state_of { my ($self, $name) = @_; my $c = slurp("$self->{s}/$name"); chomp 
 # file name says. Returns the path.
 sub deb {
     my ($self, $comp, $ver, %o) = @_;
-    my $arch = $o{arch} // ($comp eq 'common' ? 'all' : 'amd64');
+    my $arch = $o{arch} // ($comp eq 'agent' ? 'amd64' : 'all');
     my $name = $o{file} // "ctrl-exec-${comp}_${ver}_${arch}.deb";
     # A plain package is built once (its sha256 stays the same); a variant
     # gets a directory of its own, so it never replaces the plain one.
@@ -722,8 +788,9 @@ sub std_bundle {
         $self->bundle($name, \@p, %{ $o{bundle} // {} });
         return ($name, join(',', map { $self->sha($_) } @p));
     }
-    my @debs = ($self->deb('common', $to), $self->deb('agent', $to));
-    push @debs, $self->deb('common', $o{seed}), $self->deb('agent', $o{seed}) if $o{seed};
+    my @comps = ('common', 'agent', ($o{dispatcher} ? 'dispatcher' : ()));
+    my @debs = map { $self->deb($_, $to) } @comps;
+    push @debs, map { $self->deb($_, $o{seed}) } @comps if $o{seed};
     $self->bundle($name, \@debs, %{ $o{bundle} // {} });
     return ($name, join(',', map { $self->sha($_) } @debs));
 }
@@ -735,7 +802,8 @@ sub keep {
         system('cp', $self->pkg('agent', $ver), "$self->{dir}/kept/") == 0 or die;
         return;
     }
-    for my $c (qw(common agent)) {
+    my %o = @_[2 .. $#_];
+    for my $c (qw(common agent), ($o{dispatcher} ? 'dispatcher' : ())) {
         system('cp', $self->deb($c, $ver), "$self->{dir}/kept/") == 0 or die;
     }
 }
