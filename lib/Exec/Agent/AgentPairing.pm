@@ -1309,7 +1309,22 @@ sub promote_staged_cert (%o) {
 # present, is owned by it (0750) so the non-root agent can rewrite files in it
 # later. Best-effort: a missing user/group or a failed chown (e.g. non-root in
 # tests) is left to the caller's packaging to settle, not fatal here.
+#
+# The OpenWrt package keeps the agent's state on flash in $FLASH_STATE and links
+# $VAR_STATE (in RAM) to it; the init script makes that link when the agent
+# starts. A router paired before its first start (an image that starts the agent
+# only once paired) would otherwise get $VAR_STATE as a plain directory in RAM
+# here, and lose the trusted-dispatcher map at the next restart (T-139). So when
+# $VAR_STATE is missing and $FLASH_STATE exists, the link is made in its place.
+our $VAR_STATE   = '/var/lib/ctrl-exec-agent';
+our $FLASH_STATE = '/etc/ctrl-exec-agent/state';
+
 sub _ensure_owned_dir ($dir, $account) {
+    if ($dir eq $VAR_STATE && !-e $dir && !-l $dir && -d $FLASH_STATE) {
+        make_path(dirname($dir)) unless -d dirname($dir);
+        symlink($FLASH_STATE, $dir)
+            or die "Cannot link '$dir' to '$FLASH_STATE': $!\n";
+    }
     make_path($dir) unless -d $dir;
     my $uid = getpwnam($account);
     my $gid = getgrnam($account);
@@ -1349,6 +1364,9 @@ sub write_pending_request (%opts) {
     my $body = join '', map { "$_=" . ($v{$_} // '') . "\n" }
         qw(code code_version request_id dispatcher name time);
     my $ok = eval {
+        # Before the agent's first start the state directory may not exist yet
+        # (on OpenWrt it is then made as the link to flash, T-139).
+        _ensure_owned_dir(dirname($path), 'ctrl-exec-agent') unless -d dirname($path);
         Exec::FileUtil::write_atomic($path, $body, mode => 0640, make_dir => 0);
         my $gid = getgrnam('ctrl-exec-agent');
         chown -1, $gid, $path if defined $gid && $> == 0;

@@ -279,6 +279,16 @@ rm -rf /etc/ctrl-exec-agent/state /var/lib/ctrl-exec-agent
 mv /tmp/state.t139 /etc/ctrl-exec-agent/state
 ln -s /etc/ctrl-exec-agent/state /var/lib/ctrl-exec-agent
 
+echo "== pairing before the agent's first start: the state link is made, not a RAM directory (T-139)"
+rm -f /var/lib/ctrl-exec-agent
+perl -I/usr/lib/ctrl-exec -MExec::Agent::AgentPairing -e \
+    'Exec::Agent::AgentPairing::write_pending_request(code => "123456", code_version => 2, reqid => "r139", dispatcher => "d", name => "n") or exit 1' \
+    > /tmp/pend139.txt 2>&1
+check "the pending request is written before the first start" [ $? -eq 0 ]
+check "/var/lib/ctrl-exec-agent is made as the link to flash" [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
+check "the pending request file is on flash" [ -f /etc/ctrl-exec-agent/state/pairing-request ]
+rm -f /etc/ctrl-exec-agent/state/pairing-request
+
 rule_as_before() { [ "$(uci -q show firewall.ctrl_exec_agent)" = "$(cat /tmp/rule.before)" ]; }
 echo "== the operator opens the rule for two management networks (the INSTALL.md commands)"
 uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'
