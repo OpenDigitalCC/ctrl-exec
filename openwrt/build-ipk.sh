@@ -28,6 +28,11 @@
 #                                              /etc/ctrl-exec-agent from them)
 #   /usr/share/ctrl-exec/sbom-*.json           CycloneDX SBOMs, as in the .debs
 #   /etc/init.d/ctrl-exec-{agent,executor}     procd init scripts
+#   /usr/lib/ctrl-exec/ctrl-exec-agent-setup   the setup (config, state, scripts
+#                                              directories), run by postinst and at first
+#                                              boot (T-136)
+#   /etc/uci-defaults/98-ctrl-exec-agent-setup first-boot run of that setup, for a
+#                                              package baked into an image (T-136)
 #   /etc/uci-defaults/99-ctrl-exec-agent       the firewall rule for TCP 7443
 #   /lib/upgrade/keep.d/ctrl-exec-agent        what sysupgrade keeps
 # The .ipk's maintainer scripts are openwrt/postinst, postinst-pkg and prerm.
@@ -137,6 +142,8 @@ for svc in ctrl-exec-agent ctrl-exec-executor; do
         "$REPO/etc/$svc.init" "$R/etc/init.d/$svc"
 done
 cp "$HERE/firewall.uci-defaults" "$R/etc/uci-defaults/99-ctrl-exec-agent"
+cp "$HERE/setup.uci-defaults" "$R/etc/uci-defaults/98-ctrl-exec-agent-setup"
+cp "$HERE/agent-setup" "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup"
 cp "$HERE/keep.d" "$R/lib/upgrade/keep.d/$PKG"
 
 # Modes: directories and executables 0755, everything else 0644.
@@ -145,7 +152,8 @@ find "$R" -type f -exec chmod 0644 {} +
 chmod 0755 "$R/usr/bin/ctrl-exec-agent" "$R/usr/sbin/ctrl-exec-executor" \
     "$R/usr/lib/ctrl-exec/ctrl-exec-self-upgrade" \
     "$R/etc/init.d/ctrl-exec-agent" "$R/etc/init.d/ctrl-exec-executor" \
-    "$R/etc/uci-defaults/99-ctrl-exec-agent" \
+    "$R/etc/uci-defaults/99-ctrl-exec-agent" "$R/etc/uci-defaults/98-ctrl-exec-agent-setup" \
+    "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" \
     "$R/usr/share/ctrl-exec/examples/auth-hook-args.example" \
     "$R/usr/share/ctrl-exec/examples/ctrl-exec-demonstrator.sh"
 
@@ -216,7 +224,7 @@ grep -qx "/etc/init.d/$PKG" "$A/root/lib/apk/packages/$PKG.list" \
 # pre-upgrade: the same with PKG_UPGRADE=1.
 sed -e "/^@POSTINST_PKG@\$/{r $HERE/postinst-pkg" -e 'd}' \
     "$HERE/apk-post-install" > "$A/scripts/post-install"
-grep -q '^AGENT_USER=ctrl-exec-agent$' "$A/scripts/post-install" \
+grep -q '^sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup$' "$A/scripts/post-install" \
     || die "could not inline postinst-pkg into the apk post-install script"
 sed '1a export PKG_UPGRADE=1' "$A/scripts/post-install" > "$A/scripts/post-upgrade"
 cp "$HERE/apk-pre-deinstall" "$A/scripts/pre-deinstall"

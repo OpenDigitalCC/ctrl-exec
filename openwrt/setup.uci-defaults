@@ -1,0 +1,22 @@
+#!/bin/sh
+# /etc/uci-defaults/98-ctrl-exec-agent-setup (OpenWrt package, T-136): the
+# package's setup at first boot. A package the ImageBuilder installs into a
+# firmware image is installed with IPKG_INSTROOT set, where postinst-pkg does
+# nothing, so the image would have no agent.conf, state directory or scripts
+# directory and the init script would refuse to start. OpenWrt runs every
+# /etc/uci-defaults script once at first boot, as root, and deletes it when it
+# exits 0: this one runs the routine the install runs
+# (/usr/lib/ctrl-exec/ctrl-exec-agent-setup), so the two cannot differ. If the
+# routine fails this script exits non-zero and OpenWrt keeps it for the next
+# boot.
+#
+# On a normal install default_postinst runs this too, just before postinst-pkg
+# runs the routine again; the routine is idempotent, so the second run changes
+# nothing, and default_postinst deletes this script either way.
+#
+# Numbered 98 so it sorts before 99-ctrl-exec-agent (the firewall rule). The
+# two do not depend on each other; the setup needs only the files and the
+# service user, which are in the image, and runs ahead of the firewall script,
+# which needs uci and may exit early, so that a problem there cannot hold the
+# setup back. The init scripts start long after, in the rc.d sequence.
+sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup

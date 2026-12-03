@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.19 — (title to be set at release)
+
+Upgrading from 0.14.18: nothing to do.
+
+- **Fixed** the OpenWrt agent package installed into a firmware image with the ImageBuilder left the image without `agent.conf`, `scripts.conf`, the state directory on flash, the scripts directory and `/etc/ctrl-exec-upgrade`, so the agent would not start; the image now sets these up at first boot, with the same files, modes and owners as an install on a running router (`.ipk` and `.apk`). Installing the package on a running router is unchanged. (T-136)
+
 ## 0.14.18 — upgrading an OpenWrt agent through ctrl-exec
 
 Upgrading from 0.14.17: nothing to do; the OpenWrt upgrade script stays disabled until an operator enables it.

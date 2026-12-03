@@ -394,13 +394,33 @@ like $inst, qr/uci add_list firewall\.ctrl_exec_agent\.src_ip='192\.0\.2\.0\/24'
 like slurp("$root/openwrt/postinst-pkg"), qr/uci set firewall\.ctrl_exec_agent\.enabled='1'/,
     'the package says how to enable it';
 
+# --- a package baked into an image sets itself up at first boot (T-136) ---
+{
+    my $pp = slurp("$root/openwrt/postinst-pkg");
+    like $pp, qr/^\[ -n "\$\{IPKG_INSTROOT\}" \] && exit 0$/m, 'postinst-pkg does nothing under IPKG_INSTROOT';
+    like $pp, qr{^sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup$}m, 'and otherwise runs the shared setup routine';
+    my $su = slurp("$root/openwrt/agent-setup");
+    like $su, qr/^\[ -n "\$\{IPKG_INSTROOT\}" \] && exit 0$/m, 'the setup routine never runs against an image root';
+    unlike $su, qr/^[^#\n]*\buci\b/m, 'and runs no uci command';
+    my $fb = slurp("$root/openwrt/setup.uci-defaults");
+    like $fb, qr{^sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup$}m, 'the first-boot script runs the same routine';
+    my $b = slurp("$root/openwrt/build-ipk.sh");
+    like $b, qr{^cp "\$HERE/setup\.uci-defaults" "\$R/etc/uci-defaults/98-ctrl-exec-agent-setup"$}m,
+        'build-ipk.sh ships the first-boot script as 98 (before the 99 firewall rule)';
+    like $b, qr{^cp "\$HERE/agent-setup" "\$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup"$}m, 'and the setup routine';
+    like $b, qr{"\$R/etc/uci-defaults/98-ctrl-exec-agent-setup" \\\n\s+"\$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" \\}, 'both 0755';
+    for my $f (qw(postinst-pkg agent-setup setup.uci-defaults)) {
+        is system('sh', '-n', "$root/openwrt/$f"), 0, "openwrt/$f parses as sh";
+    }
+}
+
 # --- the variant is named in one place ---
 my $tc = slurp("$root/openwrt/target.conf");
 like $tc, qr/^OWRT_ARCH=x86_64$/m, 'target.conf names the architecture';
 like $tc, qr/^OWRT_TEST_IMAGE=openwrt\/rootfs:x86-64-24\.10\.4$/m, 'and the image the package is checked in';
 like $tc, qr/^OWRT_APK_BUILD_IMAGE=alpine:3\.24$/m, 'the .apk builder: apk-tools 3 with mkpkg';
 like $tc, qr/^OWRT_APK_TEST_IMAGE=openwrt\/rootfs:x86-64-25\.12\.6$/m, 'and the 25.12 image the .apk is checked in';
-for my $f (qw(build-ipk.sh test-ipk.sh read-apk.sh test-apk.sh)) {
+for my $f (qw(build-ipk.sh test-ipk.sh read-apk.sh test-apk.sh test-bake.sh)) {
     like slurp("$root/openwrt/$f"), qr{^source "\$HERE/target\.conf"$}m, "openwrt/$f reads target.conf";
 }
 

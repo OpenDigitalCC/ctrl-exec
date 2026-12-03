@@ -156,6 +156,10 @@ check "service user uid 9443"  grep -q '^ctrl-exec-agent:x:9443:9443:' /etc/pass
 check "service group gid 9443" grep -q '^ctrl-exec-agent:x:9443:' /etc/group
 check "sysupgrade keeps the config and scripts" grep -qx /etc/ctrl-exec-agent/ /lib/upgrade/keep.d/ctrl-exec-agent
 check "uci-defaults script ran and was removed" [ ! -e /etc/uci-defaults/99-ctrl-exec-agent ]
+check "the first-boot setup script ran at install and was removed (T-136)" [ ! -e /etc/uci-defaults/98-ctrl-exec-agent-setup ]
+expect_mog /usr/lib/ctrl-exec/ctrl-exec-agent-setup "755 root:root"
+expect_mog /etc/ctrl-exec-upgrade            "700 root:root"
+check "the install prints the pairing note once" sh -c '[ "$(grep -c "ctrl-exec-agent: installed. Review" /tmp/install.log)" = 1 ]'
 check "one firewall rule for 7443" [ "$(rules)" = 1 ]
 rule_state
 check "the rule is the named section ctrl_exec_agent" [ "$(uci -q get firewall.ctrl_exec_agent)" = rule ]
@@ -297,6 +301,7 @@ check "init scripts still enabled after upgrade" sh -c '[ -L /etc/rc.d/S95ctrl-e
 leftover=$(find /etc /lib/apk /usr -name '*.apk-new' -o -name '*-opkg' 2> /dev/null)
 check "the upgrade left no .apk-new / -opkg copies${leftover:+: $leftover}" [ -z "$leftover" ]
 check "the upgrade left no uci-defaults script to run at boot" [ ! -e /etc/uci-defaults/99-ctrl-exec-agent ]
+check "and no first-boot setup script either" [ ! -e /etc/uci-defaults/98-ctrl-exec-agent-setup ]
 
 echo "== an earlier install's enabled rule (anonymous, no src_ip) is left as it is"
 pm_remove > /tmp/remove2.log 2>&1

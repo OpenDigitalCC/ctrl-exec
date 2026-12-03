@@ -50,15 +50,15 @@ is system('sh', "$r/block.sh"), 0, 'the block runs again';
 is sprintf('%o', (stat "$r/var/lib/ctrl-exec-upgrade")[2] & 07777), '750', 'an existing directory is left alone';
 
 # OpenWrt (T-131 phase 2): the .ipk and .apk ship it 0755 at the same path,
-# and postinst-pkg creates /etc/ctrl-exec-upgrade (on flash: /var is RAM
+# and its setup (openwrt/agent-setup) creates /etc/ctrl-exec-upgrade (on flash: /var is RAM
 # there) root:root 0700, leaving an existing one alone.
 my $bi = slurp("$root/openwrt/build-ipk.sh");
 like $bi, qr{^cp "\$REPO/libexec/ctrl-exec-self-upgrade" "\$R/usr/lib/ctrl-exec/ctrl-exec-self-upgrade"$}m,
     'openwrt/build-ipk.sh stages it under /usr/lib/ctrl-exec (the .ipk and the .apk)';
 like $bi, qr{^chmod 0755 [^\n]*\\\n    "\$R/usr/lib/ctrl-exec/ctrl-exec-self-upgrade" \\$}m, 'mode 0755';
-my $pp = slurp("$root/openwrt/postinst-pkg");
+my $pp = slurp("$root/openwrt/agent-setup");
 my ($oblock) = $pp =~ /(for d in \/etc\/ctrl-exec-upgrade .*?\ndone\n)/s;
-ok $oblock, 'openwrt/postinst-pkg creates the upgrade directory' or BAIL_OUT('block not found');
+ok $oblock, 'openwrt/agent-setup (run by postinst-pkg and at first boot) creates the upgrade directory' or BAIL_OUT('block not found');
 unlike $pp, qr{/var/lib/ctrl-exec-upgrade}, 'not under /var (RAM on OpenWrt)';
 unlike slurp("$root/openwrt/keep.d"), qr/ctrl-exec-upgrade/, 'sysupgrade does not keep it';
 (my $ob = $oblock) =~ s{/etc/ctrl-exec-upgrade}{$r/etc/ctrl-exec-upgrade}g;

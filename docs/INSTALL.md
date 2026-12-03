@@ -243,6 +243,23 @@ off by default in `scripts.conf`) is a bash script: `opkg install bash` (or
 the package: run `./install.sh --uninstall` from the tarball first (it keeps
 the config and certificates), then install the package.
 
+#### Baking the agent into a firmware image
+
+The package can be installed into a firmware image with the ImageBuilder
+(`ctrl-exec-agent` in the package list; the `.ipk` or `.apk` and its
+dependencies in the builder's local feed), with no feed access on the router.
+Nothing is set up while the image is built: the first boot runs
+`/etc/uci-defaults/98-ctrl-exec-agent-setup`, which does what the install
+does on a router that is running - `agent.conf` and `scripts.conf` from the
+examples, `/etc/ctrl-exec-agent/state` on flash with the `/var/lib` link,
+`/opt/ctrl-exec-scripts` and `/etc/ctrl-exec-upgrade` - with the same modes and
+owners, and the init script then starts as it does after an install: it waits
+for pairing. To ship a configuration in the image instead, put `agent.conf`
+(and `scripts.conf`) in the image's `/etc/ctrl-exec-agent/` with the owner
+`root:ctrl-exec-agent` and mode 0640; files already there are never replaced.
+Run the setup by hand any time with `sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup`;
+it changes nothing that is already in place.
+
 #### Upgrading the agent through ctrl-exec (OpenWrt)
 
 From the release after 0.14.18 on, a router whose agent runs the executor can
