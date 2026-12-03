@@ -3170,6 +3170,74 @@ conflict, 500 server error.
 
 ---
 
+## luci-app-ctrl-exec
+
+The OpenWrt LuCI page for the agent (*The LuCI page on OpenWrt* in INSTALL.md)
+reads the agent through one backend, an `rpcd` plugin
+`/usr/libexec/rpcd/luci.ctrl-exec` (POSIX `sh` with `jshn`), which `rpcd`
+publishes on ubus as the object `luci.ctrl-exec`. The page is
+`/www/luci-static/resources/view/ctrl-exec/status.js`, the menu entry is
+`admin/status/ctrl-exec` (`/usr/share/luci/menu.d/luci-app-ctrl-exec.json`),
+and the access rule `luci-app-ctrl-exec`
+(`/usr/share/rpcd/acl.d/luci-app-ctrl-exec.json`) grants `read` to the three
+methods below and nothing else: no `write`, no `uci` and no `file` grant.
+
+The backend is read-only. No method writes a file, starts, stops or reloads a
+service, pairs, or changes the configuration. `rpcd` runs it as root; it calls
+`ctrl-exec-agent paired`, `list-dispatchers` and `doctor --json`, `uci` to
+read the firewall, and `/etc/init.d/ctrl-exec-agent` and
+`/etc/init.d/ctrl-exec-executor` with `running` and `enabled` only.
+
+```bash
+ubus call luci.ctrl-exec status
+ubus call luci.ctrl-exec files
+ubus call luci.ctrl-exec file '{"name":"scripts.d/10-apps.conf"}'
+```
+
+`status`
+: One object: `version` (the package's `VERSION`); `agent` and `executor`
+  (`installed`, `running`, `enabled`); `pairing` (`state`: `paired`,
+  `not-paired`, `no-trusted-dispatcher` or `unknown`; `exit_status`, the
+  status of `ctrl-exec-agent paired`: 0, 1 or 2; `message`); `dispatchers`, an
+  array with `id`, `ca_fingerprint` (`-` for a map line not yet tied to a CA),
+  `serials` and `issued_agent_certificate`, from `list-dispatchers` and
+  nothing else about a certificate; `listen` (`port` and `bind` as written in
+  `agent.conf`, `port_is_default`, `bind_text`); `firewall` (`rule_name`,
+  `present`, `enabled`, and for a rule that exists `section`, `src`, `src_ip`,
+  `proto`, `dest_port`, `target`); and `doctor`, the object that
+  `ctrl-exec-agent doctor --json` prints (`ok`, `problems`, `notes`, `fixed`,
+  `findings`), or `null` when it gave nothing that parses.
+
+`files`
+: `directory` and `files`, an array in the order `agent.conf`, `scripts.conf`,
+  `scripts.d/*.conf`, `profiles.d/*.conf` of the files that exist, each with
+  `name`, `group` (`agent`, `scripts` or `profiles`), `size`, `mtime` (seconds
+  since the epoch), `scripts` (the names a scripts file defines: the left side
+  of each `name = path` line) and `profiles` (the names of its
+  `[profile NAME]` sections). The names are read from the files, not from the
+  agent's loaded configuration, so an entry the agent skips is still listed. A
+  file in `scripts.d` or `profiles.d` is listed only if the agent would read it
+  (`NAME.conf`, a regular file, not a symbolic link).
+
+`file`
+: Argument `name`: one of the `name` values `files` returned. Returns `name`,
+  `size`, `mtime`, `redacted` (the number of lines changed), `truncated` and
+  `content`. A name that is not exactly one of the listed names (a path,
+  `../`, a key file, anything else) gets `{"error": ...}` and no content; the
+  name is only compared with the list and is never used as a path. A file
+  larger than 32 KiB is cut at 32 KiB and `truncated` is true.
+
+Redaction
+: In every file shown, a line of the form `key = value` (blanks around the key
+  and the `=` allowed) whose key contains `secret`, `token`, `password`,
+  `passphrase` or `psk`, in any case, is shown as `key = [redacted]`, keeping
+  its indentation and the key as written. Comment lines and section headers
+  are never changed. The rule is on the key text alone, so it also hides the
+  path of a script whose name contains one of these words (the name stays
+  visible in the file list).
+
+---
+
 ## Syslog
 
 Both binaries log structured key=value records to syslog under the

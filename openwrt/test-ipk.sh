@@ -2,7 +2,10 @@
 # openwrt/test-ipk.sh - install and check the ctrl-exec-agent package in the
 # OpenWrt image named in openwrt/target.conf (T-103).
 #
-# Usage: openwrt/test-ipk.sh <ctrl-exec-agent_<version>_<arch>.ipk>
+# Usage: openwrt/test-ipk.sh <ctrl-exec-agent_<version>_<arch>.ipk> [<luci-app-ctrl-exec_<version>_all.ipk>]
+# With the second package, luci-app-ctrl-exec (T-140) is also installed beside the
+# agent, checked (files, ACL, menu, the rpcd backend directly and through ubus)
+# and removed again.
 #
 # Starts one constrained, throwaway container (--cpus 1 --memory 512m, --rm)
 # and runs openwrt/test-ipk-inside.sh in it: install with the dependencies from
@@ -21,7 +24,7 @@ HERE=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=openwrt/target.conf
 source "$HERE/target.conf"
 
-[[ $# -eq 1 && -f "$1" ]] || { echo "usage: openwrt/test-ipk.sh <package.ipk>" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 && -f "$1" ]] || { echo "usage: openwrt/test-ipk.sh <package.ipk> [<luci-app-ctrl-exec package>]" >&2; exit 2; }
 ipk=$(cd -P "$(dirname "$1")" && pwd)/$(basename "$1")
 
 if ! docker image inspect "$OWRT_TEST_IMAGE" >/dev/null 2>&1; then
@@ -29,10 +32,18 @@ if ! docker image inspect "$OWRT_TEST_IMAGE" >/dev/null 2>&1; then
     exit 3
 fi
 
+# The optional page package, installed beside the agent (T-140).
+luci=""
+if [[ $# -eq 2 ]]; then
+    [[ -f "$2" ]] || { echo "test-ipk: no such file: $2" >&2; exit 2; }
+    luci=$(cd -P "$(dirname "$2")" && pwd)/$(basename "$2")
+fi
+
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/pkg" "$W/up/outer" "$W/up/control"
 cp "$ipk" "$W/pkg/a.ipk"
+[[ -z "$luci" ]] || cp "$luci" "$W/pkg/luci.ipk"
 
 # The upgrade: the same package, its Version's last number plus one.
 tar -xzf "$ipk" -C "$W/up/outer"
@@ -51,4 +62,4 @@ echo "test-ipk: $(basename "$ipk") (upgrade to $up_ver) in $OWRT_TEST_IMAGE"
 docker run --rm --pull never --cpus 1 --memory 512m -e NO_WAN_ZONE \
     --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     -v "$W/pkg:/pkg:ro" -v "$HERE:/t:ro" \
-    "$OWRT_TEST_IMAGE" /bin/sh /t/test-ipk-inside.sh /pkg/a.ipk /pkg/b.ipk
+    "$OWRT_TEST_IMAGE" /bin/sh /t/test-ipk-inside.sh /pkg/a.ipk /pkg/b.ipk ipk ${luci:+/pkg/luci.ipk}

@@ -1,0 +1,13 @@
+{
+	"admin/status/ctrl-exec": {
+		"title": "ctrl-exec",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "ctrl-exec/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-ctrl-exec" ]
+		}
+	}
+}

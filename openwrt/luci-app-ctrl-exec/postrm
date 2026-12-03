@@ -1,0 +1,8 @@
+#!/bin/sh
+# luci-app-ctrl-exec post-removal: rpcd drops the ACL and the plugin, and LuCI
+# its cached menu. As postinst, nothing when building an image.
+# POSIX sh (busybox ash).
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1
+exit 0

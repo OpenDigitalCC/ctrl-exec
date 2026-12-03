@@ -2,7 +2,8 @@
 # openwrt/test-bake-inside.sh - checks the ctrl-exec-agent package baked into a
 # firmware image (T-136). Runs INSIDE the container that openwrt/test-bake.sh
 # starts: $1 is the package, $2 its format: ipk (opkg, 24.10) or apk (apk-tools
-# 3, 25.12+).
+# 3, 25.12+), $3 (optional) the luci-app-ctrl-exec package (T-140), baked into
+# the same root.
 #
 # The ImageBuilder installs a package into a root directory on the build host
 # with IPKG_INSTROOT set to it. This does the same into a copy of the image's
@@ -17,6 +18,7 @@ set -u
 
 PKG=$1
 FMT=$2
+LUCI=${3:-}
 R=/tmp/bake
 
 PASS=0
@@ -113,6 +115,29 @@ esac
 unset IPKG_INSTROOT
 tail -n 15 /tmp/bake.log
 check "the $FMT install into the image root" [ "$rc" -eq 0 ]
+
+if [ -n "$LUCI" ]; then
+echo "== bake: luci-app-ctrl-exec ($FMT) into the same image root (T-140)"
+# The post-install script must do nothing to the build host: a LuCI cache file
+# there is still there afterwards.
+mkdir -p /tmp/luci-modulecache
+echo stale > /tmp/luci-indexcache.json
+echo stale > /tmp/luci-modulecache/stale
+export IPKG_INSTROOT="$R"
+case "$FMT" in
+    ipk) opkg -o "$R" --force-postinstall install "$LUCI" > /tmp/bake-luci.log 2>&1; rc=$? ;;
+    apk) apk --root "$R" add --allow-untrusted --preserve-env --force-no-chroot "$LUCI" > /tmp/bake-luci.log 2>&1; rc=$? ;;
+esac
+unset IPKG_INSTROOT
+tail -n 8 /tmp/bake-luci.log
+check "the $FMT install of luci-app-ctrl-exec into the image root" [ "$rc" -eq 0 ]
+check "the backend is in the image, executable" [ -x "$R/usr/libexec/rpcd/luci.ctrl-exec" ]
+check "the ACL is in the image and is valid JSON" sh -c 'jshn -r "$(cat "$1/usr/share/rpcd/acl.d/luci-app-ctrl-exec.json")"' sh "$R"
+check "the menu is in the image and is valid JSON" sh -c 'jshn -r "$(cat "$1/usr/share/luci/menu.d/luci-app-ctrl-exec.json")"' sh "$R"
+check "the view is in the image" [ -f "$R/www/luci-static/resources/view/ctrl-exec/status.js" ]
+check "the post-install did nothing to the build host's LuCI index cache" [ -e /tmp/luci-indexcache.json ]
+check "... nor to its module cache" [ -e /tmp/luci-modulecache/stale ]
+fi
 
 echo "== after the bake, before first boot: the files are there, the setup has not run"
 check "the agent is installed in the image" [ -x "$R/usr/bin/ctrl-exec-agent" ]

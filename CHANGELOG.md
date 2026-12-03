@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.21 — (title to be set at release)
+
+Upgrading from 0.14.20: nothing to do.
+
+- **Added** a LuCI page for the OpenWrt agent, as a separate package `luci-app-ctrl-exec` (`.ipk` for 24.10, `.apk` for 25.12; architecture independent, built by the release beside the agent's): Status, ctrl-exec shows the agent's version, services, pairing state, trusted dispatchers, listening port, firewall rule and `doctor` result, and its configuration files (`agent.conf`, `scripts.conf`, `scripts.d`, `profiles.d`) with what each defines, read-only, with the value of any `secret`, `token`, `password`, `passphrase` or `psk` key hidden. It reads the agent through an `rpcd` plugin with a read-only access rule, and changes nothing. (T-140)
+
 ## 0.14.20 — dispatcher hosts upgraded through ctrl-exec
 
 Upgrading from 0.14.19: nothing to do.

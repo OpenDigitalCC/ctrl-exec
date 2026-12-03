@@ -225,6 +225,135 @@ check_apk() {
     info "Release check: $(basename "$apk") is version $want ($arch), contains the executor, its scripts and its file list."
 }
 
+# Guards for luci-app-ctrl-exec (T-140), as check_ipk and check_apk for the
+# agent: the name, the version against the release, the architecture (all in
+# the .ipk, noarch in the .apk) against the file name, the dependency on the
+# agent package and luci-base, the files the page needs (the backend,
+# executable; the ACL; the menu; the view), a read-only ACL, and the
+# post-install script that reloads rpcd.
+_luci_files_ok() {
+    local d="$1" what="$2" f
+    for f in usr/libexec/rpcd/luci.ctrl-exec usr/share/rpcd/acl.d/luci-app-ctrl-exec.json \
+             usr/share/luci/menu.d/luci-app-ctrl-exec.json \
+             www/luci-static/resources/view/ctrl-exec/status.js; do
+        [[ -f "$d/$f" ]] || { echo "$what lacks $f."; return 1; }
+    done
+    [[ -x "$d/usr/libexec/rpcd/luci.ctrl-exec" ]] || { echo "$what has a usr/libexec/rpcd/luci.ctrl-exec that is not executable."; return 1; }
+    grep -q '"luci.ctrl-exec"' "$d/usr/share/rpcd/acl.d/luci-app-ctrl-exec.json" \
+        || { echo "$what has an ACL that does not name luci.ctrl-exec."; return 1; }
+    if grep -q '"write"' "$d/usr/share/rpcd/acl.d/luci-app-ctrl-exec.json"; then
+        echo "$what has an ACL with a write section (phase 1 is read-only)."; return 1
+    fi
+    return 0
+}
+
+check_luci_ipk() {
+    local ipk="$1" want="$2" t name got arch dep msg
+    t=$(mktemp -d)
+    _lipk_fail() {
+        rm -rf "$t"
+        die "Release check failed: $1 Nothing committed, tagged or pushed."
+    }
+    tar -xzf "$ipk" -C "$t" ./control.tar.gz ./data.tar.gz 2>/dev/null \
+        && tar -xzf "$t/control.tar.gz" -C "$t" ./control ./postinst 2>/dev/null \
+        || _lipk_fail "$ipk is not a readable .ipk (no control.tar.gz/data.tar.gz, control or postinst)."
+    name=$(sed -n 's/^Package: //p' "$t/control")
+    got=$(sed -n 's/^Version: //p' "$t/control")
+    arch=$(sed -n 's/^Architecture: //p' "$t/control")
+    dep=$(sed -n 's/^Depends: //p' "$t/control")
+    [[ "$name" == luci-app-ctrl-exec ]] \
+        || _lipk_fail "$ipk has Package '${name:-<missing>}', expected 'luci-app-ctrl-exec'."
+    [[ "$got" == "$want" ]] \
+        || _lipk_fail "$ipk has Version '${got:-<missing>}', expected '$want'."
+    [[ "$arch" == all ]] \
+        || _lipk_fail "$ipk has Architecture '${arch:-<missing>}', expected 'all'."
+    [[ "$(basename "$ipk")" == "luci-app-ctrl-exec_${want}_all.ipk" ]] \
+        || _lipk_fail "$ipk is named for another version or architecture than its control file says (luci-app-ctrl-exec $want all)."
+    [[ ", $dep," == *", ctrl-exec-agent,"* && ", $dep," == *", luci-base,"* ]] \
+        || _lipk_fail "$ipk's Depends is '$dep', expected ctrl-exec-agent and luci-base."
+    mkdir "$t/data"
+    tar -xzf "$t/data.tar.gz" -C "$t/data" 2>/dev/null \
+        || _lipk_fail "$ipk has an unreadable data.tar.gz."
+    msg=$(_luci_files_ok "$t/data" "$ipk") || _lipk_fail "$msg"
+    grep -q '/etc/init.d/rpcd reload' "$t/postinst" \
+        || _lipk_fail "$ipk's postinst does not reload rpcd (the new ACL and plugin would not be seen)."
+    rm -rf "$t"
+    info "Release check: $(basename "$ipk") is version $want (all), depends on the agent and luci-base, and has the backend, ACL, menu and view."
+}
+
+check_luci_apk() {
+    local apk="$1" want="$2" t name got arch s msg
+    t=$(mktemp -d)
+    _lapk_fail() {
+        rm -rf "$t"
+        die "Release check failed: $1 Nothing committed, tagged or pushed."
+    }
+    bash openwrt/read-apk.sh "$apk" "$t" >/dev/null 2>&1 && [[ -s "$t/adbdump.txt" ]] \
+        || _lapk_fail "$apk is not a readable .apk (openwrt/read-apk.sh could not read it)."
+    name=$(sed -n 's/^  name: //p' "$t/adbdump.txt" | head -n 1)
+    got=$(sed -n 's/^  version: //p' "$t/adbdump.txt" | head -n 1)
+    arch=$(sed -n 's/^  arch: //p' "$t/adbdump.txt" | head -n 1)
+    [[ "$name" == luci-app-ctrl-exec ]] \
+        || _lapk_fail "$apk has name '${name:-<missing>}', expected 'luci-app-ctrl-exec'."
+    [[ "$got" == "$want" ]] \
+        || _lapk_fail "$apk has version '${got:-<missing>}', expected '$want'."
+    [[ "$arch" == noarch ]] \
+        || _lapk_fail "$apk has arch '${arch:-<missing>}', expected 'noarch'."
+    [[ "$(basename "$apk")" == "luci-app-ctrl-exec_${want}_all.apk" ]] \
+        || _lapk_fail "$apk is not named luci-app-ctrl-exec_${want}_all.apk."
+    grep -q -- 'ctrl-exec-agent' "$t/adbdump.txt" && grep -q -- 'luci-base' "$t/adbdump.txt" \
+        || _lapk_fail "$apk does not depend on ctrl-exec-agent and luci-base."
+    for s in post-install post-upgrade post-deinstall; do
+        grep -q "^  $s:" "$t/adbdump.txt" \
+            || _lapk_fail "$apk has no $s script."
+    done
+    msg=$(_luci_files_ok "$t/data" "$apk") || _lapk_fail "$msg"
+    grep -qx /usr/libexec/rpcd/luci.ctrl-exec "$t/data/lib/apk/packages/luci-app-ctrl-exec.list" 2>/dev/null \
+        || _lapk_fail "$apk has no lib/apk/packages/luci-app-ctrl-exec.list naming its files."
+    rm -rf "$t"
+    info "Release check: $(basename "$apk") is version $want (noarch), depends on the agent and luci-base, and has the backend, ACL, menu and view."
+}
+
+# Build luci-app-ctrl-exec into $1=dist dir for release version $2
+# (openwrt/build-luci.sh) and check both packages. Called by build_openwrt
+# once the agent's packages are built and checked, so the same tooling is
+# here: a failure, including missing tooling, stops the release.
+build_luci() {
+    local dist="$1" version="$2" rc=0 f n=0 m=0 old removed=0
+    info "Building luci-app-ctrl-exec (version $version)..."
+    bash openwrt/build-luci.sh "$version" "$dist" || rc=$?
+    [[ "$rc" -eq 0 ]] \
+        || die "luci-app-ctrl-exec build failed (openwrt/build-luci.sh exit $rc)."
+    for f in "$dist"/luci-app-ctrl-exec_"${version}"_*.ipk; do
+        [[ -e "$f" ]] || continue
+        check_luci_ipk "$f" "$version"
+        n=$((n + 1))
+    done
+    [[ "$n" -gt 0 ]] \
+        || die "Release check failed: no luci-app-ctrl-exec_${version}_*.ipk in $dist after the build. Nothing committed, tagged or pushed."
+    for f in "$dist"/luci-app-ctrl-exec_"${version}"_*.apk; do
+        [[ -e "$f" ]] || continue
+        check_luci_apk "$f" "$version"
+        m=$((m + 1))
+    done
+    [[ "$m" -gt 0 ]] \
+        || die "Release check failed: no luci-app-ctrl-exec_${version}_*.apk in $dist after the build. Nothing committed, tagged or pushed."
+    if [[ "$DRY_RUN" -ne 1 ]]; then
+        for old in "$dist"/luci-app-ctrl-exec_*.ipk "$dist"/luci-app-ctrl-exec_*.ipk.sha256 \
+                   "$dist"/luci-app-ctrl-exec_*.apk "$dist"/luci-app-ctrl-exec_*.apk.sha256; do
+            [[ -e "$old" ]] || continue
+            case "$old" in
+                *_"${version}"_*) continue ;;
+            esac
+            rm -f "$old"
+            git rm --cached --quiet --ignore-unmatch "$old" 2>/dev/null || true
+            removed=$((removed + 1))
+        done
+        [[ "$removed" -gt 0 ]] && info "Pruned $removed stale luci-app-ctrl-exec artefact(s) from $dist/"
+    fi
+    return 0
+}
+
 # Build the OpenWrt package of the agent into $1=dist dir for release version
 # $2 (openwrt/build-ipk.sh, for the variant in openwrt/target.conf), then check
 # it. Modelled on build_debs: skipped with a warning when the build tooling is
@@ -280,6 +409,7 @@ build_openwrt() {
         done
         [[ "$removed" -gt 0 ]] && info "Pruned $removed stale .ipk/.apk artefact(s) from $dist/"
     fi
+    build_luci "$dist" "$version"
     return 0
 }
 
@@ -645,7 +775,11 @@ cleanup() {
               "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk \
               "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256 \
               "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk \
-              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk.sha256 2>/dev/null || true
+              "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk.sha256 \
+              "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.ipk \
+              "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.ipk.sha256 \
+              "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.apk \
+              "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.apk.sha256 2>/dev/null || true
         [[ -n "$SNAP_DIR" ]] && rm -rf "$SNAP_DIR"
     fi
     rm -rf "$STAGE_DIR" 2>/dev/null || true
@@ -841,7 +975,8 @@ if [[ "$BUILD_DEBS" -eq 1 ]] && compgen -G "$DIST_DIR/ctrl-exec*_${VERSION}_*.de
     echo "             (+ .sha256 each, and $DIST_DIR/ctrl-exec_${VERSION}_debs.sha256)"
 fi
 if [[ -z "$OPENWRT_SKIPPED" ]]; then
-    for f in "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk; do
+    for f in "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk \
+             "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.ipk "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.apk; do
         if [[ -e "$f" ]]; then echo "  OpenWrt:   $f (+ .sha256)"; fi
     done
 else
@@ -870,6 +1005,8 @@ elif [[ "$AUTO" -eq 1 ]]; then
     if [[ -z "$OPENWRT_SKIPPED" ]]; then
         git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.ipk.sha256
         git add "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk "$DIST_DIR"/ctrl-exec-agent_"${VERSION}"_*.apk.sha256
+        git add "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.ipk "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.ipk.sha256
+        git add "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.apk "$DIST_DIR"/luci-app-ctrl-exec_"${VERSION}"_*.apk.sha256
     fi
     git commit -m "release: $VERSION"
     if [[ "$TAG_SKIP" -eq 0 ]]; then
@@ -909,6 +1046,8 @@ else
     if [[ -z "$OPENWRT_SKIPPED" ]]; then
         echo "       git add $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk $DIST_DIR/ctrl-exec-agent_${VERSION}_*.ipk.sha256"
         echo "       git add $DIST_DIR/ctrl-exec-agent_${VERSION}_*.apk $DIST_DIR/ctrl-exec-agent_${VERSION}_*.apk.sha256"
+        echo "       git add $DIST_DIR/luci-app-ctrl-exec_${VERSION}_*.ipk $DIST_DIR/luci-app-ctrl-exec_${VERSION}_*.ipk.sha256"
+        echo "       git add $DIST_DIR/luci-app-ctrl-exec_${VERSION}_*.apk $DIST_DIR/luci-app-ctrl-exec_${VERSION}_*.apk.sha256"
     fi
     echo "       git commit -m 'release: $VERSION'"
     echo ""

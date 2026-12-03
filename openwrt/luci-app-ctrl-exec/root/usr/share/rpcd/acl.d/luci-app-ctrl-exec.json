@@ -1,0 +1,14 @@
+{
+	"luci-app-ctrl-exec": {
+		"description": "Grant read-only access to the ctrl-exec agent status and configuration files",
+		"read": {
+			"ubus": {
+				"luci.ctrl-exec": [
+					"status",
+					"files",
+					"file"
+				]
+			}
+		}
+	}
+}

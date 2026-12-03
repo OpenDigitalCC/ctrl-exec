@@ -1,0 +1,437 @@
+#!/bin/sh
+# /usr/libexec/rpcd/luci.ctrl-exec - the read-only backend of luci-app-ctrl-exec
+# (T-140, phase 1). An rpcd exec plugin: rpcd runs it as root with `list`, or
+# with `call <method>` and the arguments as JSON on stdin, and sends back the
+# JSON on stdout. It becomes the ubus object luci.ctrl-exec.
+#
+# Methods (every one read-only; nothing here writes, starts, stops, reloads,
+# pairs or changes anything):
+#   status  the agent's version, the agent and executor services, the pairing
+#           state, the trusted dispatchers, the listening port and bind, the
+#           firewall rule, and what `ctrl-exec-agent doctor --json` finds
+#   files   the configuration files: agent.conf, scripts.conf, every
+#           scripts.d/*.conf and profiles.d/*.conf, each with its size, its
+#           modification time and what it defines
+#   file    the content of ONE of those files, chosen by a name that must be
+#           in the list `files` gives (never a path), with the value of every
+#           secret-looking key replaced by [redacted]
+#
+# Redaction: a line "key = value" whose key contains (any case) secret, token,
+# password, passphrase or psk keeps its key and has its value replaced by
+# [redacted], in every file. Key and certificate files (*.key, *.crt, *.pem)
+# and the state directory are never listed or read.
+#
+# The one input from a caller is the `name` of `file`; it is compared for
+# equality with the names found on disk and never used as a path or passed to
+# a command.
+#
+# Run by `doctor --json` this plugin leaves one syslog line per finding (the
+# agent's own doctor-finding log); no file is written.
+#
+# CTRL_EXEC_LUCI_ROOT (unset on a router) is a prefix for every path below,
+# for the tests; rpcd's environment is not reachable from a LuCI session.
+#
+# POSIX sh (busybox ash) and jshn.
+
+. /usr/share/libubox/jshn.sh
+
+ROOT=${CTRL_EXEC_LUCI_ROOT:-}
+CONF_DIR=$ROOT/etc/ctrl-exec-agent
+INIT_DIR=$ROOT/etc/init.d
+AGENT=$ROOT/usr/bin/ctrl-exec-agent
+VERSION_FILE=$ROOT/usr/lib/ctrl-exec/VERSION
+FW_RULE_NAME=Allow-ctrl-exec-agent
+DEFAULT_PORT=7443
+MAX_BYTES=32768
+
+# --- helpers ---------------------------------------------------------------
+
+# A file name in a configuration directory, as the agent reads it: NAME.conf,
+# letters, digits, dot, underscore, hyphen, not starting with a dot.
+valid_conf_name() {
+    case "$1" in
+        [A-Za-z0-9]*.conf) ;;
+        *) return 1 ;;
+    esac
+    case "$1" in
+        *[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# The relative names of the files `files` lists, one per line, in order.
+# A symbolic link or a subdirectory is not listed (the agent ignores them).
+list_entries() {
+    [ -f "$CONF_DIR/agent.conf" ] && echo agent.conf
+    [ -f "$CONF_DIR/scripts.conf" ] && echo scripts.conf
+    for dir in scripts.d profiles.d; do
+        [ -d "$CONF_DIR/$dir" ] || continue
+        for f in "$CONF_DIR/$dir"/*.conf; do
+            b=${f##*/}
+            valid_conf_name "$b" || continue
+            [ -f "$f" ] || continue
+            [ -L "$f" ] && continue
+            echo "$dir/$b"
+        done
+    done
+}
+
+file_size()  { wc -c < "$1" 2>/dev/null | tr -d ' '; }
+file_mtime() { date -r "$1" +%s 2>/dev/null; }
+
+# The script names a scripts file defines (lines "name = path ...").
+script_names() {
+    awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*\[/ { next }
+        match($0, /^[[:space:]]*[A-Za-z0-9_.-]+[[:space:]]*=/) {
+            n = substr($0, RSTART, RLENGTH)
+            sub(/^[[:space:]]+/, "", n)
+            sub(/[[:space:]]*=$/, "", n)
+            if (!(n in seen)) { seen[n] = 1; print n }
+        }' "$1"
+}
+
+# The profile names a file defines ([profile NAME] sections).
+profile_names() {
+    awk '
+        match($0, /^[[:space:]]*\[profile[[:space:]]+[^]]+\]/) {
+            n = substr($0, RSTART, RLENGTH)
+            sub(/^[[:space:]]*\[profile[[:space:]]+/, "", n)
+            sub(/\][[:space:]]*$/, "", n)
+            if (!(n in seen)) { seen[n] = 1; print n }
+        }' "$1"
+}
+
+# Add the lines of $1 as the strings of the array named $2.
+add_string_array() {
+    json_add_array "$2"
+    while IFS= read -r line; do
+        [ -n "$line" ] && json_add_string "" "$line"
+    done <<EOF
+$1
+EOF
+    json_close_array
+}
+
+# $1 is a uci boolean: 0, no, off, false, disabled are false.
+uci_false() {
+    case "$1" in
+        0|no|off|false|disabled) return 0 ;;
+    esac
+    return 1
+}
+
+# The value of an option in the main (section-less) part of agent.conf: the
+# last "key = value" line before the first [section], with the blanks around
+# the value removed. Nothing is printed for an absent key.
+agent_conf_value() {
+    [ -f "$CONF_DIR/agent.conf" ] || return 0
+    awk -v key="$1" '
+        /^[[:space:]]*\[/ { exit }
+        /^[[:space:]]*#/ { next }
+        match($0, /^[[:space:]]*[A-Za-z0-9_.-]+[[:space:]]*=/) {
+            k = substr($0, RSTART, RLENGTH)
+            sub(/^[[:space:]]+/, "", k)
+            sub(/[[:space:]]*=$/, "", k)
+            if (k == key) {
+                v = substr($0, RSTART + RLENGTH)
+                sub(/^[[:space:]]+/, "", v)
+                sub(/[[:space:]]+$/, "", v)
+                val = v
+            }
+        }
+        END { if (val != "") print val }' "$CONF_DIR/agent.conf"
+}
+
+# --- status ----------------------------------------------------------------
+
+# add_service <object name> <init script name>
+add_service() {
+    init=$INIT_DIR/$2
+    json_add_object "$1"
+    if [ -x "$init" ]; then
+        json_add_boolean installed 1
+        if "$init" running >/dev/null 2>&1; then
+            json_add_boolean running 1
+        else
+            json_add_boolean running 0
+        fi
+        if "$init" enabled >/dev/null 2>&1; then
+            json_add_boolean enabled 1
+        else
+            json_add_boolean enabled 0
+        fi
+    else
+        json_add_boolean installed 0
+        json_add_boolean running 0
+        json_add_boolean enabled 0
+    fi
+    json_close_object
+}
+
+# The name of the firewall section holding the rule called Allow-ctrl-exec-agent:
+# the package's named section when it has that name, else the first rule with
+# the name. Nothing is printed when there is none.
+find_fw_section() {
+    command -v uci >/dev/null 2>&1 || return 0
+    if [ "$(uci -q get firewall.ctrl_exec_agent.name 2>/dev/null)" = "$FW_RULE_NAME" ]; then
+        echo ctrl_exec_agent
+        return 0
+    fi
+    uci -q show firewall 2>/dev/null |
+        sed -n "s/^firewall\.\([^.]*\)\.name='$FW_RULE_NAME'\$/\1/p" | head -n 1
+}
+
+# The agent's own findings, from its doctor, as JSON text; empty when it gave
+# none that parses. Exit status of doctor (1 = a problem found) is not a failure.
+doctor_json() {
+    [ -x "$AGENT" ] || return 0
+    d=$("$AGENT" doctor --json 2>/dev/null)
+    [ -n "$d" ] || return 0
+    jshn -r "$d" >/dev/null 2>&1 || return 0
+    printf '%s' "$d"
+}
+
+method_status() {
+    doctor=$(doctor_json)
+
+    json_init
+
+    # The version: the package's VERSION file, else the agent's own answer.
+    version=
+    [ -r "$VERSION_FILE" ] && version=$(head -n 1 "$VERSION_FILE" 2>/dev/null)
+    if [ -z "$version" ] && [ -x "$AGENT" ]; then
+        version=$("$AGENT" --version 2>/dev/null | head -n 1)
+        version=${version#ctrl-exec-agent }
+    fi
+    json_add_string version "$version"
+
+    add_service agent ctrl-exec-agent
+    add_service executor ctrl-exec-executor
+
+    # Pairing: `ctrl-exec-agent paired` is silent for 0 and 1; for 2 it says
+    # on stderr what is missing.
+    state=unknown
+    prc=
+    pmsg="The agent program is not installed."
+    if [ -x "$AGENT" ]; then
+        perr=$("$AGENT" paired 2>&1 >/dev/null)
+        prc=$?
+        case "$prc" in
+            0) state=paired
+               pmsg="Paired: the certificate, key and CA are present and at least one dispatcher is trusted." ;;
+            1) state=not-paired
+               pmsg="Not paired: a certificate, key or CA file is missing, or agent.conf cannot be read. Pair the agent with a dispatcher (ctrl-exec-agent request-pairing)." ;;
+            2) state=no-trusted-dispatcher
+               pmsg=$(printf '%s\n' "$perr" | head -n 1)
+               [ -n "$pmsg" ] || pmsg="Certificates are present but no dispatcher is trusted: the agent must be paired again." ;;
+            *) state=unknown
+               pmsg="ctrl-exec-agent paired exited with status $prc." ;;
+        esac
+    fi
+    json_add_object pairing
+    json_add_string state "$state"
+    if [ -n "$prc" ]; then json_add_int exit_status "$prc"; fi
+    json_add_string message "$pmsg"
+    json_close_object
+
+    # The trusted dispatchers: <id> <ca-fingerprint|-> <serial>[,<serial>...]
+    # [issuer-of-agent-cert]. Identities, CA fingerprints and serials only.
+    json_add_array dispatchers
+    if [ -x "$AGENT" ]; then
+        dlist=$("$AGENT" list-dispatchers 2>/dev/null)
+        while read -r did dca dser drest; do
+            [ -n "$did" ] || continue
+            json_add_object ""
+            json_add_string id "$did"
+            json_add_string ca_fingerprint "$dca"
+            json_add_array serials
+            oldifs=$IFS
+            IFS=,
+            for s in $dser; do
+                [ -n "$s" ] && json_add_string "" "$s"
+            done
+            IFS=$oldifs
+            json_close_array
+            case "$drest" in
+                *issuer-of-agent-cert*) json_add_boolean issued_agent_certificate 1 ;;
+                *) json_add_boolean issued_agent_certificate 0 ;;
+            esac
+            json_close_object
+        done <<EOF
+$dlist
+EOF
+    fi
+    json_close_array
+
+    # The configured port and bind (agent.conf); a missing bind is every address.
+    port=$(agent_conf_value port)
+    bind=$(agent_conf_value bind)
+    json_add_object listen
+    json_add_string port "${port:-$DEFAULT_PORT}"
+    json_add_boolean port_is_default "$([ -n "$port" ] && echo 0 || echo 1)"
+    json_add_string bind "$bind"
+    json_add_string bind_text "${bind:-every address}"
+    json_close_object
+
+    # The firewall rule the package adds (read from uci; nothing is changed).
+    json_add_object firewall
+    json_add_string rule_name "$FW_RULE_NAME"
+    sec=$(find_fw_section)
+    if [ -n "$sec" ]; then
+        json_add_boolean present 1
+        json_add_string section "$sec"
+        en=$(uci -q get "firewall.$sec.enabled" 2>/dev/null)
+        if uci_false "$en"; then json_add_boolean enabled 0; else json_add_boolean enabled 1; fi
+        json_add_string src "$(uci -q get "firewall.$sec.src" 2>/dev/null)"
+        json_add_string src_ip "$(uci -q get "firewall.$sec.src_ip" 2>/dev/null)"
+        json_add_string proto "$(uci -q get "firewall.$sec.proto" 2>/dev/null)"
+        json_add_string dest_port "$(uci -q get "firewall.$sec.dest_port" 2>/dev/null)"
+        json_add_string target "$(uci -q get "firewall.$sec.target" 2>/dev/null)"
+    else
+        json_add_boolean present 0
+        json_add_boolean enabled 0
+    fi
+    json_close_object
+
+    out=$(json_dump)
+    out=${out%\}}
+    if [ -n "$doctor" ]; then
+        printf '%s, "doctor": %s }\n' "$out" "$doctor"
+    else
+        printf '%s, "doctor": null }\n' "$out"
+    fi
+}
+
+# --- files -----------------------------------------------------------------
+
+method_files() {
+    json_init
+    json_add_string directory "${CONF_DIR#"$ROOT"}"
+    json_add_array files
+    entries=$(list_entries)
+    for e in $entries; do
+        path=$CONF_DIR/$e
+        json_add_object ""
+        json_add_string name "$e"
+        case "$e" in
+            agent.conf)  group=agent ;;
+            scripts*)    group=scripts ;;
+            profiles.d/*) group=profiles ;;
+        esac
+        json_add_string group "$group"
+        json_add_int size "$(file_size "$path")"
+        mt=$(file_mtime "$path")
+        json_add_int mtime "${mt:-0}"
+        case "$group" in
+            scripts)  add_string_array "$(script_names "$path")" scripts
+                      add_string_array "" profiles ;;
+            *)        add_string_array "" scripts
+                      add_string_array "$(profile_names "$path")" profiles ;;
+        esac
+        json_close_object
+    done
+    json_close_array
+    json_dump
+}
+
+# --- file ------------------------------------------------------------------
+
+# Print the file with each secret-looking key's value replaced, then a last
+# line @@<number of lines changed>.
+redact() {
+    head -c "$MAX_BYTES" "$1" | awk '
+        BEGIN { n = 0 }
+        {
+            if (match($0, /^[[:space:]]*[A-Za-z0-9_.-]+[[:space:]]*=/)) {
+                pre = substr($0, 1, RLENGTH)
+                k = pre
+                sub(/^[[:space:]]+/, "", k)
+                sub(/[[:space:]]*=$/, "", k)
+                k = tolower(k)
+                if (k ~ /secret|token|password|passphrase|psk/) {
+                    print pre " [redacted]"
+                    n++
+                    next
+                }
+            }
+            print
+        }
+        END { print "@@" n }'
+}
+
+method_file() {
+    input=$(cat)
+    name=
+    if [ -n "$input" ] && jshn -r "$input" >/dev/null 2>&1; then
+        json_load "$input"
+        json_get_var name name
+    fi
+
+    # The name must be one the list gives, character for character.
+    found=
+    entries=$(list_entries)
+    for e in $entries; do
+        [ "$e" = "$name" ] && found=$e
+    done
+
+    json_init
+    if [ -z "$found" ]; then
+        json_add_string error "Not a configuration file of the agent: only the files listed by the files method can be shown."
+        json_dump
+        return 0
+    fi
+
+    path=$CONF_DIR/$found
+    res=$(redact "$path")
+    count=$(printf '%s\n' "$res" | tail -n 1)
+    count=${count#@@}
+    content=$(printf '%s\n' "$res" | sed '$d')
+    size=$(file_size "$path")
+    json_add_string name "$found"
+    json_add_int size "$size"
+    mt=$(file_mtime "$path")
+    json_add_int mtime "${mt:-0}"
+    json_add_int redacted "${count:-0}"
+    if [ "${size:-0}" -gt "$MAX_BYTES" ]; then
+        json_add_boolean truncated 1
+    else
+        json_add_boolean truncated 0
+    fi
+    json_add_string content "$content"
+    json_dump
+}
+
+# --- the rpcd protocol -----------------------------------------------------
+
+case "$1" in
+    list)
+        json_init
+        json_add_object status
+        json_close_object
+        json_add_object files
+        json_close_object
+        json_add_object file
+        json_add_string name "str"
+        json_close_object
+        json_dump
+        ;;
+    call)
+        case "$2" in
+            status) method_status ;;
+            files)  method_files ;;
+            file)   method_file ;;
+            *)
+                json_init
+                json_add_string error "Unknown method"
+                json_dump
+                exit 1
+                ;;
+        esac
+        ;;
+    *)
+        echo "usage: luci.ctrl-exec list | call <status|files|file>" >&2
+        exit 1
+        ;;
+esac

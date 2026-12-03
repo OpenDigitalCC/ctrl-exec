@@ -36,7 +36,10 @@ sub fn {
 }
 my $helpers = join "\n",
     'die() { echo "$*" >&2; exit 1; }', 'info() { echo "$*"; }', 'warn() { echo "WARN $*"; }',
-    'DRY_RUN=1', fn('check_ipk'), fn('check_apk'), 'OPENWRT_SKIPPED=""', fn('build_openwrt');
+    'DRY_RUN=1', fn('check_ipk'), fn('check_apk'), 'OPENWRT_SKIPPED=""', fn('build_openwrt'),
+    # build_openwrt ends by building luci-app-ctrl-exec (T-140); that part is
+    # checked in t/luci-app-package.t, so it is a no-op here.
+    'build_luci() { :; }';
 
 my $tmp = tempdir(CLEANUP => 1);
 sub run_bash {

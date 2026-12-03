@@ -3,7 +3,9 @@
 # OpenWrt 25.12 image named in openwrt/target.conf (T-129), as
 # openwrt/test-ipk.sh does for the .ipk in 24.10.
 #
-# Usage: openwrt/test-apk.sh <ctrl-exec-agent_<version>_<arch>.apk>
+# Usage: openwrt/test-apk.sh <ctrl-exec-agent_<version>_<arch>.apk> [<luci-app-ctrl-exec_<version>_all.apk>]
+# With the second package, luci-app-ctrl-exec (T-140) is also installed beside the
+# agent and checked, as test-ipk.sh does.
 #
 # The upgrade package is a real build of this tree at the next patch version
 # (openwrt/build-ipk.sh into a scratch directory: an .apk cannot be edited the
@@ -25,7 +27,7 @@ HERE=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=openwrt/target.conf
 source "$HERE/target.conf"
 
-[[ $# -eq 1 && -f "$1" ]] || { echo "usage: openwrt/test-apk.sh <package.apk>" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 && -f "$1" ]] || { echo "usage: openwrt/test-apk.sh <package.apk> [<luci-app-ctrl-exec package>]" >&2; exit 2; }
 apk=$(cd -P "$(dirname "$1")" && pwd)/$(basename "$1")
 [[ "$(basename "$apk")" =~ ^ctrl-exec-agent_([0-9]+\.[0-9]+\.)([0-9]+)_[A-Za-z0-9_]+\.apk$ ]] \
     || { echo "test-apk: not a ctrl-exec-agent_<version>_<arch>.apk: $apk" >&2; exit 2; }
@@ -36,10 +38,18 @@ if ! docker image inspect "$OWRT_APK_TEST_IMAGE" >/dev/null 2>&1; then
     exit 3
 fi
 
+# The optional page package, installed beside the agent (T-140).
+luci=""
+if [[ $# -eq 2 ]]; then
+    [[ -f "$2" ]] || { echo "test-apk: no such file: $2" >&2; exit 2; }
+    luci=$(cd -P "$(dirname "$2")" && pwd)/$(basename "$2")
+fi
+
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/pkg" "$W/up"
 cp "$apk" "$W/pkg/a.apk"
+[[ -z "$luci" ]] || cp "$luci" "$W/pkg/luci.apk"
 
 echo "test-apk: building the upgrade package ($up_ver)"
 rc=0
@@ -56,4 +66,4 @@ echo "test-apk: $(basename "$apk") (upgrade to $up_ver) in $OWRT_APK_TEST_IMAGE"
 docker run --rm --pull never --cpus 1 --memory 512m -e NO_WAN_ZONE \
     --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     -v "$W/pkg:/pkg:ro" -v "$HERE:/t:ro" \
-    "$OWRT_APK_TEST_IMAGE" /bin/sh /t/test-ipk-inside.sh /pkg/a.apk /pkg/b.apk apk
+    "$OWRT_APK_TEST_IMAGE" /bin/sh /t/test-ipk-inside.sh /pkg/a.apk /pkg/b.apk apk ${luci:+/pkg/luci.apk}

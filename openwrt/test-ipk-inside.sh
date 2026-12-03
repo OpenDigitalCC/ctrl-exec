@@ -15,6 +15,7 @@ set -u
 IPK=$1
 IPK_UP=$2
 FMT=${3:-ipk}
+LUCI=${4:-}
 case "$FMT" in
     ipk)
         pm_update()  { opkg update; }
@@ -25,6 +26,9 @@ case "$FMT" in
         pm_deps()    { opkg info ctrl-exec-agent | sed -n 's/^Depends: //p' | tr -d ' ' | tr ',' ' '; }
         pm_dep_installed() { opkg info "$1" | grep -q '^Status: .* installed'; }
         pm_dep_version()   { opkg info "$1" | sed -n 's/^Version: //p' | head -n 1; }
+        pm_luci_installed() { opkg status luci-app-ctrl-exec | grep -q installed; }
+        pm_luci_deps()      { opkg info luci-app-ctrl-exec | sed -n 's/^Depends: //p' | tr -d ' ' | tr ',' ' '; }
+        pm_remove_luci()    { opkg remove luci-app-ctrl-exec; }
         ;;
     apk)
         # A package file is not signed by a key the router trusts.
@@ -36,6 +40,9 @@ case "$FMT" in
         pm_deps()    { apk info -R ctrl-exec-agent | sed '1d; /^$/d' | tr '\n' ' '; }
         pm_dep_installed() { apk info -e "$1"; }
         pm_dep_version()   { apk query --fields version --installed "$1" | sed -n 's/^Version: //p' | head -n 1; }
+        pm_luci_installed() { apk info -e luci-app-ctrl-exec; }
+        pm_luci_deps()      { apk info -R luci-app-ctrl-exec | sed '1d; /^$/d' | tr '\n' ' '; }
+        pm_remove_luci()    { apk del luci-app-ctrl-exec; }
         ;;
     *) echo "unknown package format: $FMT" >&2; exit 2 ;;
 esac
@@ -46,6 +53,9 @@ nok() { FAIL=$((FAIL + 1)); echo "FAIL - $*"; }
 check() { # check <description> <command...>
     d=$1; shift
     if "$@" >/dev/null 2>&1; then ok "$d"; else nok "$d"; fi
+}
+is() { # is <description> <got> <want>
+    if [ "$2" = "$3" ]; then ok "$1"; else nok "$1: got '$2', want '$3'"; fi
 }
 # mode owner:group of a path (lstat), via perl (busybox has no stat -c here).
 mog() {
@@ -288,6 +298,127 @@ check "the pending request is written before the first start" [ $? -eq 0 ]
 check "/var/lib/ctrl-exec-agent is made as the link to flash" [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
 check "the pending request file is on flash" [ -f /etc/ctrl-exec-agent/state/pairing-request ]
 rm -f /etc/ctrl-exec-agent/state/pairing-request
+
+# --- luci-app-ctrl-exec beside the agent (T-140) --------------------------------
+# Only when the test was given the package (test-ipk.sh / test-apk.sh <agent>
+# <luci>). Installed beside the agent, checked, then removed again before the
+# agent's own remove / reinstall / upgrade checks go on. procd does not run
+# here, so rpcd's reload by the post-install script has no effect; ubusd and
+# rpcd are started by hand afterwards, which is what a router's boot does, and
+# the backend is called through ubus the way LuCI calls it.
+if [ -n "${LUCI:-}" ]; then
+echo "== luci-app-ctrl-exec beside the agent (T-140)"
+# A script whose name holds psk: its line is redacted (the rule applies to every file).
+printf '%s\n' 't140-psk-set = /opt/ctrl-exec-scripts/t103-id.sh' > /etc/ctrl-exec-agent/scripts.d/t140.conf
+chmod 640 /etc/ctrl-exec-agent/scripts.d/t140.conf
+chown root:ctrl-exec-agent /etc/ctrl-exec-agent/scripts.d/t140.conf
+mkdir -p /tmp/luci-modulecache
+echo stale > /tmp/luci-indexcache.json
+echo stale > /tmp/luci-modulecache/stale
+if pm_install "$LUCI" > /tmp/luci-install.log 2>&1; then ok "$FMT install of luci-app-ctrl-exec"; else nok "$FMT install of luci-app-ctrl-exec"; fi
+cat /tmp/luci-install.log
+check "luci-app-ctrl-exec is installed" pm_luci_installed
+check "luci-base is installed (its dependency, from the feeds)" pm_dep_installed luci-base
+check "jshn is installed" pm_dep_installed jshn
+pm_luci_deps > /tmp/luci-deps.txt 2>&1
+check "the package depends on the agent, luci-base and jshn" sh -c 'grep -q ctrl-exec-agent /tmp/luci-deps.txt && grep -q luci-base /tmp/luci-deps.txt && grep -q jshn /tmp/luci-deps.txt'
+BE=/usr/libexec/rpcd/luci.ctrl-exec
+ACL=/usr/share/rpcd/acl.d/luci-app-ctrl-exec.json
+MENU=/usr/share/luci/menu.d/luci-app-ctrl-exec.json
+VIEW=/www/luci-static/resources/view/ctrl-exec/status.js
+expect_mog $BE   "755 root:root"
+expect_mog $ACL  "644 root:root"
+expect_mog $MENU "644 root:root"
+expect_mog $VIEW "644 root:root"
+expect_mog /www/luci-static/resources/view/ctrl-exec "755 root:root"
+check "the stale LuCI index cache was cleared by the post-install" [ ! -e /tmp/luci-indexcache.json ]
+check "the stale LuCI module cache was cleared by the post-install" [ ! -e /tmp/luci-modulecache/stale ]
+if [ "$FMT" = apk ]; then
+    check "apk: the file list names the backend" grep -qx "$BE" /lib/apk/packages/luci-app-ctrl-exec.list
+fi
+check "the ACL is valid JSON" sh -c 'jshn -r "$(cat "$1")"' sh $ACL
+check "the menu is valid JSON" sh -c 'jshn -r "$(cat "$1")"' sh $MENU
+is "the ACL grants the three methods of luci.ctrl-exec" \
+   "$(jsonfilter -i $ACL -e '@["luci-app-ctrl-exec"].read.ubus["luci.ctrl-exec"][*]' | tr '\n' ' ')" 'status files file '
+check "the ACL has no write section" sh -c '[ -z "$(jsonfilter -i "$1" -e "@[\"luci-app-ctrl-exec\"].write")" ]' sh $ACL
+check "the ACL has no uci or file grant" sh -c '[ -z "$(jsonfilter -i "$1" -e "@[\"luci-app-ctrl-exec\"].read.uci")" ] && [ -z "$(jsonfilter -i "$1" -e "@[\"luci-app-ctrl-exec\"].read.file")" ]' sh $ACL
+is "the menu entry is Status > ctrl-exec" "$(jsonfilter -i $MENU -e '@["admin/status/ctrl-exec"].title')" ctrl-exec
+is "the menu opens the view" "$(jsonfilter -i $MENU -e '@["admin/status/ctrl-exec"].action.path')" ctrl-exec/status
+is "the menu needs the ACL" "$(jsonfilter -i $MENU -e '@["admin/status/ctrl-exec"].depends.acl[0]')" luci-app-ctrl-exec
+check "the view is a LuCI view (requires view and rpc, extends view)" sh -c "grep -q \"^'require view';\" $VIEW && grep -q \"^'require rpc';\" $VIEW && grep -q 'view.extend' $VIEW"
+check "the view calls only luci.ctrl-exec" sh -c "! grep -o \"object: '[^']*'\" $VIEW | grep -v \"object: 'luci.ctrl-exec'\""
+check "the view loads nothing from outside (no http:// or https:// URL)" sh -c "! grep -q 'https\\?://' $VIEW"
+
+# The backend by hand, against the real agent.
+sh $BE list > /tmp/luci-list.json 2>&1
+check "the backend answers list" sh -c '[ "$(jsonfilter -i /tmp/luci-list.json -e @.file.name)" = str ]'
+sh $BE call status < /dev/null > /tmp/luci-status.json 2>/tmp/luci-status.err
+check "call status gives JSON" sh -c 'jshn -r "$(cat /tmp/luci-status.json)"'
+cat /tmp/luci-status.json
+is "status: the agent's version" "$(jsonfilter -i /tmp/luci-status.json -e @.version)" "$VER_A"
+is "status: not paired (a fresh install)" "$(jsonfilter -i /tmp/luci-status.json -e @.pairing.state)" not-paired
+is "status: the agent is installed" "$(jsonfilter -i /tmp/luci-status.json -e @.agent.installed)" true
+is "status: the agent is enabled at boot" "$(jsonfilter -i /tmp/luci-status.json -e @.agent.enabled)" true
+is "status: the listening port is the example's" "$(jsonfilter -i /tmp/luci-status.json -e @.listen.port)" 7443
+is "status: the firewall rule is there" "$(jsonfilter -i /tmp/luci-status.json -e @.firewall.present)" true
+is "status: ... and disabled, as the package adds it" "$(jsonfilter -i /tmp/luci-status.json -e @.firewall.enabled)" false
+is "status: the doctor result is the agent's own" "$(jsonfilter -i /tmp/luci-status.json -e @.doctor.program)" ctrl-exec-agent
+check "status: the doctor reports the unpaired agent" sh -c 'jsonfilter -i /tmp/luci-status.json -e "@.doctor.findings[*].what" | grep -qi "pair"'
+sh $BE call files < /dev/null > /tmp/luci-files.json 2>&1
+is "files: the list on the router" "$(jsonfilter -i /tmp/luci-files.json -e '@.files[*].name' | tr '\n' ' ')" \
+   'agent.conf scripts.conf scripts.d/t140.conf '
+is "files: what scripts.conf defines (the executor test's entry)" "$(jsonfilter -i /tmp/luci-files.json -e '@.files[1].scripts[*]' | tr '\n' ' ')" 't103-id '
+is "files: what the scripts.d file defines" "$(jsonfilter -i /tmp/luci-files.json -e '@.files[2].scripts[*]' | tr '\n' ' ')" 't140-psk-set '
+printf '{"name":"scripts.d/t140.conf"}' | sh $BE call file > /tmp/luci-file.json 2>&1
+is "file: the value of a psk-named key is hidden" "$(jsonfilter -i /tmp/luci-file.json -e @.content | grep -c t103-id.sh)" 0
+check "file: the key is kept with [redacted]" sh -c 'jsonfilter -i /tmp/luci-file.json -e @.content | grep -qx "t140-psk-set = \[redacted\]"'
+is "file: one value was hidden" "$(jsonfilter -i /tmp/luci-file.json -e @.redacted)" 1
+printf '{"name":"agent.conf"}' | sh $BE call file > /tmp/luci-file2.json 2>&1
+check "file: agent.conf is the example (nothing there to hide)" sh -c '[ "$(jsonfilter -i /tmp/luci-file2.json -e @.redacted)" = 0 ] && jsonfilter -i /tmp/luci-file2.json -e @.content | grep -qx "port = 7443"'
+printf '{"name":"../../etc/passwd"}' | sh $BE call file > /tmp/luci-file3.json 2>&1
+check "file: a path is refused" sh -c '[ -n "$(jsonfilter -i /tmp/luci-file3.json -e @.error)" ] && [ -z "$(jsonfilter -i /tmp/luci-file3.json -e @.content)" ]'
+
+# Through rpcd and ubus, if this image has them (it does in 24.10 and 25.12).
+if command -v rpcd >/dev/null 2>&1 && command -v ubusd >/dev/null 2>&1; then
+    mkdir -p /var/run/ubus
+    ubusd -s /var/run/ubus/ubus.sock > /tmp/ubusd.log 2>&1 &
+    UBUSD_PID=$!
+    sleep 1
+    rpcd -s /var/run/ubus/ubus.sock > /tmp/rpcd.log 2>&1 &
+    RPCD_PID=$!
+    sleep 2
+    UB="ubus -s /var/run/ubus/ubus.sock"
+    check "rpcd registers luci.ctrl-exec from the plugin directory" sh -c "$UB list | grep -qx luci.ctrl-exec"
+    $UB -v list luci.ctrl-exec > /tmp/ubus-sig.txt 2>&1
+    check "ubus shows the three methods" sh -c 'grep -q "\"status\":{}" /tmp/ubus-sig.txt && grep -q "\"files\":{}" /tmp/ubus-sig.txt && grep -q "\"file\":{\"name\":\"String\"}" /tmp/ubus-sig.txt'
+    $UB call luci.ctrl-exec files > /tmp/ubus-files.json 2>&1
+    is "ubus call files: the same list" "$(jsonfilter -i /tmp/ubus-files.json -e '@.files[*].name' | tr '\n' ' ')" 'agent.conf scripts.conf scripts.d/t140.conf '
+    $UB call luci.ctrl-exec status > /tmp/ubus-status.json 2>&1
+    is "ubus call status: the pairing state" "$(jsonfilter -i /tmp/ubus-status.json -e @.pairing.state)" not-paired
+    $UB call luci.ctrl-exec file '{"name":"scripts.d/t140.conf"}' > /tmp/ubus-file.json 2>&1
+    check "ubus call file: the content, redacted" sh -c 'jsonfilter -i /tmp/ubus-file.json -e @.content | grep -qx "t140-psk-set = \[redacted\]" && ! grep -q t103-id.sh /tmp/ubus-file.json'
+    $UB call luci.ctrl-exec file '{"name":"/etc/shadow"}' > /tmp/ubus-file2.json 2>&1
+    check "ubus call file: a path is refused" sh -c '[ -n "$(jsonfilter -i /tmp/ubus-file2.json -e @.error)" ]'
+    $UB call luci.ctrl-exec file '{"path":"/etc/shadow"}' > /tmp/ubus-file3.json 2>&1
+    check "ubus call file: an argument it does not declare is refused by rpcd" sh -c '! grep -q "root:" /tmp/ubus-file3.json'
+    kill "$RPCD_PID" "$UBUSD_PID" 2>/dev/null
+    wait "$RPCD_PID" "$UBUSD_PID" 2>/dev/null
+else
+    echo "(rpcd or ubusd is not in this image: the backend was called directly only)"
+fi
+
+rm -f /etc/ctrl-exec-agent/scripts.d/t140.conf
+mkdir -p /tmp/luci-modulecache
+echo stale > /tmp/luci-modulecache/stale
+pm_remove_luci > /tmp/luci-remove.log 2>&1
+cat /tmp/luci-remove.log
+luci_gone() { ! pm_luci_installed; }
+check "luci-app-ctrl-exec is removed" luci_gone
+check "its files are gone (backend, ACL, menu, view)" sh -c "[ ! -e $BE ] && [ ! -e $ACL ] && [ ! -e $MENU ] && [ ! -e $VIEW ]"
+check "the removal cleared the LuCI module cache" [ ! -e /tmp/luci-modulecache/stale ]
+check "the agent is still installed after removing the page" pm_installed
+check "the agent's configuration is untouched by the page's removal" sh -c '[ -f /etc/ctrl-exec-agent/agent.conf ] && [ -f /etc/ctrl-exec-agent/scripts.conf ]'
+fi
 
 rule_as_before() { [ "$(uci -q show firewall.ctrl_exec_agent)" = "$(cat /tmp/rule.before)" ]; }
 echo "== the operator opens the rule for two management networks (the INSTALL.md commands)"

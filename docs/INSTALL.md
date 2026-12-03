@@ -210,6 +210,9 @@ The package:
   zone) **disabled** and with no source address, on a fresh install where no
   rule of that name exists and the router has a `wan` zone - see
   *The 7443 firewall rule on OpenWrt* below;
+- is joined, if you want it, by the separate LuCI page *The LuCI page on
+  OpenWrt* below (`luci-app-ctrl-exec`: status and configuration files,
+  read-only);
 - ships `ctrl-exec-self-upgrade` (not enabled) and creates its directory
   `/etc/ctrl-exec-upgrade` (root:root 0700, empty) - *Upgrading the agent
   through ctrl-exec (OpenWrt)* below;
@@ -428,6 +431,69 @@ earlier install's rule is an anonymous section; find it by name and use the
 uci show firewall | grep "name='Allow-ctrl-exec-agent'"
 # firewall.@rule[N].name='Allow-ctrl-exec-agent'
 ```
+
+#### The LuCI page on OpenWrt
+
+`luci-app-ctrl-exec` is a separate OpenWrt package, in the same two formats as
+the agent and for the same releases (OpenWrt 24.10 with opkg, 25.12 and later
+with apk), that adds one read-only page to LuCI, **Status, ctrl-exec**. It is
+architecture independent, so there is one file per format whatever the router:
+
+| OpenWrt | File |
+|---|---|
+| 24.10 and earlier | `luci-app-ctrl-exec_<version>_all.ipk` |
+| 25.12 and later | `luci-app-ctrl-exec_<version>_all.apk` |
+
+Install the agent package first (the page declares it as a dependency, with
+`luci-base` and `jshn`; an agent installed from the tarball has no package for
+it to depend on), copy the page's file and its `.sha256` to the router as
+above, and install it the same way:
+
+```bash
+cd /tmp
+sha256sum -c luci-app-ctrl-exec_<version>_all.ipk.sha256
+opkg install ./luci-app-ctrl-exec_<version>_all.ipk
+# 25.12 and later:
+#   apk add --allow-untrusted ./luci-app-ctrl-exec_<version>_all.apk
+```
+
+The install reloads `rpcd` (so it reads the page's access rule and backend)
+and clears LuCI's menu and module caches; log out of LuCI and in again if the
+menu entry does not appear. Removing the package does the same and leaves the
+agent and its configuration as they are.
+
+The page shows, and nothing on it changes anything (there is no button that
+does more than read):
+
+- **Status**: the agent version; whether the agent and the executor services
+  are installed, running and enabled at boot; the pairing state in words
+  (paired, not paired, or certificates present but no trusted dispatcher - the
+  three results of `ctrl-exec-agent paired`); the trusted dispatchers with
+  their CA fingerprints and certificate serials; the port and address the
+  agent listens on, from `agent.conf`; whether the firewall rule
+  `Allow-ctrl-exec-agent` exists and is enabled, and what it allows; and what
+  `ctrl-exec-agent doctor` finds, the problems with their fixes and a count of
+  the notes.
+- **Configuration files**: `agent.conf`, `scripts.conf` and every file in
+  `scripts.d` and `profiles.d`, each with its size, its modification time and
+  the scripts or profiles it defines. **Show** displays one file's content,
+  read-only. The value of a `key = value` line whose key contains `secret`,
+  `token`, `password`, `passphrase` or `psk` (in any case) is replaced by
+  `[redacted]`. Key and certificate files and the state directory are never
+  listed or shown.
+
+Each view of the page runs the agent's own commands as root through `rpcd`,
+including `ctrl-exec-agent doctor --json`, which logs one `doctor-finding`
+line per finding to syslog like any other run of `doctor`. A router with a
+slow flash and a small CPU can take several seconds to start Perl for each
+command; the page waits for them.
+
+The page's access rule (`luci-app-ctrl-exec`) grants read access to exactly
+three methods of one backend; give it to a LuCI user only as you would give
+that user the right to read the agent's configuration. The methods are in
+*luci-app-ctrl-exec* in REFERENCE.md. Changing anything from the page (pairing,
+the firewall rule, starting and stopping the services, editing configuration
+files) is not part of this release.
 
 ### Source tarball (install.sh)
 
@@ -706,7 +772,11 @@ and are skipped automatically if not available.
 The OpenWrt packages are checked in the OpenWrt images (docker, network for
 the feeds): `openwrt/test-ipk.sh dist/ctrl-exec-agent_<version>_x86_64.ipk`
 (24.10) and `openwrt/test-apk.sh dist/ctrl-exec-agent_<version>_x86_64.apk`
-(25.12; it also builds the next version to test the upgrade).
+(25.12; it also builds the next version to test the upgrade). Each takes the
+LuCI page's package as an optional second argument
+(`openwrt/test-ipk.sh <agent .ipk> luci-app-ctrl-exec_<version>_all.ipk`), which
+is then installed beside the agent and checked, with its backend called
+directly and through `rpcd` and ubus, and removed again.
 
 
 ## Initial Setup
