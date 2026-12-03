@@ -5,9 +5,9 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.19 — (title to be set at release)
+## 0.14.19 — unattended pairing and one configuration file per application
 
-Upgrading from 0.14.18: nothing to do.
+Upgrading from 0.14.18: nothing to do. `ctrl-exec-agent paired` can now exit 2 (certificates present, no dispatcher trusted); a caller that treats any non-zero status as not paired needs no change.
 
 - **Added** the pairing code can be read while `request-pairing` waits, in every mode: the `Pairing code:` line reaches stdout at once even when stdout is a file or a pipe (until now it appeared only when the command ended), the request's code, request id, dispatcher, name and time are written to `/var/lib/ctrl-exec-agent/pairing-request` (root, mode 0640, group `ctrl-exec-agent`; removed when the wait ends, whether approved, denied or timed out), and one `ACTION=pair-code` log line carries the code. The code is a verification code, not a secret; no key material is logged. (T-135)
 - **Added** `ced list-requests --json`: every pending request as one JSON document, with every field the listing shows (request id, name, the address it was seen from, the address it reports, reverse DNS, code, when it was received and when it expires, and the rest). (T-135)
