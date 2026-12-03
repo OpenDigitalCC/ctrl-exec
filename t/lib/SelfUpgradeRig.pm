@@ -143,8 +143,10 @@ for d in $debs; do
     echo "$v" > "$STUB_S/installed/$p"
     rm -f "$STUB_S/installed/$p.status"
     [ -f "$STUB_S/change-cert-$v" ] && echo "changed by $v" > "$STUB_CERT"
-    [ -f "$STUB_S/change-dcert-$v" ] && echo "changed by $v" > "$STUB_ROOT/etc/ctrl-exec-dispatcher/dispatcher.crt"
-    [ -f "$STUB_S/change-dca-$v" ] && echo "changed by $v" > "$STUB_ROOT/etc/ctrl-exec-dispatcher/ca.crt"
+    dd=$STUB_ROOT/etc/ctrl-exec-dispatcher
+    [ -f "$dd/ctrl-exec.conf" ] || dd=$STUB_ROOT/etc/ctrl-exec
+    [ -f "$STUB_S/change-dcert-$v" ] && echo "changed by $v" > "$dd/dispatcher.crt"
+    [ -f "$STUB_S/change-dca-$v" ] && echo "changed by $v" > "$dd/ca.crt"
     [ -f "$STUB_S/change-registry-$v" ] && rm -f "$STUB_ROOT/var/lib/ctrl-exec/agents/agent-b.json"
 done
 # the agent postinst: restart the active executor and agent; the dispatcher's
@@ -581,11 +583,13 @@ sub new {
     if ($o{dispatcher}) {
         $inst = { %$inst, dispatcher => $inst->{agent} } unless $inst->{dispatcher};
         push @svcs, 'ctrl-exec-api' unless $o{services};
-        my $dd = "$r/etc/ctrl-exec-dispatcher";
+        # legacy_dir: an older estate, the config in /etc/ctrl-exec (run in place)
+        my $dd = "$r/etc/" . ($o{legacy_dir} ? 'ctrl-exec' : 'ctrl-exec-dispatcher');
         make_path($dd, "$r/var/lib/ctrl-exec/agents");
         spew("$dd/$_", "$_ content\n") for qw(dispatcher.crt dispatcher.key ca.crt);
         spew("$dd/ctrl-exec.conf", "cert = $dd/dispatcher.crt\nkey = $dd/dispatcher.key\nca = $dd/ca.crt\n");
         spew("$r/var/lib/ctrl-exec/agents/$_.json", "{\"hostname\":\"$_\"}\n") for qw(agent-a agent-b);
+        unlink "$dd/dispatcher.crt" if $o{no_dcert};
     }
     $self->install_state("ctrl-exec-$_", $inst->{$_}) for keys %$inst;
     my $pid = 500;

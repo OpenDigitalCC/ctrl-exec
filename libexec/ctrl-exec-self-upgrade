@@ -59,7 +59,21 @@ MAINT_SECS=${CTRL_EXEC_UPGRADE_MAINT_SECS:-120}
 case "$WAIT$HEALTH_SECS$MAINT_SECS" in *[!0-9]*) WAIT=5; HEALTH_SECS=60; MAINT_SECS=120 ;; esac
 
 AGENT_CONF=$R/etc/ctrl-exec-agent/agent.conf
-DISP_DIR=$R/etc/ctrl-exec-dispatcher
+# The dispatcher's config directory, as Exec::DispatcherConfig::conf_dir_state
+# picks it for the cases a shell can see: /etc/ctrl-exec-dispatcher when it
+# holds ctrl-exec.conf (a link to the legacy directory included), else the
+# legacy /etc/ctrl-exec when that does (an older estate runs in place there),
+# else /etc/ctrl-exec-dispatcher.
+disp_dir() {
+    if [ -f "$R/etc/ctrl-exec-dispatcher/ctrl-exec.conf" ]; then
+        echo "$R/etc/ctrl-exec-dispatcher"
+    elif [ -f "$R/etc/ctrl-exec/ctrl-exec.conf" ]; then
+        echo "$R/etc/ctrl-exec"
+    else
+        echo "$R/etc/ctrl-exec-dispatcher"
+    fi
+}
+DISP_DIR=$(disp_dir)
 DISP_CONF=$DISP_DIR/ctrl-exec.conf
 REGISTRY=$R/var/lib/ctrl-exec/agents
 MAINT_UNIT=ctrl-exec-maintenance.service
@@ -1274,6 +1288,9 @@ snapshot() {
             echo "sha.$_k=$(sha256_of "$_p")" >> "$_f"
         done
         echo "registry=$(registry_count)" >> "$_f"
+        dispatcher_pairing_files | while read -r _k _p; do
+            [ -f "$_p" ] || kv_add "$RUN/status" note "the dispatcher $_k file ($_p) is absent before the install: the check of it proves nothing"
+        done
     fi
     log info "run $ID: snapshot taken"
 }

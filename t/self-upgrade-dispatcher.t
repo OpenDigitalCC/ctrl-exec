@@ -238,6 +238,52 @@ for my $case ([ 'dcert', 'dispatcher certificate' ], [ 'dca', 'CA certificate' ]
     is $rec[0], 'dpkg --configure -a', "$what changed: recovery commands";
 }
 
+# --- a legacy-layout host (config in /etc/ctrl-exec, run in place) ------------------
+{
+    my $rig = rig(legacy_dir => 1);
+    my ($id, $st) = upgrade($rig);
+    is $st->{state}, 'done', 'legacy directory: done' or diag $rig->status_file($id);
+    like SelfUpgradeRig::slurp("$rig->{dir}/runs/$id/before"), qr/^sha\.dcert=[0-9a-f]{64}$/m,
+        'legacy directory: the certificate under /etc/ctrl-exec is in the snapshot';
+}
+{
+    my $rig = rig(legacy_dir => 1);
+    $rig->flag('change-dcert-1.1.0');
+    my ($id, $st) = upgrade($rig);
+    is $st->{state}, 'rollback-failed', 'legacy directory, certificate changed: detected' or diag $rig->status_file($id);
+    like $st->{reason}, qr{^pairing: the dispatcher's dcert \(\S+/etc/ctrl-exec/dispatcher\.crt\) changed},
+        'legacy directory: the reason names the file under /etc/ctrl-exec';
+}
+{
+    my $rig = rig(legacy_dir => 1);
+    $rig->flag('change-dca-1.1.0');
+    my ($id, $st) = upgrade($rig);
+    like $st->{reason} // '', qr{dca \(\S+/etc/ctrl-exec/ca\.crt\) changed}, 'legacy directory, CA changed: detected';
+}
+# the new directory wins when it holds a config too
+{
+    my $rig = rig();
+    SelfUpgradeRig::spew("$rig->{r}/etc/ctrl-exec/ctrl-exec.conf", "cert = x\n") if mkdir "$rig->{r}/etc/ctrl-exec";
+    $rig->flag('change-dcert-1.1.0');
+    my ($id, $st) = upgrade($rig);
+    like $st->{reason} // '', qr{etc/ctrl-exec-dispatcher/dispatcher\.crt\) changed}, 'both directories: the new one is used';
+}
+
+# --- a dispatcher certificate absent before the install: a note ---------------------
+{
+    my $rig = rig(no_dcert => 1);
+    my ($id, $st) = upgrade($rig);
+    is $st->{state}, 'done', 'certificate absent before: not a refusal, done' or diag $rig->status_file($id);
+    ok scalar(grep { /^the dispatcher dcert file \(\S+dispatcher\.crt\) is absent before the install: the check of it proves nothing$/ } @{ $st->{note} // [] }),
+        'certificate absent before: a note says the check proves nothing' or diag $rig->status_file($id);
+    ok !scalar(grep { /dca file/ } @{ $st->{note} // [] }), 'no note for the CA that is there';
+}
+{
+    my $rig = rig();
+    my ($id, $st) = upgrade($rig);
+    ok !scalar(grep { /absent before/ } @{ $st->{note} // [] }), 'files present: no such note';
+}
+
 # --- a new doctor problem outside the checks: a note --------------------------------
 {
     my $rig = rig();

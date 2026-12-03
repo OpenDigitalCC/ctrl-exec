@@ -3064,6 +3064,11 @@ through its own agent with the same script and calls. Differences:
   rollback reason. A failed check rolls all three packages back; as for the
   agent, files the old packages do not restore (a certificate the install
   changed) leave `rollback-failed`.
+  The dispatcher's configuration directory is found as the dispatcher finds it:
+  `/etc/ctrl-exec-dispatcher` when it holds `ctrl-exec.conf`, else the legacy
+  `/etc/ctrl-exec` of an older estate that runs in place; a certificate or CA
+  file absent before the install is a `note=` (the check of it proves
+  nothing), not a refusal.
 - **Who drives it.** Another dispatcher paired with the host's agent, or the
   host's own `ced` or API: the stage-1 run returns before the install begins,
   so either works. Another dispatcher keeps a control path if the dispatcher
