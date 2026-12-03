@@ -53,6 +53,10 @@ subtest 'the error text: only for a certificate without an AKI, only for a refus
     is xlate($status, $cfg{with}), $status, 'older LWP wording, certificate with an AKI: unchanged';
     like xlate('500 read failed: ', $cfg{without}), $HINT,
         'older LWP wording after a request body (Ubuntu 20.04 run): the hint';
+    my $reset = '500 write failed: Connection reset by peer';
+    like xlate($reset, $cfg{without}), qr/\A\Q$reset\E/, 'reset during the request write: as before, first';
+    like xlate($reset, $cfg{without}), $HINT, 'reset during the request write: the hint (T-138)';
+    is xlate($reset, $cfg{with}), $reset, 'reset, certificate with an AKI: unchanged';
     is xlate($tls), "TLS handshake with 'agent-01' failed - certificate or trust mismatch",
         'no config: unchanged';
     is xlate($tls, { cert => "$without->{dir}/missing.crt" }),

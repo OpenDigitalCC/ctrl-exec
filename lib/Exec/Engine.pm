@@ -1141,10 +1141,13 @@ sub _transport_error ($raw, $host, $port, $config = undef) {
     # checks the client certificate, so an agent refusing it reaches LWP as a
     # connection closed with no reply (T-068). Older LWP (Debian 11, Ubuntu
     # 20.04) words the same close "Status read failed", or "read failed" when
-    # the request body was written first.
+    # the request body was written first. The refusal can also win the race with
+    # the client's own request write, which then sees the reset instead of a
+    # close ("write failed: Connection reset by peer", T-138).
     return $raw . _old_cert_hint($config)
         if $raw =~ /closed \s connection \s without \s sending \s any \s data |
-                    \bread \s failed/xi;
+                    \bread \s failed | \bwrite \s failed |
+                    connection \s reset \s by \s peer/xi;
 
     return "agent rate-limited this dispatcher (HTTP 429) - its certificate serial "
          . "is not in the agent's trusted-dispatcher map (pair it), or raise "
