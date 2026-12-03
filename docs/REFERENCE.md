@@ -2285,6 +2285,31 @@ before approving.
 
 ---
 
+### paired
+
+Silent check of the pairing state, for init scripts and health checks.
+
+```bash
+ctrl-exec-agent paired
+```
+
+Exit status:
+
+| Status | Meaning |
+|---|---|
+| 0 | paired: the certificate, key and CA files exist and the trusted-dispatcher map holds at least one dispatcher |
+| 1 | not paired: a certificate, key or CA file is missing, or the configuration cannot be read |
+| 2 | the certificates exist but no dispatcher is trusted (the map is absent or empty, for example after the state directory was lost): the agent would refuse every request; one line on stderr says so, and the agent must be paired again with `request-pairing` |
+
+On OpenWrt the init script starts the agent only on status 0. On status 1 it
+logs `Not paired`; on status 2 it logs the state by name and how to pair again.
+If `/etc/ctrl-exec-agent/state` is missing and the package's setup routine is
+installed, the init script runs the routine first (it makes the state
+directory and the `/var/lib/ctrl-exec-agent` link, and never touches an
+existing configuration) and logs that it did.
+
+---
+
 ### pairing-status
 
 Report whether the agent is paired and show the certificate expiry date.
@@ -2825,8 +2850,8 @@ Checks (the `check` id in `--json` in brackets):
 | `profiles.d`, `scripts.d` | each file and the profiles or scripts it adds (note, `profiles.d-file`, `scripts.d-file`); each ignored entry with the reason (note, `profiles.d-ignored`, `scripts.d-ignored`); a name defined twice, or an unreadable file, so the agent does not start (problem, `scripts-d`; for a profile, `agent-conf`); a directory or file that breaks the ownership rule (note, `profiles.d-ownership`, `scripts.d-ownership`) |
 | `script_path` | an invalid value, so scripts run with the default `PATH` (problem, `script-path`); an entry that does not exist, or whose directory (symlinks resolved) is not root-owned or is group- or world-writable (note, `script-path-entry`) |
 | Profiles and executor | a script declares a profile while `executor_socket` is unset, so it is not applied (problem, `profiles-not-applied`); `executor_socket` set but the executor not answering, so every run fails (problem, `executor`) |
-| Pairing | not paired (note, `not-paired`); the agent certificate expired (problem, `agent-cert-expired`); the agent not running (note, `agent-not-running`) |
-| Trust | a trusted-map entry whose CA is not in `ca.crt` - the listener refuses that dispatcher (problem, `trust-ca-missing`); a CA in `ca.crt` no entry uses and that did not issue the agent's certificate (note, `trust-ca-unused`); pre-0.14 map lines not yet upgraded (note, `trust-map-old-format`); no dispatcher trusted (note, `trust-none`); the agent's certificate issued by a dispatcher no longer trusted (`remove-dispatcher`), which nobody can renew - a problem when it expires within 30 days, a note otherwise (`agent-cert-issuer-untrusted`); the certificate issued by no CA in `ca.crt` (problem, `agent-cert-issuer`); `ca.crt` with no readable CA (problem, `ca-bundle`); CAs in `ca.crt` with the same name, under which a dispatcher certificate issued before 0.14 is refused (note, `ca-same-name`; see *Two CAs with one name* under `request-pairing`) |
+| Pairing | not paired (note, `not-paired`); the certificates present but no dispatcher trusted - the map absent or empty, for example after the state directory was lost (problem, `trust-none`); the agent certificate expired (problem, `agent-cert-expired`); the agent not running (note, `agent-not-running`) |
+| Trust | a trusted-map entry whose CA is not in `ca.crt` - the listener refuses that dispatcher (problem, `trust-ca-missing`); a CA in `ca.crt` no entry uses and that did not issue the agent's certificate (note, `trust-ca-unused`); pre-0.14 map lines not yet upgraded (note, `trust-map-old-format`); no dispatcher trusted (problem, `trust-none`: the certificates are there, so the agent must be paired again); the agent's certificate issued by a dispatcher no longer trusted (`remove-dispatcher`), which nobody can renew - a problem when it expires within 30 days, a note otherwise (`agent-cert-issuer-untrusted`); the certificate issued by no CA in `ca.crt` (problem, `agent-cert-issuer`); `ca.crt` with no readable CA (problem, `ca-bundle`); CAs in `ca.crt` with the same name, under which a dispatcher certificate issued before 0.14 is refused (note, `ca-same-name`; see *Two CAs with one name* under `request-pairing`) |
 | Revocations | with several CAs in `ca.crt`, lines of `revoked-serials` that name a serial alone (the pre-0.14 form) and so revoke it under every CA (note, `revoked-any-ca`) |
 
 `--fix` also makes the changes that cannot lose data or widen access, and lists

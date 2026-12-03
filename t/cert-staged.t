@@ -35,10 +35,21 @@ is system(@paired) >> 8, 1, 'paired exits 1 when cert/key/CA are missing';
 
 my $conf2 = "$dir/paired.conf";
 for my $f (qw(c k a)) { open my $h, '>', "$dir/$f" or die $!; close $h }
+my $map = "$dir/dispatchers";
 open my $c2, '>', $conf2 or die $!;
-print $c2 "port = 7443\ncert = $dir/c\nkey = $dir/k\nca = $dir/a\n";
+print $c2 "port = 7443\ncert = $dir/c\nkey = $dir/k\nca = $dir/a\ntrusted_dispatchers_path = $map\n";
 close $c2;
-is system($^X, "-I$Bin/../lib", $agent, '--config', $conf2, 'paired') >> 8, 0,
-    'paired exits 0 when cert/key/CA all exist';
+my @paired2 = ($^X, "-I$Bin/../lib", $agent, '--config', $conf2, 'paired');
+my $err = "$dir/paired.err";
+sub paired_rc { my $rc = system("@paired2 2> $err") >> 8; return $rc }
+is paired_rc(), 2, 'paired exits 2 when cert/key/CA exist and the trusted map is absent';
+like do { open my $e, '<', $err or die $!; local $/; <$e> }, qr/no trusted dispatcher.*paired again/s,
+    'and says so on stderr';
+open my $m, '>', $map or die $!; print $m "# no dispatcher\n"; close $m;
+is paired_rc(), 2, 'paired exits 2 when the map holds no dispatcher';
+open $m, '>', $map or die $!; print $m "3ea d1\n"; close $m;
+is paired_rc(), 0, 'paired exits 0 when cert/key/CA exist and one dispatcher is trusted';
+unlink "$dir/k";
+is paired_rc(), 1, 'paired exits 1 when a key is missing, whatever the map holds';
 
 done_testing;

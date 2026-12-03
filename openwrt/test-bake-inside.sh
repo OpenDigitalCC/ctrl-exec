@@ -129,9 +129,13 @@ check "no state link yet"       [ ! -e "$R/var/lib/ctrl-exec-agent" ] && [ ! -L 
 check "no profiles.d or scripts.d yet" [ ! -e "$R/etc/ctrl-exec-agent/profiles.d" ] && [ ! -e "$R/etc/ctrl-exec-agent/scripts.d" ]
 check "no scripts directory yet" [ ! -e "$R/opt/ctrl-exec-scripts" ]
 check "no upgrade tree yet"     [ ! -e "$R/etc/ctrl-exec-upgrade" ]
+# Without the setup routine (as a tarball install), the init script changes nothing (T-139).
+mv "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" "$R/tmp/agent-setup.t139"
 says=$(init_start_says)
+mv "$R/tmp/agent-setup.t139" "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup"
 echo "init says: $says"
-check "an unset-up image: the init script says Config not found" sh -c 'echo "$1" | grep -q "Config not found"' sh "$says"
+check "an unset-up image without the setup routine: the init script says Config not found" sh -c 'echo "$1" | grep -q "Config not found"' sh "$says"
+check "and makes no state directory" [ ! -e "$R/etc/ctrl-exec-agent/state" ]
 
 echo "== first boot: every /etc/uci-defaults script, as /etc/init.d/boot runs them"
 first_boot > /tmp/firstboot.log 2>&1
@@ -192,6 +196,35 @@ rm -f "$R/var/lib/ctrl-exec-agent"
 init_start_says > /dev/null
 check "state link made again by the init script" [ "$(readlink "$R/var/lib/ctrl-exec-agent")" = /etc/ctrl-exec-agent/state ]
 check "the pairing state survived (it is on flash)" inr grep -qx pairing /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
+
+echo "== an image without the state directory: the init script makes it (T-139)"
+mv "$R/etc/ctrl-exec-agent/state" "$R/tmp/state.t139"
+rm -f "$R/var/lib/ctrl-exec-agent"
+says=$(init_start_says)
+echo "init says: $says"
+check "the state directory is made at start" [ -d "$R/etc/ctrl-exec-agent/state" ]
+expect_mog /etc/ctrl-exec-agent/state "750 ctrl-exec-agent:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/state/runs "750 ctrl-exec-agent:ctrl-exec-agent"
+check "the /var/lib link is made" [ "$(readlink "$R/var/lib/ctrl-exec-agent")" = /etc/ctrl-exec-agent/state ]
+check "the init script logs that the state directory was missing and made" sh -c 'echo "$1" | grep -q "State directory /etc/ctrl-exec-agent/state was missing and was made"' sh "$says"
+check "and stops at the pairing gate (no certificates)" sh -c 'echo "$1" | grep -q "Not paired"' sh "$says"
+inr /usr/bin/ctrl-exec-agent paired > /dev/null 2>&1
+check "paired exits 1 with no certificates" [ $? -eq 1 ]
+for f in agent.crt agent.key ca.crt; do : > "$R/etc/ctrl-exec-agent/$f"; done
+inr /usr/bin/ctrl-exec-agent paired > /dev/null 2> /tmp/paired.err
+check "paired exits 2 with certificates and no trusted-dispatcher map" [ $? -eq 2 ]
+check "and says so on stderr" grep -q "no trusted dispatcher" /tmp/paired.err
+says=$(init_start_says)
+echo "init says: $says"
+check "the init script names the state and does not start" sh -c 'echo "$1" | grep -q "paired certificates present but no trusted dispatcher (state lost?) - not starting; pair again with ctrl-exec-agent request-pairing --dispatcher <host>"' sh "$says"
+check "and does not say Not paired" sh -c '! echo "$1" | grep -q "Not paired"' sh "$says"
+echo "3ea t139" > "$R/etc/ctrl-exec-agent/state/ctrl-exec-dispatchers"
+inr /usr/bin/ctrl-exec-agent paired > /dev/null 2>&1
+check "paired exits 0 once a dispatcher is trusted (map on flash, via the link)" [ $? -eq 0 ]
+rm -f "$R/etc/ctrl-exec-agent/agent.crt" "$R/etc/ctrl-exec-agent/agent.key" "$R/etc/ctrl-exec-agent/ca.crt"
+rm -rf "$R/etc/ctrl-exec-agent/state" "$R/var/lib/ctrl-exec-agent"
+mv "$R/tmp/state.t139" "$R/etc/ctrl-exec-agent/state"
+ln -s /etc/ctrl-exec-agent/state "$R/var/lib/ctrl-exec-agent"
 
 echo "== an incomplete setup fails, and first boot keeps its script for the next boot"
 mv "$R/usr/share/ctrl-exec/examples/agent.conf.example" "$R/tmp/agent.conf.example.t136"

@@ -200,7 +200,8 @@ The package:
   certificate) in `/etc/ctrl-exec-agent/state` on flash, with
   `/var/lib/ctrl-exec-agent` a link to it: OpenWrt keeps `/var` in RAM, and a
   map lost at a reboot would leave the agent refusing every dispatcher. The
-  agent's init script makes the link again at every boot;
+  agent's init script makes the link again at every boot, and makes the
+  state directory too if it is missing (an image built without it);
 - installs the procd init scripts `/etc/init.d/ctrl-exec-executor` (started
   now; `agent.conf` from the example points `executor_socket` at it, so
   per-script profiles apply) and `/etc/init.d/ctrl-exec-agent` (enabled; it does

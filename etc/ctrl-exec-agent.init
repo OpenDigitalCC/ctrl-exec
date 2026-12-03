@@ -21,8 +21,23 @@ AGENT_PIDFILE="/var/run/ctrl-exec-agent.pid"
 # Without AGENT_STATE (a tarball install) nothing changes.
 AGENT_STATE="/etc/ctrl-exec-agent/state"
 VAR_STATE="/var/lib/ctrl-exec-agent"
+# The package's setup routine (idempotent; never touches an existing config).
+AGENT_SETUP="/usr/lib/ctrl-exec/ctrl-exec-agent-setup"
 
 start_service() {
+    # An image made without the state directory (installed on a running router
+    # and captured) has nothing to link /var/lib to: the trusted-dispatcher map
+    # would be written to RAM and lost at the next restart. Make the directory
+    # and the link with the package's setup routine. A tarball install has no
+    # setup routine and is unchanged.
+    if [ ! -e "$AGENT_STATE" ] && [ -x "$AGENT_SETUP" ]; then
+        if "$AGENT_SETUP"; then
+            logger -t ctrl-exec-agent "State directory $AGENT_STATE was missing and was made by $AGENT_SETUP"
+        else
+            logger -t ctrl-exec-agent "State directory $AGENT_STATE is missing and $AGENT_SETUP failed"
+        fi
+    fi
+
     if [ -d "$AGENT_STATE" ] && [ ! -e "$VAR_STATE" ] && [ ! -L "$VAR_STATE" ]; then
         mkdir -p "${VAR_STATE%/*}"
         ln -s "$AGENT_STATE" "$VAR_STATE"
@@ -36,7 +51,14 @@ start_service() {
     # unpaired agent (serve exits 78, no cert) would respawn forever and spam the
     # log. If not paired, log once and do not open an instance; the operator runs
     # 'request-pairing' then '/etc/init.d/ctrl-exec-agent start'.
-    if ! "$AGENT_BIN" paired 2>/dev/null; then
+    # Exit 2: certificates but no trusted dispatcher (state lost); the agent
+    # would refuse every request, so do not start it either.
+    "$AGENT_BIN" paired 2>/dev/null
+    paired_rc=$?
+    if [ "$paired_rc" -eq 2 ]; then
+        logger -t ctrl-exec-agent "paired certificates present but no trusted dispatcher (state lost?) - not starting; pair again with ctrl-exec-agent request-pairing --dispatcher <host>"
+        return 1
+    elif [ "$paired_rc" -ne 0 ]; then
         logger -t ctrl-exec-agent "Not paired - not starting. Pair with: ctrl-exec-agent request-pairing --dispatcher <host>, then start again."
         return 1
     fi

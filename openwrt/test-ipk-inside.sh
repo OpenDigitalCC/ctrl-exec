@@ -247,6 +247,38 @@ check "state link made again by the init script" \
     [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
 check "the trust map is still there" grep -q dispatcher-pre /var/lib/ctrl-exec-agent/ctrl-exec-dispatchers
 
+echo "== a router without the state directory: the init script makes it (T-139)"
+mkdir -p /tmp/stub
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> /tmp/logger.out' > /tmp/stub/logger
+chmod 755 /tmp/stub/logger
+mv /etc/ctrl-exec-agent/state /tmp/state.t139
+rm -f /var/lib/ctrl-exec-agent /tmp/logger.out
+PATH=/tmp/stub:$PATH /etc/init.d/ctrl-exec-agent start > /tmp/start139.txt 2>&1
+check "the state directory is made at start" [ -d /etc/ctrl-exec-agent/state ]
+expect_mog /etc/ctrl-exec-agent/state "750 ctrl-exec-agent:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/state/runs "750 ctrl-exec-agent:ctrl-exec-agent"
+check "the /var/lib link is made" [ "$(readlink /var/lib/ctrl-exec-agent)" = /etc/ctrl-exec-agent/state ]
+check "the init script logs that the state directory was missing and made" \
+    grep -q "State directory /etc/ctrl-exec-agent/state was missing and was made" /tmp/logger.out
+/usr/bin/ctrl-exec-agent paired > /dev/null 2>&1
+check "paired exits 1 with no certificates" [ $? -eq 1 ]
+for f in agent.crt agent.key ca.crt; do : > /etc/ctrl-exec-agent/$f; done
+/usr/bin/ctrl-exec-agent paired > /dev/null 2> /tmp/paired.err
+check "paired exits 2 with certificates and no trusted-dispatcher map" [ $? -eq 2 ]
+check "and says so on stderr" grep -q "no trusted dispatcher" /tmp/paired.err
+rm -f /tmp/logger.out
+PATH=/tmp/stub:$PATH /etc/init.d/ctrl-exec-agent start > /tmp/start139.txt 2>&1
+check "the init script names the state and does not start" \
+    grep -qF "paired certificates present but no trusted dispatcher (state lost?) - not starting; pair again with ctrl-exec-agent request-pairing --dispatcher <host>" /tmp/logger.out
+check "and does not say Not paired" sh -c '! grep -q "Not paired" /tmp/logger.out'
+echo "3ea t139" > /etc/ctrl-exec-agent/state/ctrl-exec-dispatchers
+/usr/bin/ctrl-exec-agent paired > /dev/null 2>&1
+check "paired exits 0 once a dispatcher is trusted" [ $? -eq 0 ]
+rm -f /etc/ctrl-exec-agent/agent.crt /etc/ctrl-exec-agent/agent.key /etc/ctrl-exec-agent/ca.crt
+rm -rf /etc/ctrl-exec-agent/state /var/lib/ctrl-exec-agent
+mv /tmp/state.t139 /etc/ctrl-exec-agent/state
+ln -s /etc/ctrl-exec-agent/state /var/lib/ctrl-exec-agent
+
 rule_as_before() { [ "$(uci -q show firewall.ctrl_exec_agent)" = "$(cat /tmp/rule.before)" ]; }
 echo "== the operator opens the rule for two management networks (the INSTALL.md commands)"
 uci add_list firewall.ctrl_exec_agent.src_ip='192.0.2.0/24'

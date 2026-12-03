@@ -263,15 +263,25 @@ sub mode_cert_staged ($opts) {
     exit(-f $staged ? 0 : 1);
 }
 
-# Exit 0 if the agent is paired (its cert, key and CA all exist), else exit 1.
-# The procd init script gates startup on this: unlike systemd's
-# RestartPreventExitStatus=78, procd would otherwise respawn an unpaired agent
-# forever (serve exits 78 with no cert).
+# Exit 0 if the agent is paired: its cert, key and CA all exist and the
+# trusted-dispatcher map holds at least one dispatcher. Exit 2 when the
+# certificates exist but no dispatcher is trusted (the map is absent or empty,
+# e.g. the state directory was lost): the agent would refuse every request.
+# Exit 1 otherwise (not paired). The procd init script gates startup on this:
+# unlike systemd's RestartPreventExitStatus=78, procd would otherwise respawn an
+# unpaired agent forever (serve exits 78 with no cert).
 sub mode_paired ($opts) {
     my $config = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
     exit 1 unless $config;
     for my $f ($config->{cert}, $config->{key}, $config->{ca}) {
         exit 1 unless defined $f && -f $f;
+    }
+    my $map     = Exec::Agent::Config::trusted_dispatchers_path($config);
+    my $trusted = eval { Exec::Agent::AgentPairing::load_trusted_dispatchers(path => $map) } // {};
+    unless (%$trusted) {
+        print STDERR "ctrl-exec-agent: certificates present but no trusted dispatcher ($map is absent or"
+            . " empty): the agent must be paired again (request-pairing --dispatcher <host>)\n";
+        exit 2;
     }
     exit 0;
 }

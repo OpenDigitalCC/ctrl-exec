@@ -252,6 +252,8 @@ subtest 'trust: a map CA missing from the bundle, an unused CA, none trusted' =>
     spew("$d/dispatchers", "# empty\n");
     $f = run_checks($rig);
     ok by_check($f, 'trust-none'), 'no dispatcher: trust-none';
+    is((by_check($f, 'trust-none'))[0]{severity}, 'problem', 'certificates but no trusted dispatcher: a problem');
+    like((by_check($f, 'trust-none'))[0]{fix} // '', qr/request-pairing/, 'with the pair-again hint');
     ok !by_check($f, 'trust-ca-unused'), 'the last CA is never reported for removal';
 };
 

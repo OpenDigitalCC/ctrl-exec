@@ -407,8 +407,10 @@ sub trust_checks (%o) {
     }
 
     if (!%$trusted) {
-        push @f, $N->('trust-none', 'No dispatcher is trusted: the agent starts and answers, but refuses'
-            . ' every caller.', "pair one: sudo ctrl-exec-agent request-pairing --dispatcher $DISPATCHER");
+        push @f, $P->('trust-none', 'The certificates are present but no dispatcher is trusted ('
+            . "$map is absent or empty; state lost?): the agent starts and answers, but refuses every"
+            . ' caller, and `ctrl-exec-agent paired` exits 2.',
+            "pair again: sudo ctrl-exec-agent request-pairing --dispatcher $DISPATCHER");
     }
     elsif (!%own && @bundle) {
         push @f, $P->('agent-cert-issuer', "This agent's certificate $o{cert_path} was not issued by any"
