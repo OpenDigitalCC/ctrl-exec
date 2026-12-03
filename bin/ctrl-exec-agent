@@ -45,6 +45,9 @@ our $VERSION = 'UNINSTALLED';
 our $CONFIG_PATH    = '/etc/ctrl-exec-agent/agent.conf';
 our $ALLOWLIST_PATH = '/etc/ctrl-exec-agent/scripts.conf';
 our $CERT_DIR;   # certificate directory for pairing-status; defaults beside agent.conf
+# Seconds between tries while request-pairing --wait waits (T-135). Set here,
+# before main() runs: an assignment further down the file would not have run yet.
+our $WAIT_INTERVAL = 5;
 
 # --- entry point ---
 # Modulino: run as a program normally, but when the file is loaded (require/do)
@@ -915,9 +918,6 @@ MSG
         $conn->close(SSL_no_shutdown => 1);
     }
 }
-
-# Seconds between tries while request-pairing --wait waits (T-135).
-our $WAIT_INTERVAL = 5;
 
 # --wait: while the dispatcher refuses because pairing mode is closed, or
 # cannot be reached, try again every $WAIT_INTERVAL seconds until $w->{until};
