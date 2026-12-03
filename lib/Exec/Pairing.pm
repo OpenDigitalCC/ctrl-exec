@@ -493,6 +493,15 @@ sub approve_request (%opts) {
 
     my $req = decode_json(slurp($req_file));
 
+    # T-135: approve only a request that is what the caller expected. Nothing
+    # is signed, written or registered on a mismatch.
+    my @mismatch = check_expectations($req, %{ $opts{expect} // {} });
+    if (@mismatch) {
+        $log_fn->({ ACTION => 'pair-approve-refused', REQID => $reqid,
+            FIELDS => join(',', map { $_->{field} } @mismatch) });
+        return { approved => 0, mismatch => \@mismatch };
+    }
+
     # Dispatch-resolution preferences: operator override (approve flags) wins
     # over the agent-suggested/reported value in the request; then the default.
     my $lookup_by = _effective_lookup_by($opts{lookup_by}, $req->{lookup_by});
@@ -634,10 +643,15 @@ sub approve_request (%opts) {
         if defined $agent_cn && $agent_cn ne $name;
     print "  Registered by IP: $name does not resolve here.\n" if $by_ip_default;
     if (length($req->{source_ip} // '') || $req->{reverse_confirmed}) {
-        print "  If this dispatcher cannot reach it by that, fix without re-pairing:\n";
-        printf "    ctrl-exec-dispatcher edit-agent %s --lookup-by ip --ip %s\n",
-            $name, $req->{source_ip}
-            if length($req->{source_ip} // '') && !$by_ip_default;
+        # F-2: the seen address is where the request came from; behind NAT or a
+        # router that is the router's address, so it is never offered as the
+        # address to register.
+        print "  The address this request came from is $req->{source_ip}; behind NAT or a router\n"
+            . "  that is the router's address, not the agent's own.\n"
+            if length($req->{source_ip} // '');
+        print "  If this dispatcher cannot reach the agent that way, register the agent's own\n"
+            . "  address instead, without re-pairing:\n";
+        printf "    ctrl-exec-dispatcher edit-agent %s --lookup-by ip --ip <agent-address>\n", $name;
         printf "    ctrl-exec-dispatcher edit-agent %s --lookup-by hostname\n", $name
             if $by_ip_default;
         printf "    ctrl-exec-dispatcher edit-agent %s --rename %s\n",
@@ -666,6 +680,80 @@ sub approve_request (%opts) {
     elsif (@others) {
         print "$_\n" for replace_note_lines($req, registry_dir => $opts{registry_dir}, approving => 1);
     }
+    return { approved => 1 };
+}
+
+# T-135: what a pending request would be approved as. Each expectation given
+# (name, ip, code; any combination) must match; returns one
+# { field, expected, seen } for each that does not, or () when all match.
+# name: case-insensitive, as host names are; ip: the address the request was
+# seen from (source_ip), not what the agent reports; code: the six digits.
+sub check_expectations ($req, %expect) {
+    my @bad;
+    if (defined $expect{name}) {
+        my $seen = $req->{hostname} // '';
+        push @bad, { field => 'name', expected => $expect{name}, seen => $seen }
+            unless lc $seen eq lc $expect{name};
+    }
+    if (defined $expect{ip}) {
+        my $seen = $req->{source_ip} // '';
+        push @bad, { field => 'ip', expected => $expect{ip}, seen => $seen }
+            unless lc $seen eq lc $expect{ip};
+    }
+    if (defined $expect{code}) {
+        my $seen = $req->{code} // '';
+        (my $want = $expect{code}) =~ s/\s+//g;
+        push @bad, { field => 'code', expected => $expect{code}, seen => $seen }
+            unless length $seen && $seen eq $want;
+    }
+    return @bad;
+}
+
+# The id of the one pending request with this name (case-insensitive).
+# Returns ($id) or (undef, $reason): none pending, or several (never a guess).
+sub find_request_by_name ($name, %opts) {
+    my @hit = grep { lc($_->{hostname} // '') eq lc $name } @{ list_requests(%opts) };
+    return (undef, "no pending request has the name '$name'") unless @hit;
+    return (undef, sprintf "%d pending requests have the name '%s' (%s); approve one by its id",
+        scalar @hit, $name, join(', ', map { $_->{id} } @hit)) if @hit > 1;
+    return ($hit[0]{id});
+}
+
+# A request's expiry: it is dropped 600 seconds after it was received.
+sub request_expiry ($req) {
+    my @p = ($req->{received} // '')
+        =~ /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z$/ or return;
+    require Time::Local;
+    my $t = eval { Time::Local::timegm($p[5], $p[4], $p[3], $p[2], $p[1] - 1, $p[0]) };
+    return unless defined $t;
+    return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime($t + 600));
+}
+
+# The pending requests as one JSON document (list-requests --json), with every
+# field the human listing shows. Booleans are JSON booleans; an absent value
+# is null, never a missing key.
+sub list_requests_json (%opts) {
+    my @out;
+    for my $r (@{ list_requests(%opts) }) {
+        push @out, {
+            id                => $r->{id},
+            name              => $r->{hostname},
+            seen_address      => $r->{source_ip} // $r->{ip},
+            reported_address  => $r->{ip},
+            reverse_dns       => (length($r->{reverse_dns} // '') ? $r->{reverse_dns} : undef),
+            reverse_confirmed => ($r->{reverse_confirmed} ? JSON::true : JSON::false),
+            code              => $r->{code},
+            code_version      => int($r->{code_version} // 1),
+            received          => $r->{received},
+            expires           => scalar(request_expiry($r)),
+            registered_by     => (Exec::Pairing::Identity::lookup_defaults_to_ip($r) ? 'ip' : 'hostname'),
+            replaces          => [ agents_at_address($r, registry_dir => $opts{registry_dir}) ],
+            keeps_certificate => (length($r->{agent_cert} // '') ? JSON::true : JSON::false),
+            agent_cert_fpr    => $r->{agent_cert_fpr},
+            agent_ca_fpr      => $r->{agent_ca_fpr},
+        };
+    }
+    return JSON->new->canonical->encode({ requests => \@out });
 }
 
 # Deny and remove a pending request

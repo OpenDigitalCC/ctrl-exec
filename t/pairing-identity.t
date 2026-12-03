@@ -51,8 +51,11 @@ subtest 'no confirmed reverse -> suggest lookup-by ip with source' => sub {
     };
     my $rec = Exec::Pairing::Identity::identity_recommendation($req);
     like $rec, qr/could not forward-confirm/i,                'explains the gap';
-    like $rec, qr/edit-agent ai-dev --lookup-by ip --ip 10\.0\.0\.6/,
-        'suggests dispatch by source IP';
+    like $rec, qr/edit-agent ai-dev --lookup-by ip --ip <agent-address>/,
+        "suggests dispatch by IP, with the agent's own address to be given";
+    like $rec, qr/came from 10\.0\.0\.6; behind NAT or a router/,
+        "the seen address is named as where the request came from, not as the address to register";
+    unlike $rec, qr/--ip 10\.0\.0\.6/, "and is not offered as the address to register";
 };
 
 subtest 'unconfirmed reverse is treated as no name' => sub {

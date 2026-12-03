@@ -762,6 +762,12 @@ mode 750 works with `run_as = prosody`; see the run_as note in `agent.conf`).
 A run_as user that cannot execute the script gets `'<path>' is not executable by the profile's
 run_as user`.
 
+A profile with `run_as = root` and no `caps` line runs as root with **no
+capabilities**, so it cannot, for example, enter another user's `0700` home
+directory; give it the `caps` it needs (`caps = CAP_DAC_READ_SEARCH`). A profile
+may list at most 32 caps; more is a configuration error and the agent does not
+start. See REFERENCE.md, "Configuration directories", for both.
+
 Scripts should be owned by root and not writable by group or other, and so
 should every directory above them (`/opt` and `/opt/ctrl-exec-scripts` are, as
 installed). The agent checks this. By default (`script_ownership = warn` in
@@ -832,9 +838,49 @@ from another terminal while pairing mode runs:
 
 ```bash
 ced list-requests
+ced list-requests --json
 ced approve <reqid>
 ced deny <reqid>
 ```
+
+`list-requests --json` prints every pending request as one JSON document (the
+fields are in REFERENCE.md, *list-requests*). The address shown for a request
+is the one it came from; behind NAT or a router (a dispatcher in a container,
+an agent on a private network) that is the router's address, not the agent's.
+`approve` says so after approving and shows how to register the agent's own
+address: `ced edit-agent <name> --lookup-by ip --ip <agent-address>`.
+
+To approve a machine you know in advance, with no person present, give
+`approve` what you expect and it approves only if the request matches:
+
+```bash
+ced approve <reqid> --expect-name lab-1.example.com --expect-ip 192.0.2.10 --expect-code 482917
+ced approve --expect-name lab-1.example.com --expect-ip 192.0.2.10 --expect-code 482917
+```
+
+Each `--expect-*` is optional. On any mismatch nothing is approved, each field
+that differed is printed (expected and seen), and the exit status is 4 (0 when
+approved; other failures use other statuses). Without a request ID,
+`--expect-name` picks the one pending request with that name; none or several
+is refused. See REFERENCE.md, *approve*.
+
+An unattended machine can read its own pairing code while it waits, in
+`/var/lib/ctrl-exec-agent/pairing-request`, and can be told to wait for the
+dispatcher to open pairing mode instead of failing:
+
+```bash
+sudo ctrl-exec-agent request-pairing --dispatcher <dispatcher-host> --wait 300
+```
+
+`--wait <seconds>` tries again every 5 seconds while pairing mode is closed or
+the dispatcher cannot be reached, and fails as usual, naming the last reason,
+when the time is up. See REFERENCE.md, *request-pairing*.
+
+A script that approves a project's machines from a list of the name, address
+and code each is expected to show is in `etc/tenant-approve.example` (installed
+under `/usr/share/ctrl-exec/examples/` by the Debian dispatcher package).
+There is no pairing hook: it runs `list-requests --json` and
+`approve --expect-*` and uses no network beyond the dispatcher's own.
 
 Confirm the agent is registered:
 

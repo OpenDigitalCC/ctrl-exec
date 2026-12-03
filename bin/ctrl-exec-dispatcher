@@ -64,6 +64,9 @@ sub main {
         'replace'     => \$opts{replace},
         'fix'         => \$opts{fix},
         'brief'       => \$opts{brief},
+        'expect-name=s' => \$opts{expect_name},
+        'expect-ip=s'   => \$opts{expect_ip},
+        'expect-code=s' => \$opts{expect_code},
         'version'     => sub { print "ctrl-exec-dispatcher $VERSION\n"; exit 0; },
     ) or die usage();
 
@@ -108,7 +111,10 @@ sub main {
     my $handler = $dispatch{$mode}
         or die "Unknown mode '$mode'\n" . usage();
 
-    $handler->(\%opts, @ARGV);
+    my $rc = $handler->(\%opts, @ARGV);
+    # approve returns its exit status: 0 approved, EXIT_NOT_APPROVED when an
+    # expectation did not match (T-135).
+    exit $rc if $mode eq 'approve' && $rc;
 }
 
 # Resolve operator-supplied host arguments to the targets dispatch should
@@ -1162,7 +1168,12 @@ sub _pairing_assert_not_running {
     unlink $PAIRING_PIDFILE;   # stale pidfile from a crashed run
 }
 
-sub mode_list_requests {
+sub mode_list_requests ($opts = {}) {
+    if ($opts->{json}) {
+        print Exec::Pairing::list_requests_json(pairing_dir => $opts->{pairing_dir},
+            registry_dir => $opts->{registry_dir}), "\n";
+        return;
+    }
     my $requests = Exec::Pairing::list_requests();
     if (!@$requests) {
         print "No pending pairing requests.\n";
@@ -1192,12 +1203,36 @@ sub mode_list_requests {
         . "(ok) = forward-confirmed.\n"
         . "A v2 code is bound to this dispatcher's certificate; a v1 code (agent "
         . "older than 0.13)\nis not, so a match does not rule out a relay.\n"
-        . "Approve shows the exact edit-agent command if a name will not resolve here.\n";
+        . "Approve shows the exact edit-agent command if a name will not resolve here.\n"
+        . "The source IP is the address each request came from; behind NAT or a router it\n"
+        . "is the router's address, not the agent's.\n";
 }
 
+# Exit status of approve when an --expect-* check fails, or the request named
+# by --expect-name alone is not exactly one: nothing is approved.
+use constant EXIT_NOT_APPROVED => 4;
+
 sub mode_approve ($opts, $reqid = undef) {
+    my %expect = (name => $opts->{expect_name}, ip => $opts->{expect_ip},
+                  code => $opts->{expect_code});
+    delete $expect{$_} for grep { !defined $expect{$_} } keys %expect;
+
+    # No id: --expect-name picks the one pending request with that name; none,
+    # or several, is refused rather than guessed.
+    if (!$reqid && defined $expect{name}) {
+        my ($id, $why) = Exec::Pairing::find_request_by_name($expect{name},
+            pairing_dir => $opts->{pairing_dir});
+        unless (defined $id) {
+            print STDERR "Not approved: $why.\n";
+            return EXIT_NOT_APPROVED;
+        }
+        $reqid = $id;
+    }
     die "Usage: ctrl-exec-dispatcher approve <reqid> "
-      . "[--lookup-by ip|hostname] [--ip <addr>] [--agent-port <n>] [--read-timeout <n>] [--replace]\n" unless $reqid;
+      . "[--lookup-by ip|hostname] [--ip <addr>] [--agent-port <n>] [--read-timeout <n>] [--replace]\n"
+      . "       [--expect-name <name>] [--expect-ip <addr>] [--expect-code <code>]\n"
+      . "       approve --expect-name <name> ...   (no id: the one pending request with that name)\n"
+        unless $reqid;
 
     my $lookup_by = $opts->{lookup_by};
     if (defined $lookup_by && $lookup_by ne 'ip' && $lookup_by ne 'hostname') {
@@ -1220,9 +1255,12 @@ sub mode_approve ($opts, $reqid = undef) {
     }
 
     my $config = eval { _load_config() } // {};
-    Exec::Pairing::approve_request(
+    my $done = Exec::Pairing::approve_request(
         reqid           => $reqid,
-        ca_dir          => Exec::DispatcherConfig::conf_dir(),
+        expect          => \%expect,
+        pairing_dir     => $opts->{pairing_dir},
+        registry_dir    => $opts->{registry_dir},
+        ca_dir          => $opts->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
         lookup_by       => $lookup_by,
         ip              => $ip,
         port            => $agent_port,
@@ -1233,6 +1271,11 @@ sub mode_approve ($opts, $reqid = undef) {
         cert_days       => $config->{cert_days},
         log_fn          => sub ($f) { Exec::Log::log_action('INFO', $f) },
     );
+    return 0 if $done->{approved};
+    print STDERR "Not approved: request $reqid does not match what was expected.\n";
+    printf STDERR "  %-5s expected %s, seen %s\n", $_->{field} . ':', $_->{expected},
+        (length $_->{seen} ? $_->{seen} : '(none)') for @{ $done->{mismatch} };
+    return EXIT_NOT_APPROVED;
 }
 
 sub mode_deny ($opts, $reqid = undef) {
@@ -1733,8 +1776,16 @@ Modes:
                              [--bind <address>] [--port <n>] listen on one
                              address and/or another port (default: every
                              address, 7444)
-  list-requests              Show pending pairing requests
+  list-requests [--json]      Show pending pairing requests; --json prints one
+                             JSON document of them all
   approve <reqid>            Approve a pairing request
+                             [--expect-name <name>] [--expect-ip <addr>]
+                             [--expect-code <code>] approve only if every one
+                             given matches the request (the address is the one
+                             it was seen from); else nothing is approved, the
+                             differences are printed and the exit status is 4.
+                             Without <reqid>, --expect-name selects the one
+                             pending request with that name
                              [--lookup-by ip|hostname] sets how dispatch
                              resolves this agent (default: hostname)
                              [--ip <addr>] overrides the registered IP (the

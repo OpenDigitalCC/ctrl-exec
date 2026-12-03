@@ -120,6 +120,8 @@ in the config) listen on one address and/or another port.
 .TP
 .B list-requests
 Show pending pairing requests.
+.B \-\-json
+prints them all as one JSON document.
 .TP
 .BI "approve " reqid
 Approve a pending request. Accepts
@@ -140,6 +142,15 @@ with
 and
 .B approve
 note such an agent. Without the flag nothing is removed.
+.BI \-\-expect-name " name" ,
+.BI \-\-expect-ip " addr"
+and
+.BI \-\-expect-code " code"
+make approve refuse, approving nothing and exiting 4, unless every one given
+matches the request (the address is the one it came from). Without a request
+id,
+.B \-\-expect-name
+selects the one pending request with that name.
 .TP
 .BI "deny " reqid
 Deny a pending request.

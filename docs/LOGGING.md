@@ -1427,6 +1427,71 @@ Fields
 ACTION=pair-denied REQID=00c9845e0001 REASON=denied
 ```
 
+### pair-code (agent-side)
+
+Emitted by `request-pairing` once the dispatcher has queued the request, so
+the pairing code can be read from the log while the request waits. The code is
+a verification code both sides display, not a secret.
+
+Priority
+: INFO
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `pair-code` |
+| REQID | hex | Pairing request ID |
+| CODE | string | The 6-digit pairing code |
+| CODE_VERSION | integer | `2`, or `1` for a dispatcher older than 0.13 |
+| DISPATCHER_HOST | string | The dispatcher the request went to |
+| STATUS | string | `pending` |
+
+```
+ACTION=pair-code CODE=482917 CODE_VERSION=2 DISPATCHER_HOST=d1.example.com REQID=00c9845e0001 STATUS=pending
+```
+
+### pair-wait (agent-side)
+
+Emitted by `request-pairing --wait` once for each reason it waits for, when the
+reason first holds or changes, not on every retry.
+
+Priority
+: INFO
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `pair-wait` |
+| REASON | string | Why it waits: `pairing mode is closed on the dispatcher`, `the dispatcher cannot be reached`, or `the dispatcher cannot be reached (is pairing mode open?)` |
+| DISPATCHER_HOST | string | The dispatcher |
+
+```
+ACTION=pair-wait DISPATCHER_HOST=d1.example.com REASON="the dispatcher cannot be reached (is pairing mode open?)"
+```
+
+### pair-approve-refused
+
+Emitted when `approve` was given `--expect-name`, `--expect-ip` or
+`--expect-code` and the request did not match: nothing was approved and the
+request stays pending (exit status 4).
+
+Priority
+: INFO
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `pair-approve-refused` |
+| REQID | hex | Pairing request ID |
+| FIELDS | string | The expectations that differed: `name`, `ip`, `code`, comma-separated |
+
+```
+ACTION=pair-approve-refused FIELDS=code,ip REQID=a1b2c3d4e5f60001
+```
+
 ### pair-timeout (agent-side)
 
 Emitted in background pairing mode when the timeout expires before approval
@@ -1988,7 +2053,7 @@ ACTION=doctor-finding CHECK=script-not-executable FIX="sudo chmod +x /srv/script
 
 | Priority | Syslog level | Used for |
 | --- | --- | --- |
-| INFO | `daemon.info` | Normal operations: `start`, `run`, `ping`, `dispatch`, `lock-acquire`, `lock-release`, `renew`, `renew-complete`, `auth` pass, `pair-complete`, `pair-approve`, `pair-deny`, `pair-request`, `pair-reject`, `pairing-mode-start`, `pairing-mode-stop`, `capabilities` success, `rate-evict`, `unpair`, `api-start`, `api-stop`, `api-request`, `status-read` (served, not-found), `cert-check`, `cert-renewal-start`, `cert-rotated`, `serial-broadcast`, `serial-retire`, `serial-confirmed`, `revoked-serials-absent`, `trusted-map-upgrade`, `ca-bundle-reload`, `doctor-finding` (a note, or fixed) |
+| INFO | `daemon.info` | Normal operations: `start`, `run`, `ping`, `dispatch`, `lock-acquire`, `lock-release`, `renew`, `renew-complete`, `auth` pass, `pair-complete`, `pair-approve`, `pair-approve-refused`, `pair-code`, `pair-wait`, `pair-deny`, `pair-request`, `pair-reject`, `pairing-mode-start`, `pairing-mode-stop`, `capabilities` success, `rate-evict`, `unpair`, `api-start`, `api-stop`, `api-request`, `status-read` (served, not-found), `cert-check`, `cert-renewal-start`, `cert-rotated`, `serial-broadcast`, `serial-retire`, `serial-confirmed`, `revoked-serials-absent`, `trusted-map-upgrade`, `ca-bundle-reload`, `doctor-finding` (a note, or fixed) |
 | WARNING | `daemon.warning` | Security and access events requiring attention: `deny`, `serial-reject`, `result-deny`, `status-read` (denied), `revoked-cert`, `tls-failure`, `ip-block`, `rate-block`, `capabilities-deny`, `capabilities-no-serial`, `pair-denied`, `pair-timeout`, `lock-conflict`, `config-warn`, `allowlist-skip`, `allowlist-unknown-dispatcher`, `allowlist-unknown-option`, `stdin-timeout`, `auth` deny, `serial-broadcast-fail`, `serial-stale`, `pair-keep-unsupported`, `doctor-finding` (a problem) |
 | ERR | `daemon.err` | Failures requiring investigation: `accept-fatal`, `renew` failure, `capabilities` error, `ping` error, `run` error, `auth` error (hook not executable), `cert-rotation-fail`, `rotation-state-corrupt`, `run-store-fail`, `status-read` (error) |
 

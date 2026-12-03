@@ -219,7 +219,10 @@ executor_socket = /run/ctrl-exec-agent/exec.sock
 #   run_as            user (or uid) to drop to; OMITTING IT RUNS THE SCRIPT AS
 #                     THE EXECUTOR'S USER, root - set run_as for an unprivileged
 #                     profile (the shipped [profile default] uses run_as=nobody)
-#   caps              comma/space-separated CAP_* to retain (e.g. CAP_CHOWN)
+#   caps              comma/space-separated CAP_* to retain (e.g. CAP_CHOWN),
+#                     at most 32 (more is a configuration error). With none,
+#                     even run_as = root runs with NO capabilities: it cannot,
+#                     for example, enter another user's 0700 home
 #   writable          colon-separated absolute dirs the script may write to
 #   no_new_privileges yes (default) | no
 #

@@ -48,7 +48,7 @@ is_deeply(complete(words => ['ced', '--config', '/nonexistent/x', 'pi']), ['ping
 
 # Options.
 is_deeply(complete(words => ['ced', 'approve', '--']),
-    [qw(--agent-port --config --ip --json --lookup-by --port --read-timeout --replace --token --username --version)],
+    [qw(--agent-port --config --expect-code --expect-ip --expect-name --ip --json --lookup-by --port --read-timeout --replace --token --username --version)],
     'approve options');
 is_deeply(complete(words => ['ced', 'edit-agent', 'alpha', '--r']), [qw(--read-timeout --rename)], 'edit-agent --r');
 is_deeply(complete(words => ['ced', 'edit-agent', 'alpha', '--read']), ['--read-timeout'], 'edit-agent --read-timeout');

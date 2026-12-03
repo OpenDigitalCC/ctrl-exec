@@ -15,6 +15,7 @@ use Exec::Http     qw();
 use Exec::FileUtil qw(slurp);
 use Exec::Log qw();
 use Exec::Random qw();
+use POSIX qw();
 
 
 # Generate a private key and CSR using openssl
@@ -1324,6 +1325,42 @@ sub _write_file ($path, $content, $mode) {
 
 sub _cert_expiry ($cert) {
     return Exec::CertInfo::expiry_from_path($cert);
+}
+
+# The state directory's file naming the pairing request now waiting for the
+# dispatcher's approval (T-135): one key=value line each for the pairing code,
+# request id, dispatcher, name and time, so a script on an unattended machine
+# can read the code while request-pairing waits. The code is a verification
+# code both sides display, not a secret; no key material goes in it. The file
+# is root's, 0640 and the agent's group when that group exists, in the agent's
+# 0750 state directory. A failure to write it never stops the pairing.
+our $PENDING_REQUEST_PATH = '/var/lib/ctrl-exec-agent/pairing-request';
+
+sub write_pending_request (%opts) {
+    my $path = $opts{path} // $PENDING_REQUEST_PATH;
+    my %v = (
+        code         => $opts{code},
+        code_version => $opts{code_version},
+        request_id   => $opts{reqid},
+        dispatcher   => $opts{dispatcher},
+        name         => $opts{name},
+        time         => $opts{time} // POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime),
+    );
+    my $body = join '', map { "$_=" . ($v{$_} // '') . "\n" }
+        qw(code code_version request_id dispatcher name time);
+    my $ok = eval {
+        Exec::FileUtil::write_atomic($path, $body, mode => 0640, make_dir => 0);
+        my $gid = getgrnam('ctrl-exec-agent');
+        chown -1, $gid, $path if defined $gid && $> == 0;
+        1;
+    };
+    warn "Warning: could not write $path: " . ($@ =~ s/ at .*//sr) . "\n" unless $ok;
+    return $ok ? 1 : 0;
+}
+
+sub remove_pending_request ($path = $PENDING_REQUEST_PATH) {
+    unlink $path;
+    return;
 }
 
 1;

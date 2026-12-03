@@ -95,7 +95,7 @@ _ctrl_exec_dispatcher() {
         run)          mode_opts="--async --timeout --input-file --input-field --input-json" ;;
         wait)         mode_opts="--timeout" ;;
         pairing-mode) mode_opts="--timeout --bind" ;;
-        approve)      mode_opts="--lookup-by --ip --agent-port --read-timeout --replace" ;;
+        approve)      mode_opts="--lookup-by --ip --agent-port --read-timeout --replace --expect-name --expect-ip --expect-code" ;;
         edit-agent)   mode_opts="--rename --ip --agent-port --lookup-by --read-timeout --agent-cn" ;;
         list-agents)  mode_opts="--tags" ;;
         doctor)       mode_opts="--fix --brief" ;;

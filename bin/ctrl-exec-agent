@@ -62,6 +62,7 @@ sub main {
         'port=i'        => \$opts{port},
         'background'    => \$opts{background},
         'timeout=i'     => \$opts{timeout},
+        'wait=s'        => \$opts{wait},
         'lookup-by=s'   => \$opts{lookup_by},
         'name=s'        => \$opts{name},
         'dispatcher-fingerprint=s' => \$opts{dispatcher_fingerprint},
@@ -915,9 +916,39 @@ MSG
     }
 }
 
+# Seconds between tries while request-pairing --wait waits (T-135).
+our $WAIT_INTERVAL = 5;
+
+# --wait: while the dispatcher refuses because pairing mode is closed, or
+# cannot be reached, try again every $WAIT_INTERVAL seconds until $w->{until};
+# then die with $message, the last reason. Each reason is announced once, when
+# it first holds or changes. With --wait 0 (the default) the limit is now, so
+# the first failure dies as it always has.
+sub _wait_or_die ($w, $reason, $message) {
+    my $left = $w->{until} - time;
+    if ($left <= 0) {
+        die $message . ($w->{seconds} ? "Gave up after waiting $w->{seconds} seconds.\n" : '');
+    }
+    if (($w->{reason} // '') ne $reason) {
+        $w->{reason} = $reason;
+        print "Waiting for the dispatcher: $reason\n" unless $w->{quiet};
+        Exec::Log::log_action('INFO', { ACTION => 'pair-wait', REASON => $reason,
+            DISPATCHER_HOST => $w->{host} });
+    }
+    sleep($left < $WAIT_INTERVAL ? $left : $WAIT_INTERVAL);
+    return;
+}
+
 sub mode_request_pairing ($opts) {
+    # The pairing code must show at once, in every mode, even when stdout is a
+    # file or a pipe (T-135).
+    STDOUT->autoflush(1);
     my $ctrl_exec_host  = $opts->{dispatcher}
         or die "--dispatcher <host> required for request-pairing\n";
+    my $wait_seconds = $opts->{wait} // 0;
+    die "--wait must be a whole number of seconds\n" unless $wait_seconds =~ /\A\d+\z/;
+    my %wait = (until => time + $wait_seconds, seconds => $wait_seconds + 0,
+                host => $ctrl_exec_host, quiet => ($opts->{background} ? 1 : 0));
     my $background  = $opts->{background} // 0;
     my $timeout     = $opts->{timeout}    // 30;
     my $lookup_by   = $opts->{lookup_by};
@@ -987,7 +1018,10 @@ WARN
     # connect. A successful probe only proves the port is open - it does not
     # prove pairing mode is active; the TLS handshake in submit confirms that.
     my $pair_port = $opts->{port} // 7444;
-    _preflight_dispatcher($ctrl_exec_host, $pair_port);
+    while (my $down = _probe_dispatcher($ctrl_exec_host, $pair_port)) {
+        die $down->{message} if $down->{fatal};
+        _wait_or_die(\%wait, $down->{reason}, $down->{message});
+    }
 
     # An agent already paired with a dispatcher keeps its key and certificate
     # and presents them to this one (T-062), so the dispatchers it is paired
@@ -1025,18 +1059,22 @@ WARN
         unless $background;
 
     # Submit the CSR. The ctrl-exec queues it and returns a reqid immediately.
-    my $submitted = Exec::Agent::AgentPairing::submit_pairing_request(
-        'ctrl-exec' => $ctrl_exec_host,
-        port       => $pair_port,
-        csr_pem    => $pair->{csr_pem},
-        hostname   => $host,
-        lookup_by  => $lookup_by,
-        agent_port => $agent_port,
-        dispatcher_ca_fpr => $ca_fpr,
-        ($kept ? (agent_cert => $kept->{cert_pem}, agent_ca => $kept->{ca_pem}) : ()),
-    );
+    # While pairing mode is closed or the dispatcher cannot be reached, --wait
+    # tries again (_wait_or_die); any other refusal ends here at once.
+    my $submitted;
+    while (1) {
+        $submitted = Exec::Agent::AgentPairing::submit_pairing_request(
+            'ctrl-exec' => $ctrl_exec_host,
+            port       => $pair_port,
+            csr_pem    => $pair->{csr_pem},
+            hostname   => $host,
+            lookup_by  => $lookup_by,
+            agent_port => $agent_port,
+            dispatcher_ca_fpr => $ca_fpr,
+            ($kept ? (agent_cert => $kept->{cert_pem}, agent_ca => $kept->{ca_pem}) : ()),
+        );
+        last if $submitted->{ok};
 
-    unless ($submitted->{ok}) {
         my $err = $submitted->{error} // 'unknown error';
         if ($submitted->{verify_failed}) {
             Exec::Log::log_action('WARNING', {
@@ -1061,24 +1099,41 @@ WARN
             die "Pairing failed: could not resolve ctrl-exec hostname '$ctrl_exec_host'.\n"
               . "Check the hostname is correct or use an IP address instead.\n";
         }
-        if ($err =~ /connection refused|No route to host/i) {
-            die "Pairing failed: could not connect to ctrl-exec at $ctrl_exec_host:$pair_port.\n"
+        if ($err =~ /connection refused|No route to host|timed out|timeout/i) {
+            _wait_or_die(\%wait, 'the dispatcher cannot be reached',
+                "Pairing failed: could not connect to ctrl-exec at $ctrl_exec_host:$pair_port.\n"
               . "Check the ctrl-exec address is correct and pairing mode is active:\n"
-              . "  sudo ctrl-exec pairing-mode\n";
+              . "  sudo ctrl-exec pairing-mode\n");
+            next;
         }
         # The pre-flight probe reached the port, so a TLS/handshake failure here
         # means something is listening but not speaking the pairing protocol -
         # almost always the ctrl-exec is up but not in pairing mode.
         if ($err =~ /unexpected eof|SSL connect|handshake|connect failed|no response|empty acknowledgement/i) {
-            die "Pairing failed: reached $ctrl_exec_host:$pair_port, but it is not\n"
+            _wait_or_die(\%wait, 'pairing mode is closed on the dispatcher',
+                "Pairing failed: reached $ctrl_exec_host:$pair_port, but it is not\n"
               . "responding as a pairing listener. The ctrl-exec is most likely\n"
               . "running but not in pairing mode. On the ctrl-exec host, run:\n"
-              . "  sudo ctrl-exec pairing-mode\n";
+              . "  sudo ctrl-exec pairing-mode\n");
+            next;
         }
         die "Pairing failed: $err\n";
     }
 
     my $reqid = $submitted->{reqid};
+
+    # The pending request's details go to the state directory and the log, so
+    # the code can be read while the request waits, in every mode (T-135). The
+    # code is a verification code shown on both sides, not a secret.
+    Exec::Agent::AgentPairing::write_pending_request(
+        code => $submitted->{code}, code_version => $submitted->{code_version},
+        reqid => $reqid, dispatcher => $ctrl_exec_host, name => $host);
+    Exec::Log::log_action('INFO', {
+        ACTION => 'pair-code', REQID => $reqid, CODE => $submitted->{code} // '',
+        CODE_VERSION => $submitted->{code_version} // '',
+        DISPATCHER_HOST => $ctrl_exec_host, STATUS => 'pending' });
+    my $drop_pending = sub { Exec::Agent::AgentPairing::remove_pending_request() };
+    local $SIG{INT} = local $SIG{TERM} = sub { $drop_pending->(); exit 130 };
 
     # The code is bound to the certificate the dispatcher presented on this
     # connection, so it can only be shown once connected.
@@ -1119,6 +1174,7 @@ WARN
         open STDOUT, '>', '/dev/null';
         open STDERR, '>', '/dev/null';
         local $SIG{ALRM} = sub {
+            $drop_pending->();
             Exec::Log::log_action('WARNING', {
                 ACTION => 'pair-timeout',
                 REQID  => $reqid,
@@ -1135,6 +1191,7 @@ WARN
             dispatcher_ca_fpr => $ca_fpr,
         );
         alarm 0;
+        $drop_pending->();
 
         unless ($result->{ok}) {
             Exec::Log::log_action('WARNING', {
@@ -1149,14 +1206,20 @@ WARN
         return;
     }
 
-    # Interactive (non-background) mode: await inline.
-    my $result = Exec::Agent::AgentPairing::await_pairing_result(
-        sock  => $submitted->{sock},
-        nonce => $submitted->{nonce},
-        reqid => $reqid,
-        cert_mode         => $submitted->{cert_mode},
-        dispatcher_ca_fpr => $ca_fpr,
-    );
+    # Interactive (non-background) mode: await inline. The pending-request file
+    # goes however the wait ends: approved, denied, expired or failed.
+    my $result = eval {
+        Exec::Agent::AgentPairing::await_pairing_result(
+            sock  => $submitted->{sock},
+            nonce => $submitted->{nonce},
+            reqid => $reqid,
+            cert_mode         => $submitted->{cert_mode},
+            dispatcher_ca_fpr => $ca_fpr,
+        );
+    };
+    my $await_err = $@;
+    $drop_pending->();
+    die $await_err if $await_err;
 
     unless ($result->{ok}) {
         my $err = $result->{error} // 'unknown error';
@@ -1465,6 +1528,13 @@ sub mode_self_ping {
 # mode is active; the TLS handshake in submit_pairing_request confirms that and
 # reports a distinct "not in pairing mode" error if it fails.
 sub _preflight_dispatcher ($host, $port) {
+    my $down = _probe_dispatcher($host, $port) or return;
+    die $down->{message};
+}
+
+# The probe itself: undef when the port answers, else { message, reason, fatal }.
+# fatal marks a name that cannot be resolved, which waiting does not cure.
+sub _probe_dispatcher ($host, $port) {
     require IO::Socket::INET;
     my $probe = IO::Socket::INET->new(
         PeerHost => $host,
@@ -1473,10 +1543,14 @@ sub _preflight_dispatcher ($host, $port) {
         Timeout  => 5,
     );
     return if $probe;   # reachable - socket closes when $probe leaves scope
-    die "Pairing failed: cannot reach ctrl-exec at $host:$port.\n"
-      . "Check the address is correct, the ctrl-exec host is up, and that it\n"
-      . "is running pairing mode:\n"
-      . "  sudo ctrl-exec pairing-mode\n";
+    return {
+        fatal   => (($@ // '') =~ /Bad hostname|resolve/i ? 1 : 0),
+        reason  => 'the dispatcher cannot be reached (is pairing mode open?)',
+        message => "Pairing failed: cannot reach ctrl-exec at $host:$port.\n"
+                 . "Check the address is correct, the ctrl-exec host is up, and that it\n"
+                 . "is running pairing mode:\n"
+                 . "  sudo ctrl-exec pairing-mode\n",
+    };
 }
 
 

@@ -137,9 +137,11 @@ sub identity_recommendation ($req) {
     }
     return "Recommendation: could not forward-confirm a name for the agent's"
          . " source IP from this dispatcher.\n"
-         . "  If '$name' does not resolve here, dispatch by IP instead:\n"
-         . "    ctrl-exec-dispatcher edit-agent $name --lookup-by ip"
-         . (length $src ? " --ip $src" : '');
+         . "  If '$name' does not resolve here, dispatch by IP instead, registering the\n"
+         . "  agent's own address:\n"
+         . "    ctrl-exec-dispatcher edit-agent $name --lookup-by ip --ip <agent-address>"
+         . (length $src ? "\n  (This request came from $src; behind NAT or a router that is the router's\n"
+                        . "  address, not the agent's own.)" : '');
 }
 
 1;

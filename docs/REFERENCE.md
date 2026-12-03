@@ -589,6 +589,42 @@ lines: `Keeps cert:` with the SHA-256 fingerprint of the agent's certificate,
 and `Issued by:` with the fingerprint and subject of the CA that issued it.
 Compare them with the agent's own display before approving.
 
+The source IP is the address the request came from. Behind NAT or a router
+(a dispatcher in a container, an agent on a private network) that is the
+router's or bridge's address, not the agent's own; see `approve` for how to
+register another.
+
+```bash
+ced list-requests --json
+```
+
+`--json`
+: One JSON document on one line, for scripts: `{"requests": [...]}`, in the
+  order received, with `"requests": []` when none are pending. Each request
+  has every field the listing shows, always present (`null` when there is no
+  value):
+
+  | field | meaning |
+  |-------|---------|
+  | `id` | the request ID, as `approve` takes it |
+  | `name` | the name the agent asked to register under |
+  | `seen_address` | the address the request came from (what `--expect-ip` compares) |
+  | `reported_address` | the address the agent reported for itself; it is what is registered unless `approve --ip` or registration by IP says otherwise |
+  | `reverse_dns` | the name this dispatcher resolves for `seen_address`, or `null` |
+  | `reverse_confirmed` | `true` when `reverse_dns` resolves back to `seen_address` |
+  | `code` | the 6-digit pairing code, as a string (what `--expect-code` compares) |
+  | `code_version` | `2` (bound to this dispatcher's certificate), or `1` (agent older than 0.13) |
+  | `received` | when the request arrived, UTC `YYYY-MM-DDTHH:MM:SSZ` |
+  | `expires` | when it is dropped if not approved: 600 seconds after `received` |
+  | `registered_by` | `ip` when `approve` will register this agent by address because its name does not resolve here, else `hostname` |
+  | `replaces` | names of other registered agents at `seen_address` (what `approve --replace` removes) |
+  | `keeps_certificate` | `true` for an agent that keeps a certificate another dispatcher's CA issued |
+  | `agent_cert_fpr`, `agent_ca_fpr` | their SHA-256 fingerprints when it does, else `null` |
+
+  ```json
+  {"requests":[{"agent_ca_fpr":null,"agent_cert_fpr":null,"code":"482917","code_version":2,"expires":"2026-12-03T10:10:00Z","id":"00c9845e0001","keeps_certificate":false,"name":"lab-1.example.com","received":"2026-12-03T10:00:00Z","registered_by":"hostname","replaces":[],"reported_address":"192.0.2.10","reverse_confirmed":false,"reverse_dns":null,"seen_address":"192.0.2.10"}]}
+  ```
+
 ---
 
 ### approve
@@ -612,9 +648,50 @@ ced approve <reqid> --lookup-by ip
 ced approve <reqid> --ip 192.168.1.10
 ced approve <reqid> --agent-port 7450
 ced approve <reqid> --replace
+ced approve <reqid> --expect-name lab-1.example.com --expect-ip 192.0.2.10 --expect-code 482917
+ced approve --expect-name lab-1.example.com --expect-code 482917
 ```
 
 The request ID is shown by `list-requests` and `pairing-mode`.
+
+`--expect-name <name>`, `--expect-ip <addr>`, `--expect-code <code>`
+: Approve only if every expectation given matches the pending request (each is
+  optional, in any combination). `--expect-name` is the name the agent asked to
+  register under, compared without regard to case; `--expect-ip` is the
+  address the request came from (the `seen_address` of `list-requests --json`,
+  not the address the agent reports); `--expect-code` is the 6-digit pairing
+  code (spaces ignored). On any mismatch nothing is approved, signed or
+  registered, and the request stays pending: `approve` prints each field that
+  differed, expected and seen, on stderr, for example `code:  expected 999999,
+  seen 482917`, logs `ACTION=pair-approve-refused` and exits with status **4**.
+  Status 4 is used for nothing else, so a script can tell "this was not the
+  machine expected" from a failure (1 or more) and from success (0). An
+  unknown request ID is an error, not status 4.
+
+  Without `<reqid>`, `--expect-name` alone selects the request: the one
+  pending request with that name. None pending, or several (which are
+  listed), is refused with status 4 and nothing approved, never a guess.
+  Give `--expect-ip` and `--expect-code` as well: the name is only what the
+  agent asked for, and anything that can reach the pairing port can ask for any
+  name. With a request ID, `--expect-name` is a check only.
+O
+edit("docs/REFERENCE.md", <<'O', <<'N');
+  connection source IP. Set this when a NAT in front of the dispatcher hides
+  the agent's real address. Accepts IPv4 or IPv6.
+O
+  connection source IP. Set this when a NAT in front of the dispatcher hides
+  the agent's real address. Accepts IPv4 or IPv6.
+
+After approving, `approve` prints the address the request came from and says
+that behind NAT or a router it is the router's address, not the agent's, and
+the exact form to register the agent's own address without re-pairing:
+
+```bash
+ced edit-agent <name> --lookup-by ip --ip <agent-address>
+```
+
+The address the request came from is only ever shown, never offered as the
+address to register.
 
 The IP stored for the agent is the address the agent reports for itself at
 pairing time (the source address of its connection to the dispatcher). The
@@ -1739,6 +1816,24 @@ everyone editing `agent.conf` and `scripts.conf`.
   other `agent.conf` key, or a key outside a `[profile]` section is a
   configuration error naming the file and line.
 
+#### Profile keys: `run_as`, `caps` and what they leave
+
+`run_as = root` with no `caps` line runs the script as root **with no
+capabilities**: the user id is 0, but the executor drops every capability
+(the bounding set and the process's own sets are emptied), so the script cannot
+do what only a capability allows. It cannot, for example, enter another
+user's `0700` home directory or read their files (that needs
+`CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`), change a file's owner
+(`CAP_CHOWN`) or signal another user's process (`CAP_KILL`). List the
+capabilities the script needs in `caps` (`caps = CAP_DAC_READ_SEARCH`); a
+profile keeps those and nothing else. A profile with no `run_as` runs as the
+executor's own user, root, and the same holds for its `caps`.
+
+A profile may list at most 32 capabilities. More is a configuration error:
+the agent refuses to start (and a reload is refused) with
+`Profile '<name>': too many caps in '<file>' (max 32)`, and the executor
+refuses the same file.
+
 Both directories are optional: absent or empty, the agent reads exactly what it
 reads without them. They sit beside the main files (in the directory of
 `agent.conf` and of `scripts.conf`, so `--config` and `--allowlist` in another
@@ -1904,6 +1999,7 @@ per-command `--port`; the operator can override it with `approve --agent-port`.
 ctrl-exec-agent request-pairing --dispatcher <host> [--dispatcher-fingerprint SHA256:<hex>] [--rekey] [--name <name>]
 ctrl-exec-agent request-pairing --dispatcher <host> --background [--timeout <n>]
     [--dispatcher-fingerprint SHA256:<hex>] [--rekey] [--name <name>]
+ctrl-exec-agent request-pairing --dispatcher <host> --wait <seconds> [...]
 ```
 
 An agent that is not yet paired generates a new key. An agent already paired
@@ -1956,6 +2052,21 @@ keeps its key and certificate; see *Pairing with another dispatcher* below.
 `--port <n>`
 : Override the pairing port on the dispatcher (default 7444).
 
+`--wait <seconds>`
+: Keep trying for up to this many seconds while the dispatcher is not ready
+  for the request: pairing mode is closed there, or the dispatcher cannot be
+  reached (connection refused, timed out, no route). It tries again every 5
+  seconds, so a machine that comes up before its dispatcher opens pairing mode
+  pairs once it does. When the time is up it fails as without the flag, with
+  the last reason, and adds `Gave up after waiting <n> seconds.` Each reason is
+  printed (`Waiting for the dispatcher: ...`) and logged
+  (`ACTION=pair-wait`) once, when it first holds or changes, not on every try.
+  Any other refusal fails at once: a name that does not resolve, a failed
+  `--dispatcher-fingerprint` check, a denied or refused request, a full queue.
+  Default `0`: no waiting, exactly as before. A whole number of seconds;
+  anything else is refused before anything connects. With `--background` the
+  wait comes before the request ID is printed, and nothing is printed.
+
 `--lookup-by <ip|hostname>`
 : Suggest how the dispatcher should resolve this agent for dispatch
   (default: `hostname`). Sent with the pairing request; the operator's
@@ -1980,6 +2091,29 @@ The command blocks until the dispatcher approves or denies the request,
 or until the connection times out. On approval, the signed certificate
 and CA certificate are written to the config directory and the agent is
 ready to serve.
+
+#### Reading the pairing code while the request waits
+
+The pairing code is a verification code that both sides display; it is not a
+secret and the agent never logs key material. In every mode, including a run
+whose stdout is a file or a pipe, it can be read while the request is waiting:
+
+- the `Pairing code:` line is written to stdout at once (output is not
+  buffered until the command ends);
+- the request's details are written to `/var/lib/ctrl-exec-agent/pairing-request`
+  (root, mode 0640, group `ctrl-exec-agent`, in the agent's state directory),
+  one `key=value` line each: `code`, `code_version`, `request_id`, `dispatcher`,
+  `name`, `time` (UTC `YYYY-MM-DDTHH:MM:SSZ`). A script on an unattended
+  machine reads the code from it, for example
+  `sed -n 's/^code=//p' /var/lib/ctrl-exec-agent/pairing-request`;
+- one log line, `ACTION=pair-code` with `REQID`, `CODE`, `CODE_VERSION` and
+  `DISPATCHER_HOST`.
+
+The file is removed when the wait ends, however it ends: approved, denied,
+timed out (the `--background` process's `--timeout`), or the command stopped
+with INT or TERM. A file left by a command that was killed outright is
+replaced by the next request. A file that cannot be written (no state
+directory) is reported as a warning and does not stop the pairing.
 
 If the connection fails with a configuration error, check that the
 dispatcher host is reachable, that `pairing-mode` is active on the

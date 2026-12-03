@@ -1,0 +1,73 @@
+#!/usr/bin/perl
+# tenant-approve.example - approve a project's tenant machines by name,
+# address and code, with no person at either end.
+#
+# OPTIONAL and OFF BY DEFAULT. Nothing uses this file until you copy it and run
+# it. There is no pairing hook in ctrl-exec (the dispatcher's hooks authorise
+# runs; they do not see pairing), so this is a small script around two
+# commands: `ctrl-exec-dispatcher list-requests --json` and
+# `ctrl-exec-dispatcher approve --expect-name --expect-ip --expect-code`.
+# It makes no network connection of its own: it runs on the dispatcher
+# (for example inside the project's dispatcher container, with docker exec)
+# and talks only to that dispatcher's pending requests.
+#
+#   install -m 755 tenant-approve.example /usr/local/bin/tenant-approve
+#   tenant-approve /etc/ctrl-exec-dispatcher/tenant-machines
+#
+# The machine list is what the project expects to pair: one machine per line,
+# "NAME ADDRESS CODE", blank lines and lines starting with # ignored.
+#
+#   lab-1.example.com  192.0.2.10  482917
+#
+# NAME is the name the machine asks to register under (request-pairing --name),
+# ADDRESS is the address its request comes from as this dispatcher sees it
+# (behind NAT or a router that is the router's address, not the machine's),
+# and CODE is the pairing code the machine shows: on an unattended machine it
+# is the `code=` line of /var/lib/ctrl-exec-agent/pairing-request, which the
+# project reads while request-pairing waits (the code is a verification code,
+# not a secret). A request is approved only when all three match; a request
+# that matches a name but not the address or the code is left pending, and
+# reported. A request for a name not on the list is never touched.
+#
+# Exit status: 0 when every pending request on the list was approved (or none
+# was pending), 1 when a listed machine's request did not match (nothing was
+# approved for it), 2 on a usage or setup error.
+
+use strict;
+use warnings;
+use JSON qw(decode_json);
+
+my $CED = $ENV{CED} // "ctrl-exec-dispatcher";    # may be a command line, e.g. "docker exec NAME ced"
+my @CED = split " ", $CED;
+my $list = shift @ARGV // die "usage: tenant-approve <machine-list>\n";
+
+my %expect;    # lower-cased name => [ name, address, code ]
+open my $fh, '<', $list or do { warn "tenant-approve: cannot read $list: $!\n"; exit 2 };
+while (my $line = <$fh>) {
+    $line =~ s/^\s+|\s+$//g;
+    next if $line eq '' || $line =~ /^#/;
+    my ($name, $addr, $code) = split ' ', $line;
+    unless (defined $code) { warn "tenant-approve: $list line $.: need NAME ADDRESS CODE\n"; exit 2 }
+    $expect{ lc $name } = [ $name, $addr, $code ];
+}
+close $fh;
+
+# Every pending request, as one JSON document.
+my $json = qx{$CED list-requests --json};
+if ($? != 0) { warn "tenant-approve: $CED list-requests failed\n"; exit 2 }
+my $pending = decode_json($json)->{requests};
+
+my $status = 0;
+for my $req (@$pending) {
+    my $want = $expect{ lc $req->{name} } or next;    # not ours: leave it alone
+    my ($name, $addr, $code) = @$want;
+    # approve checks all three itself and approves nothing on a mismatch
+    # (exit status 4, the differences on stderr).
+    system @CED, "approve", $req->{id},
+        '--expect-name', $name, '--expect-ip', $addr, '--expect-code', $code;
+    my $rc = $? >> 8;
+    if ($rc == 0)    { print "approved $name\n" }
+    elsif ($rc == 4) { print "NOT approved $name: request $req->{id} does not match the list\n"; $status = 1 }
+    else             { print "NOT approved $name: approve failed (status $rc)\n"; $status = 1 }
+}
+exit $status;

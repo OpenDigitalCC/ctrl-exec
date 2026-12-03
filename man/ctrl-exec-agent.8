@@ -196,6 +196,12 @@ or the log. For orchestrated installations.
 .BI \-\-timeout " n"
 Seconds to wait for approval in background mode (default 30, max 600).
 .TP
+.BI \-\-wait " n"
+For request-pairing: keep trying for up to n seconds (every 5) while the
+dispatcher refuses because pairing mode is closed or cannot be reached, then
+fail naming the last reason (default 0: no waiting). While the request waits
+for approval its code is in the state directory file pairing-request.
+.TP
 .B \-\-fix
 With
 .BR doctor :
