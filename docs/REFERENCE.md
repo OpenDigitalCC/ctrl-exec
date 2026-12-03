@@ -2898,7 +2898,8 @@ bad usage.
 
 Upgrades the host's ctrl-exec packages through a ctrl-exec run: Debian with
 systemd (dpkg and apt-get), and OpenWrt with procd (opkg and `.ipk` on 24.10,
-apk and `.apk` on 25.12); dispatcher hosts are a later phase. A script shipped
+apk and `.apk` on 25.12); on Debian also a dispatcher host (see *On a dispatcher
+host* below). A script shipped
 in the agent package (the `.deb`, the `.ipk` and the `.apk`) at
 `/usr/lib/ctrl-exec/ctrl-exec-self-upgrade`, run through `ced run` like any
 script. The package never enables it: the operator adds its `scripts.conf`
@@ -3003,7 +3004,7 @@ Refused (exit 3), nothing started: not `run_as = root` under the executor; not
 a Debian dpkg install with systemd, nor an OpenWrt opkg or apk install with
 procd reachable over ubus (a tarball, NixOS or container install; on OpenWrt
 a profile with `writable`, whose private `/tmp` hides `/var/run` and the
-ubus socket); a dispatcher host; another upgrade in progress; an archive
+ubus socket); another upgrade in progress; an archive
 member that is not a regular file named for this host's package format
 (`ctrl-exec-(common|agent|dispatcher)_<v>_<arch>.deb`; on OpenWrt
 `ctrl-exec-agent_<v>_<arch>.ipk` or `.apk`); a sha256 not in the list, or a
@@ -3020,8 +3021,57 @@ installed size plus the archive (on OpenWrt on the flash overlay, which holds
 `/usr` and `/etc/ctrl-exec-upgrade`); another run in flight on the executor
 (its restart would end it).
 
+#### On a dispatcher host
+
+A Debian host with `ctrl-exec-dispatcher` installed (`ctrl-exec-common`,
+`ctrl-exec-dispatcher` and, to be managed, `ctrl-exec-agent`) is upgraded
+through its own agent with the same script and calls. Differences:
+
+- The archive holds **all three packages at one version** (the bundle rule:
+  every installed ctrl-exec package must be in it). A bundle without the
+  dispatcher package, or with the three at two versions, is refused (exit 3,
+  `no ctrl-exec-dispatcher at <v>`, `more than one target version`). The kept
+  rollback set is the three packages too: a kept set missing one is no rollback
+  set (exit 3 without `--no-rollback`), and a bundle that carries the installed
+  version carries all three of it. Rollback installs all three.
+- The install restarts `ctrl-exec-api` (the dispatcher package's postinst does
+  it when the API is active). API calls in progress are cut: a synchronous run
+  through the API loses its reply; an asynchronous run's result stays on its
+  agent and in `/var/lib/ctrl-exec/runs`. `--preview` says so. A service that
+  was not active before is not started.
+- **Maintenance wait.** The dispatcher's periodic maintenance run
+  (`ctrl-exec-maintenance.service`, started by its timer: certificate renewal
+  and rotation) is waited for. After the 5 second wait stage 2 looks at the
+  unit; while it is running the run is in `state=waiting` (checked every
+  5 seconds) and nothing is installed. When it ends, the install starts. If it
+  is still running after 120 seconds, nothing is installed, and the run ends
+  `state=failed` with `refused=maintenance-active` and a `reason=`; the caller
+  repeats the upgrade later. `--preview` reports whether the unit is running
+  now. A run of the unit that the timer starts after the install has begun is
+  not prevented.
+- **Health check**, added to the agent's checks (a check that failed before is
+  a `note=`, as for the agent):
+  `ctrl-exec-dispatcher --version` reports the target version;
+  `ctrl-exec-api` is active, on a new pid, when it was active before;
+  `ctrl-exec-dispatcher doctor --json` reports no **new** `config-dir`,
+  `api-config` or `not-set-up` problem (the problems that make `ced` and the
+  API unable to run) and gives a report when it gave one before; the
+  dispatcher certificate and the CA certificate (`cert` and `ca` of
+  `ctrl-exec.conf`, by default `/etc/ctrl-exec-dispatcher/dispatcher.crt` and
+  `ca.crt`) are unchanged by sha256, and the number of registry entries
+  (`/var/lib/ctrl-exec/agents/*.json`) is the same. Any other new dispatcher
+  `doctor` problem is a `note=dispatcher doctor: new problem '<id>'`, not a
+  rollback reason. A failed check rolls all three packages back; as for the
+  agent, files the old packages do not restore (a certificate the install
+  changed) leave `rollback-failed`.
+- **Who drives it.** Another dispatcher paired with the host's agent, or the
+  host's own `ced` or API: the stage-1 run returns before the install begins,
+  so either works. Another dispatcher keeps a control path if the dispatcher
+  package is what fails.
+
 **status** prints the run's `key=value` lines (`id`, `state`, `from`, `to`,
-`packages`, `rollback`, `started`, `finished`, `reason`, `note`, `recovery`).
+`packages`, `rollback`, `started`, `finished`, `reason`, `refused`, `note`,
+`recovery`).
 While the agent restarts the call cannot connect: retry. A run whose unit is
 gone in a non-final state (a reboot during the install) is reported, and
 recorded, as `failed` with `reason=the upgrade unit ended without a result`.
@@ -3035,8 +3085,8 @@ run's output.
 
 | Code | upgrade | status |
 |---|---|---|
-| 0 | started (id printed), or `NO CHANGE` (the installed version) | `pending`, `installing`, `checking`, `rolling-back`, `done` |
-| 1 | could not start (the unit, a write) | `failed`, `rolled-back`, `rollback-failed` |
+| 0 | started (id printed), or `NO CHANGE` (the installed version) | `pending`, `waiting`, `installing`, `checking`, `rolling-back`, `done` |
+| 1 | could not start (the unit, a write) | `failed` (including `refused=maintenance-active`), `rolled-back`, `rollback-failed` |
 | 2 | usage | usage |
 | 3 | refused | - |
 | 4 | the archive is not in `incoming/` | unknown id |

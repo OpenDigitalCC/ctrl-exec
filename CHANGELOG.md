@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.20 — (title to be set at release)
+
+Upgrading from 0.14.19: nothing to do.
+
+- **Added** `ctrl-exec-self-upgrade` upgrades a dispatcher host through its own agent: one bundle of `ctrl-exec-common`, `ctrl-exec-agent` and `ctrl-exec-dispatcher` at one version (a bundle without the dispatcher package is refused, and the rollback set is the three packages). The install restarts `ctrl-exec-api`; a maintenance run in progress is waited for (up to 120 seconds, then the run ends `failed` with `refused=maintenance-active` and nothing installed); and the health check adds `ctrl-exec-dispatcher --version`, `ctrl-exec-api` active again, no new `doctor` problem that stops the dispatcher running, and the dispatcher certificate, CA certificate and registry unchanged, rolling all three packages back when one fails. (T-131)
+
 ## 0.14.19 — unattended pairing and one configuration file per application
 
 Upgrading from 0.14.18: nothing to do. `ctrl-exec-agent paired` can now exit 2 (certificates present, no dispatcher trusted); a caller that treats any non-zero status as not paired needs no change.

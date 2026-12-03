@@ -1450,6 +1450,16 @@ What enabling it grants
   token). A detached signature checked against a release key on the host is a
   later addition.
 
+Dispatcher hosts
+: On a host that also runs `ctrl-exec-dispatcher`, root on the host is the
+  control host's CA private key and every agent's trust, so enabling the script
+  there widens what a caller of its entry can reach to the whole estate: give
+  it to the narrowest dispatcher (`dispatchers=`) and an upgrade token in the
+  auth hook, and prefer driving it from another dispatcher than from the host's
+  own API. The script changes nothing in `/etc/ctrl-exec-dispatcher`; it
+  checks afterwards that the dispatcher certificate, the CA certificate and the
+  registry are unchanged, and rolls back when they are not.
+
 Leaving the profile
 : The install runs in a transient systemd unit, as root, outside the executor
   and outside the script's profile: that is what lets it survive the executor

@@ -482,7 +482,8 @@ OpenWrt, `/var/lib/ctrl-exec-agent` is the package's link to
                                    one file per application, optional (packages create them empty)
 /opt/ctrl-exec-scripts/            managed scripts on agent hosts
 /usr/lib/ctrl-exec/ctrl-exec-self-upgrade
-                                   self-upgrade, agent .deb only (not enabled by default)
+                                   self-upgrade, agent .deb (not enabled by default;
+                                   upgrades a dispatcher host too)
 /var/lib/ctrl-exec-upgrade/        its directory (root 0700), agent .deb only
 /var/lib/ctrl-exec/pairing/        pending pairing requests
 /var/lib/ctrl-exec/agents/         agent registry
@@ -552,7 +553,7 @@ the install to a systemd unit that survives the executor and agent restarts,
 checks the host afterwards and rolls back when a check fails. REFERENCE.md
 describes its calls, checks and exit codes; SECURITY.md what enabling it
 grants. OpenWrt routers: *Upgrading the agent through ctrl-exec (OpenWrt)*
-above. Dispatcher hosts are not covered yet (the script refuses them).
+above. Dispatcher hosts: *A dispatcher host* below.
 
 It is not enabled by the package. On each host that should allow it, add
 once, by hand (both files are read-only to every action) - the release that
@@ -611,6 +612,52 @@ ced ping agent-01
 `status` fails to connect while the agent restarts; call it again until it
 reads `state=done` (or `rolled-back`, with the reason). A host with
 `state=rollback-failed` needs the console: the status lists the commands.
+
+#### A dispatcher host
+
+A host with `ctrl-exec-dispatcher` installed as well (`ctrl-exec-common`,
+`ctrl-exec-dispatcher`, `ctrl-exec-agent`) is upgraded through its own agent
+the same way; the three packages are one bundle at one version, and the
+script refuses a bundle without the dispatcher package. Enable it on that
+host's agent as above (the `scripts.conf` line and the `[profile
+self-upgrade]` in `/etc/ctrl-exec-agent/`; the dispatcher's own configuration
+in `/etc/ctrl-exec-dispatcher/` is not touched), and pair the host's agent
+with a second dispatcher or use the host's own `ced`. Which to drive it from:
+
+- **Another dispatcher paired with the host's agent** (preferred): the control
+  path survives if the dispatcher package is what fails.
+- **The host's own `ced` or API** (the host's agent paired with its own
+  dispatcher): works, since the call returns before the install begins; during
+  the install the API restarts and the call's connection, if it came through
+  the API, is cut - read the result with `status` afterwards.
+
+The bundle, with the release's three packages and their `.sha256` files
+(the installed version's three go in too the first time, as the rollback set):
+
+```bash
+tar -czf upgrade.tar.gz \
+    ctrl-exec-common_0.14.20_all.deb ctrl-exec-agent_0.14.20_amd64.deb ctrl-exec-dispatcher_0.14.20_all.deb \
+    ctrl-exec-common_0.14.19_all.deb ctrl-exec-agent_0.14.19_amd64.deb ctrl-exec-dispatcher_0.14.19_all.deb
+sha=$(cat ctrl-exec-*_0.14.20_*.deb.sha256 ctrl-exec-*_0.14.19_*.deb.sha256 | cut -d' ' -f1 | paste -sd,)
+ce-push-blob --host dispatcher-01 --file upgrade.tar.gz --port 7450 \
+    --output /var/lib/ctrl-exec-upgrade/incoming/upgrade.tar.gz
+ced run dispatcher-01 ctrl-exec-self-upgrade -- upgrade --file upgrade.tar.gz --sha256 "$sha" --preview
+ced run dispatcher-01 ctrl-exec-self-upgrade -- upgrade --file upgrade.tar.gz --sha256 "$sha"
+ced run dispatcher-01 ctrl-exec-self-upgrade -- status 3f9c0a6e2b71d845
+```
+
+What it does to the dispatcher: `ctrl-exec-api` restarts (API calls in
+progress are cut; an asynchronous run's result stays on its agent and in
+`/var/lib/ctrl-exec/runs`); a maintenance run in progress
+(`ctrl-exec-maintenance.service`) is waited for, up to 120 seconds, before the
+install starts (`state=waiting`; past that the run ends `failed` with
+`refused=maintenance-active` and nothing installed - repeat it later); runs
+held by the host's own executor are refused as for any agent. Afterwards the
+dispatcher certificate, `ca.crt` and the number of registered agents must be
+unchanged, `ctrl-exec-dispatcher --version` must report the new version and
+`ctrl-exec-api` must be active again, or the three packages are rolled back
+(REFERENCE.md, *On a dispatcher host*). The caller's own proof is the next
+call: `ced ping dispatcher-01` shows the version.
 
 ### ctrl-exec group
 

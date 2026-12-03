@@ -126,6 +126,15 @@ dispatcher_install() {
     local name=$1 set=${2:-from}
     install_debs "$name" "$set" common dispatcher >> "${RIG_EVIDENCE:-/dev/null}" 2>&1 \
         || die_setup "$name: dpkg -i of the $set dispatcher debs failed"
+    dispatcher_configure "$name"
+}
+
+# dispatcher_configure <container>: the dispatcher_install steps after the debs
+# are on the host (a scenario that installs its own debs calls this): config
+# directory, token auth hook, API on all interfaces, CA and dispatcher cert,
+# ctrl-exec-api enabled and started. Prints the config directory used.
+dispatcher_configure() {
+    local name=$1
     x "$name" 'set -e
         if [ -d /etc/ctrl-exec-dispatcher ]; then d=/etc/ctrl-exec-dispatcher; else d=/etc/ctrl-exec; fi
         conf=$d/ctrl-exec.conf
