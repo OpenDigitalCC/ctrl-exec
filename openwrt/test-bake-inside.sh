@@ -126,6 +126,7 @@ check "no agent.conf yet"       [ ! -e "$R/etc/ctrl-exec-agent/agent.conf" ]
 check "no scripts.conf yet"     [ ! -e "$R/etc/ctrl-exec-agent/scripts.conf" ]
 check "no state directory yet"  [ ! -e "$R/etc/ctrl-exec-agent/state" ]
 check "no state link yet"       [ ! -e "$R/var/lib/ctrl-exec-agent" ] && [ ! -L "$R/var/lib/ctrl-exec-agent" ]
+check "no profiles.d or scripts.d yet" [ ! -e "$R/etc/ctrl-exec-agent/profiles.d" ] && [ ! -e "$R/etc/ctrl-exec-agent/scripts.d" ]
 check "no scripts directory yet" [ ! -e "$R/opt/ctrl-exec-scripts" ]
 check "no upgrade tree yet"     [ ! -e "$R/etc/ctrl-exec-upgrade" ]
 says=$(init_start_says)
@@ -142,7 +143,9 @@ echo "== files and modes: those of a normal install (openwrt/test-ipk-inside.sh)
 expect_mog /etc/ctrl-exec-agent                "750 root:ctrl-exec-agent"
 expect_mog /etc/ctrl-exec-agent/agent.conf     "640 root:ctrl-exec-agent"
 expect_mog /etc/ctrl-exec-agent/scripts.conf   "640 root:ctrl-exec-agent"
-expect_mog /etc/ctrl-exec-agent/state          "750 ctrl-exec-agent:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/profiles.d    "750 root:ctrl-exec-agent"
+expect_mog /etc/ctrl-exec-agent/scripts.d     "750 root:ctrl-exec-agent"
+check "profiles.d and scripts.d are empty (T-137)" sh -c '[ -z "$(ls -A "$1/etc/ctrl-exec-agent/profiles.d" "$1/etc/ctrl-exec-agent/scripts.d")" ]' sh "$R"
 expect_mog /etc/ctrl-exec-agent/state/runs     "750 ctrl-exec-agent:ctrl-exec-agent"
 expect_mog /opt/ctrl-exec-scripts              "755 root:root"
 expect_mog /opt/ctrl-exec-scripts/ctrl-exec-demonstrator.sh "755 root:root"
@@ -168,6 +171,7 @@ echo "# t136 operator edit" >> "$R/etc/ctrl-exec-agent/agent.conf"
 echo "# t136 operator edit" >> "$R/etc/ctrl-exec-agent/scripts.conf"
 echo "pairing" > "$R/etc/ctrl-exec-agent/state/ctrl-exec-dispatchers"
 chmod 700 "$R/opt/ctrl-exec-scripts"
+chmod 700 "$R/etc/ctrl-exec-agent/scripts.d"
 manifest > /tmp/manifest.2
 inr sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup > /tmp/again.log 2>&1
 echo "second run exit $?"
@@ -176,6 +180,7 @@ check "an existing agent.conf and scripts.conf keep the operator's edit" \
     sh -c '[ "$(tail -n 1 "$1/etc/ctrl-exec-agent/agent.conf")" = "# t136 operator edit" ] && [ "$(tail -n 1 "$1/etc/ctrl-exec-agent/scripts.conf")" = "# t136 operator edit" ]' sh "$R"
 check "the second run changes no file, mode, owner or link" cmp /tmp/manifest.2 /tmp/manifest.3
 check "an existing scripts directory keeps its mode (700)" [ "$(mog /opt/ctrl-exec-scripts)" = "700 root:root" ]
+check "an existing scripts.d keeps its mode (700): an existing directory is left alone" [ "$(mog /etc/ctrl-exec-agent/scripts.d)" = "700 root:ctrl-exec-agent" ]
 check "the second run prints nothing (no note without a seed)" [ ! -s /tmp/again.log ]
 check "the state written meanwhile is kept" grep -qx pairing "$R/etc/ctrl-exec-agent/state/ctrl-exec-dispatchers"
 PKG_UPGRADE=1 inr sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup > /tmp/upg.log 2>&1

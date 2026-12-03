@@ -441,7 +441,9 @@ sub mode_serve ($opts) {
 
     # A permission error on these root-only files is not a configuration error:
     # say so, and exit 78 for the same no-restart-loop reason.
-    if (defined(my $p = Exec::Agent::Config::unreadable_path($CONFIG_PATH, $ALLOWLIST_PATH))) {
+    if (defined(my $p = Exec::Agent::Config::unreadable_path($CONFIG_PATH, $ALLOWLIST_PATH,
+            Exec::Agent::Config::profiles_dir_for($CONFIG_PATH),
+            Exec::Agent::Config::scripts_dir_for($ALLOWLIST_PATH)))) {
         print STDERR "ctrl-exec-agent: cannot start - cannot read $p (Permission denied).\n"
                    . "serve must run as root or as the agent service user (the unit does this);\n"
                    . "if starting it by hand, use: sudo ctrl-exec-agent serve\n";
@@ -460,7 +462,11 @@ sub mode_serve ($opts) {
     # come from agent.conf, so the signature is taken once it is loaded.
     my $trusted_path;
     my $watched = sub {
+        # profiles.d and scripts.d (T-137) are watched with their files: one
+        # added, changed or removed is picked up like an edit of the main file.
         Exec::Agent::Server::config_files_signature($CONFIG_PATH, $ALLOWLIST_PATH,
+            Exec::Agent::Config::profiles_dir_for($CONFIG_PATH),
+            Exec::Agent::Config::scripts_dir_for($ALLOWLIST_PATH),
             grep { defined } ($config ? $config->{ca} : undef), $trusted_path);
     };
     my $files_sig = $watched->();
@@ -487,6 +493,7 @@ The agent will not serve until this is corrected. Configuration lives in:
         (agent.conf - ports, certs, [profile <name>] blocks)
     $ALLOWLIST_PATH
         (scripts.conf - allowlisted scripts and their profile=)
+    and the files in profiles.d and scripts.d beside them, if there are any.
 
 Fix the file named above and start the agent again. Note: comments must be on
 their own line; an inline '# ...' after a value becomes part of the value.
@@ -760,7 +767,8 @@ MSG
         }
         $accept_failures = 0;
 
-        # An edit to agent.conf or scripts.conf is picked up here, in the
+        # An edit to agent.conf or scripts.conf (or a file in profiles.d or
+    # scripts.d) is picked up here, in the
         # parent, before this connection is looked at (T-059): every handler
         # is forked from the parent, so this and every later connection act on
         # the files as they now are - the files the executor reads afresh for
@@ -1206,6 +1214,39 @@ sub mode_pairing_status {
     }
 }
 
+# self-check (T-137): profiles.d and scripts.d, each file and what it adds, and
+# the entries ignored. Nothing is printed for a directory that is not there.
+sub _conf_dir_lines ($state, $what) {
+    return unless $state->{present};
+    my @l = ("  $what ($state->{dir}): " . scalar(@{ $state->{files} }) . ' file(s)');
+    push @l, "    NOTE: $_" for @{ $state->{problems} };
+    push @l, "    ignored: $_->{name} - $_->{why}" for @{ $state->{ignored} };
+    return @l;
+}
+
+sub _print_conf_dirs ($config) {
+    my $pstate = eval { Exec::Agent::Config::conf_dir_state(
+                            Exec::Agent::Config::profiles_dir_for($CONFIG_PATH)) };
+    return unless $pstate;
+    print "$_\n" for _conf_dir_lines($pstate, 'profiles.d');
+    for my $file (@{ $pstate->{files} }) {
+        my @n = sort grep { ($config->{profiles}{$_}{source} // '') eq $file }
+                     keys %{ $config->{profiles} // {} };
+        print "    $file: profile(s) " . (@n ? join(', ', @n) : '(none)') . "\n";
+    }
+}
+
+sub _print_conf_dir_scripts ($allowlist, $skipped) {
+    my $sstate = eval { Exec::Agent::Config::conf_dir_state(
+                            Exec::Agent::Config::scripts_dir_for($ALLOWLIST_PATH)) };
+    return unless $sstate;
+    print "$_\n" for _conf_dir_lines($sstate, 'scripts.d');
+    for my $file (@{ $sstate->{files} }) {
+        my @n = sort grep { ($allowlist->{$_}{source} // '') eq $file } keys %$allowlist;
+        print "    $file: script(s) " . (@n ? join(', ', @n) : '(none)') . "\n";
+    }
+}
+
 sub mode_self_check {
     _need_root('self-check', $CONFIG_PATH, $ALLOWLIST_PATH,
                "$CERT_DIR/agent.crt", "$CERT_DIR/agent.key", "$CERT_DIR/ca.crt");
@@ -1214,6 +1255,7 @@ sub mode_self_check {
     my $config = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
     if ($@) { print "Config error: $@\n"; exit 1; }
     print "  Config OK (port $config->{port})\n";
+    _print_conf_dirs($config);
     print "  Listens on: " . (defined $config->{bind} ? "$config->{bind} only (bind)" : 'every address (bind unset)') . "\n";
 
     # Informational only: self-check is a local check and its result does not
@@ -1234,6 +1276,7 @@ sub mode_self_check {
     };
     if ($@) { print "Allowlist error: $@\n"; exit 1; }
     printf "  Allowlist OK (%d scripts)\n", scalar keys %$allowlist;
+    _print_conf_dir_scripts($allowlist, $skipped);
     print "  Script ownership: $config->{script_ownership}"
         . ($config->{script_ownership} eq 'strict'
             ? " (scripts that break the ownership rule are refused)\n"

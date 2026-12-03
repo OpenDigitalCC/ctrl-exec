@@ -40,7 +40,7 @@ my %AGENT = (
         scripts => [
             { name => 'backup', decision => 'allow', user => 'nobody', caps => [], writable => [],
               nnp => JSON::true, input => 'context', output => 'stored' },
-            { name => 'deploy-cert', decision => 'allow', user => 'root', caps => ['CAP_CHOWN'],
+            { name => 'deploy-cert', defined_in => '/etc/ctrl-exec-agent/scripts.d/certs.conf', decision => 'allow', user => 'root', caps => ['CAP_CHOWN'],
               writable => ['/etc/ssl'], nnp => JSON::false, input => 'context', output => 'stored' },
             { name => 'netfix', decision => 'allow', user => 'www-data', caps => ['CAP_NET_ADMIN'],
               writable => [], nnp => JSON::true, input => 'fields', output => 'confidential' },
@@ -112,9 +112,9 @@ subtest 'ced audit: text table and summary' => sub {
         main::_format_audit($results, $s);
         select $old;
     }
-    like $out, qr/^agent-01\s+deploy-cert\s+root\s+CAP_CHOWN\s+\/etc\/ssl\s+no\s+context\s+stored$/m,
+    like $out, qr/^agent-01\s+deploy-cert\s+root\s+CAP_CHOWN\s+\/etc\/ssl\s+no\s+context\s+stored\s+\/etc\/ctrl-exec-agent\/scripts.d\/certs.conf$/m,
         'a root entry row';
-    like $out, qr/^agent-01\s+backup\s+nobody\s+-\s+any\s+yes/m, 'unconfined writable reads "any"';
+    like $out, qr/^agent-01\s+backup\s+nobody\s+-\s+any\s+yes\s+context\s+stored\s+-$/m, 'unconfined writable reads "any"';
     like $out, qr/^agent-01\s+stray\s+DENY not-in-script-dirs$/m, 'a DENY row with the reason';
     like $out, qr/^agent-02\s+\(unsupported: the agent has no \/audit endpoint/m, 'old agent reported';
     like $out, qr/^agent-05: .*no executor: every script runs as ctrl-exec-agent/m,

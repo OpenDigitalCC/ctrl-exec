@@ -477,6 +477,8 @@ OpenWrt, `/var/lib/ctrl-exec-agent` is the package's link to
 /usr/local/lib/ctrl-exec/          Perl library (packages: /usr/share/perl5/Exec)
 /etc/ctrl-exec-dispatcher/         dispatcher config, CA material, auth hook
 /etc/ctrl-exec-agent/              agent config and certs
+/etc/ctrl-exec-agent/{scripts.d,profiles.d}/
+                                   one file per application, optional (packages create them empty)
 /opt/ctrl-exec-scripts/            managed scripts on agent hosts
 /usr/lib/ctrl-exec/ctrl-exec-self-upgrade
                                    self-upgrade, agent .deb only (not enabled by default)
@@ -772,6 +774,13 @@ set `strict` once self-check shows no warnings. It applies whatever the
 script's profile. `install`
 sets owner, group and mode in one step and does not depend on your umask; see
 SECURITY.md, "Script ownership", and TROUBLESHOOTING.md, "script not permitted".
+
+An application that shares the host can add its own scripts and profiles
+without editing `scripts.conf` or `agent.conf`: put them in a file of its own,
+for example `/etc/ctrl-exec-agent/scripts.d/myapp.conf` (script entries, the
+`scripts.conf` syntax) and `/etc/ctrl-exec-agent/profiles.d/myapp.conf`
+(`[profile NAME]` sections), and remove the file to take them away. A name
+defined in two files is refused; see REFERENCE.md, "Configuration directories".
 
 ### 4. Pairing
 

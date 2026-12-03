@@ -9,6 +9,7 @@ release commit) it lands at, not a date. Bullets mark what was **added**,
 
 Upgrading from 0.14.18: nothing to do.
 
+- **Added** an agent reads each application's script entries and profiles from a file of its own: `/etc/ctrl-exec-agent/scripts.d/*.conf` (the `scripts.conf` syntax) and `/etc/ctrl-exec-agent/profiles.d/*.conf` (`[profile NAME]` sections only), read after the main files in file-name order. A script or profile name defined twice is a configuration error naming both files: the agent does not start, and a reload is refused with the running configuration kept. A file added to, changed in or removed from either directory is picked up without a reload command. `ced audit` shows the file each script came from, and `doctor` and `self-check` list each file and what it adds. Both directories are optional and created empty by the packages (kept by OpenWrt `sysupgrade`); an agent without them behaves as before. (T-137)
 - **Fixed** the OpenWrt agent package installed into a firmware image with the ImageBuilder left the image without `agent.conf`, `scripts.conf`, the state directory on flash, the scripts directory and `/etc/ctrl-exec-upgrade`, so the agent would not start; the image now sets these up at first boot, with the same files, modes and owners as an install on a running router (`.ipk` and `.apk`). Installing the package on a running router is unchanged. (T-136)
 
 ## 0.14.18 — upgrading an OpenWrt agent through ctrl-exec

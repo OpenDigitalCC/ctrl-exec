@@ -122,6 +122,26 @@ subtest 'a line pasted with non-breaking spaces just works' => sub {
         'once per load, not per run';
 };
 
+# T-137: scripts.d and profiles.d are watched and read by both sides: a script
+# file naming a profile that only a profiles.d file defines, added before and
+# after it.
+subtest 'a file added to scripts.d and one to profiles.d: used by the next run' => sub {
+    scripts("ctx = $d/s/ctx.sh\n");
+    mkdir "$d/scripts.d" or die; mkdir "$d/profiles.d" or die;
+    write_file("$d/scripts.d/app.conf", "late = $d/s/added.sh profile=late\n");
+    my $r = run_script('late');
+    is $r->{exit}, -1, 'the profile is not defined yet: the entry is refused';
+    like $r->{error} // '', qr/profile 'late' is not defined/, 'with the reason';
+    write_file("$d/profiles.d/app.conf", "[profile late]\n");
+    $r = run_script('late');
+    is $r->{exit}, 0, 'the profile file arrives: the script runs, the executor included' or diag explain $r;
+    unlink "$d/scripts.d/app.conf";
+    $r = run_script('late');
+    is $r->{exit}, -1, 'the file removed: refused again';
+    unlink "$d/profiles.d/app.conf";
+    is run_script('ctx')->{exit}, 0, 'the main file is untouched throughout';
+};
+
 subtest 'SIGHUP still reloads' => sub {
     my $from = $rig->log_len;
     $rig->hup;

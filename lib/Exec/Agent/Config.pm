@@ -7,9 +7,11 @@ no warnings qw(experimental::signatures);
 use Carp qw(croak);
 use Cwd  qw(abs_path);
 use Fcntl qw();
+use Scalar::Util qw();
 use Exec::Log qw();
 use Exec::RateLimit qw();
 use Exec::Agent::AgentPairing qw();
+use Exec::Agent::ConfError qw();
 
 
 # Return the first of the given paths that cannot be read because of a
@@ -48,6 +50,103 @@ use constant {
 use constant DEFAULT_SCRIPT_PATH => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 use constant SCRIPT_PATH_MAX     => VALLEN - length('PATH=') - 1;
 
+# ---- configuration directories (T-137) ---------------------------------------
+#
+# profiles.d/*.conf (next to agent.conf) holds [profile NAME] sections only;
+# scripts.d/*.conf (next to scripts.conf) holds script entries in the
+# scripts.conf syntax. Each application keeps its own file in each, added,
+# replaced and removed without touching another's. Read after the main file,
+# in byte order of file name. Both directories are optional.
+#
+# A name defined twice (the main file and a directory file, or two directory
+# files) is a ConfError, never a silent override: the agent does not start,
+# and a reload is refused with the running configuration kept. The same error
+# class reports any other problem that makes a directory unusable, so a caller
+# can tell it from a scripts.conf that merely cannot be read.
+sub _conf_error ($msg) { die Exec::Agent::ConfError->new($msg) }
+
+# True when $err (a caught $@) is a directory configuration error.
+sub is_conf_error ($err) {
+    return Scalar::Util::blessed($err) && $err->isa('Exec::Agent::ConfError') ? 1 : 0;
+}
+
+# The names a directory file may have: matched as a whole name, so editor
+# backups, .dpkg-* and .apk-new leftovers and dotfiles never match.
+use constant CONF_D_NAME => qr/\A[A-Za-z0-9][A-Za-z0-9._-]*\.conf\z/;
+
+# The directories beside the main files, derived from their paths so a test or
+# a non-default install finds them without a setting.
+sub profiles_dir_for ($config_path) {
+    require File::Basename;
+    return File::Basename::dirname($config_path) . '/profiles.d';
+}
+
+sub scripts_dir_for ($allowlist_path) {
+    require File::Basename;
+    return File::Basename::dirname($allowlist_path) . '/scripts.d';
+}
+
+# What is in a configuration directory:
+#   { dir, present, files => [ full paths, byte order ],
+#     ignored => [ { name, why } ... ], problems => [ text ... ] }
+# present is false for a directory that does not exist (not an error). A
+# directory that exists but cannot be read is a ConfError. problems are the
+# ownership-rule breaks of the directory and of each file (conf_node_problem).
+sub conf_dir_state ($dir) {
+    my %s = (dir => $dir, present => 0, files => [], ignored => [], problems => []);
+    return \%s unless -e $dir || -l $dir;
+    opendir(my $dh, $dir)
+        or _conf_error("Cannot read directory '$dir': $!");
+    $s{present} = 1;
+    my @names = sort { $a cmp $b } grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    if (defined(my $p = conf_node_problem($dir, 'dir'))) { push @{ $s{problems} }, $p }
+    for my $n (@names) {
+        my $full = "$dir/$n";
+        if ($n !~ CONF_D_NAME) {
+            push @{ $s{ignored} }, { name => $n, why => 'the name is not NAME.conf'
+                . ' (letters, digits, dot, underscore, hyphen; not starting with a dot)' };
+            next;
+        }
+        my @st = lstat $full;
+        unless (@st) {
+            push @{ $s{ignored} }, { name => $n, why => "cannot be examined: $!" };
+            next;
+        }
+        if    (Fcntl::S_ISLNK($st[2])) { push @{ $s{ignored} }, { name => $n, why => 'a symbolic link' }; next }
+        elsif (Fcntl::S_ISDIR($st[2])) { push @{ $s{ignored} }, { name => $n, why => 'a subdirectory' };   next }
+        elsif (!Fcntl::S_ISREG($st[2])) { push @{ $s{ignored} }, { name => $n, why => 'not a regular file' }; next }
+        push @{ $s{files} }, $full;
+        if (defined(my $p = conf_node_problem($full, 'file'))) { push @{ $s{problems} }, $p }
+    }
+    return \%s;
+}
+
+# The reason a configuration directory, or a file in one, breaks the ownership
+# rule (the one script ownership applies, T-045: owned by root, not group- or
+# world-writable), or undef when it passes. The directories and files hold
+# root's policy: the executor, which runs as root, reads them.
+sub conf_node_problem ($path, $want) {
+    my @st = lstat $path or return;
+    return _owner_node_problem($path, \@st, $want, {});
+}
+
+# What to do with the problems conf_dir_state found, by script_ownership: with
+# 'strict' they are a ConfError (nothing from the directory is read); with
+# 'warn' (the default) they are logged and the directory is read as it is.
+sub _conf_dir_policy ($state, $ownership) {
+    return unless @{ $state->{problems} };
+    if (($ownership // 'warn') eq 'strict') {
+        _conf_error("$state->{problems}[0] (script_ownership = strict)");
+    }
+    for my $p (@{ $state->{problems} }) {
+        Exec::Log::log_action('WARNING', {
+            ACTION => 'config-dir-ownership',
+            REASON => "$p; read anyway (script_ownership = warn)",
+        });
+    }
+}
+
 # Pasted non-ASCII spaces (T-059): U+00A0, U+2000-U+200A (U+2007 among them)
 # and U+202F, UTF-8 encoded, each become one ASCII space before a scripts.conf
 # or agent.conf line is parsed, so a line copied from a terminal or chat UI
@@ -82,6 +181,7 @@ sub load_config ($path = undef) {
     my $section = '';      # current section name; '' means top-level
     my $cur_profile;       # name of the [profile <name>] currently being read
     my $spaced = 0;        # lines with pasted non-ASCII spaces
+    my %defined;           # profile name -> [ file, line ] of its first section (T-137)
 
     while (my $line = <$fh>) {
         chomp $line;
@@ -105,6 +205,7 @@ sub load_config ($path = undef) {
                 $section     = 'profile';
                 $cur_profile = $sub;
                 $config{profiles}{$sub} //= {};
+                $defined{$sub} //= [ $path, $. ];
                 croak "Too many profiles in '$path' (max " . MAX_PROFILES . ")"
                     if keys %{ $config{profiles} } > MAX_PROFILES;
             }
@@ -140,9 +241,82 @@ sub load_config ($path = undef) {
     }
     close $fh;
 
+    _read_profiles_dir(\%config, $path, \%defined);
     _validate_config(\%config, $path);
     _log_ascii_spaces($path, $spaced);
     return \%config;
+}
+
+# The profile keys a profiles.d file may set (the keys of a [profile] section
+# in agent.conf). Anything else in such a file is a config error: the directory
+# holds profiles and nothing else.
+use constant PROFILE_KEYS => { map { $_ => 1 } qw(run_as caps writable no_new_privileges) };
+
+# Add the profiles of profiles.d/*.conf (beside agent.conf) to the config being
+# loaded, after the main file, in byte order of file name (T-137). %$defined
+# says where each profile was first defined; a name met again in another file is
+# a ConfError naming both files and their lines. The values stay raw, as for the
+# main file; _validate_config normalises them all.
+sub _read_profiles_dir ($config, $path, $defined) {
+    # Where each profile came from, for doctor and the audit. Set here, not as
+    # the sections are read, so a 'source' key in the file cannot overwrite it.
+    $config->{profiles}{$_}{source} = $path for keys %$defined;
+    my $dir   = profiles_dir_for($path);
+    my $state = conf_dir_state($dir);
+    return unless $state->{present};
+    # The ownership policy (script_ownership) is read from agent.conf itself.
+    my $own = $config->{script_ownership} // 'warn';
+    _conf_error("Invalid script_ownership '$own' in '$path' (expected warn or strict)")
+        unless $own =~ /\A(?:warn|strict)\z/;
+    _conf_dir_policy($state, $own);
+
+    for my $file (@{ $state->{files} }) {
+        open my $fh, '<', $file
+            or _conf_error("Cannot open '$file': $!");
+        my ($cur, $spaced);
+        while (my $line = <$fh>) {
+            chomp $line;
+            _conf_error("Malformed config line in '$file' line $.: contains a NUL byte")
+                if index($line, "\0") >= 0;
+            $spaced++ if _ascii_spaces(\$line);
+            next if $line =~ /^\s*#/ || $line =~ /^\s*$/;
+            if ($line =~ /^\s*\[\s*(\w+)(?:\s+([\w.-]+))?\s*\]\s*$/) {
+                my ($sect, $sub) = (lc $1, $2);
+                _conf_error("'$file' line $.: only [profile NAME] sections are allowed in"
+                    . " profiles.d (found [$sect])") unless $sect eq 'profile';
+                _conf_error("Profile section needs a name ([profile <name>]) in '$file' line $.")
+                    unless defined $sub && length $sub;
+                _conf_error("Profile name too long in '$file' line $.: $sub")
+                    if length $sub >= NAMELEN;
+                if (my $d = $defined->{$sub}) {
+                    _conf_error("Profile '$sub' is defined twice: in '$d->[0]' line $d->[1]"
+                        . " and in '$file' line $.")
+                        if $d->[0] ne $file;
+                }
+                else {
+                    $defined->{$sub} = [ $file, $. ];
+                    $config->{profiles}{$sub} = { source => $file };
+                    _conf_error("Too many profiles in '$file' (max " . MAX_PROFILES . ")")
+                        if keys %{ $config->{profiles} } > MAX_PROFILES;
+                }
+                $cur = $sub;
+            }
+            elsif ($line =~ /^\s*(\w+[\w-]*)\s*=\s*(.+?)\s*$/) {
+                my ($k, $v) = ($1, $2);
+                _conf_error("'$file' line $.: '$k' is not allowed outside a [profile NAME]"
+                    . " section; profiles.d holds profiles only") unless defined $cur;
+                _conf_error("'$file' line $.: '$k' is not a profile setting"
+                    . " (profiles.d holds profiles only: run_as, caps, writable, no_new_privileges)")
+                    unless PROFILE_KEYS->{$k};
+                $config->{profiles}{$cur}{$k} = $v;
+            }
+            else {
+                _conf_error("Malformed config line in '$file' line $.: $line");
+            }
+        }
+        close $fh;
+        _log_ascii_spaces($file, $spaced);
+    }
 }
 
 sub _validate_config ($config, $path) {
@@ -390,6 +564,10 @@ sub load_allowlist ($path = undef, $script_dirs = undef, $ownership = 'warn') {
 # 'strict'. With 'warn' (T-054, the default) it stays allowlisted and its entry
 # carries the reason as ownership_warning, which log_ownership_warnings logs
 # and self-check shows.
+#
+# A third value, { script_name => line number of its first definition }, covers
+# every name the file defines, skipped or not (T-137: the duplicate check).
+# Each entry carries 'source', the file it was read from.
 sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn') {
     $path      //= '/etc/ctrl-exec-agent/scripts.conf';
     $ownership //= 'warn';
@@ -397,7 +575,7 @@ sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn
     open my $fh, '<', $path
         or croak "Cannot open allowlist '$path': $!";
 
-    my (%allowlist, %skipped);
+    my (%allowlist, %skipped, %first_line);
     my $spaced = 0;        # lines with pasted non-ASCII spaces
     while (my $line = <$fh>) {
         chomp $line;
@@ -410,6 +588,7 @@ sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn
         next if $line =~ /^\s*$/;
         if ($line =~ /^\s*([\w-]+)\s*=\s*(.+?)\s*$/) {
             my ($name, $rest) = ($1, $2);
+            $first_line{$name} //= $.;      # where the name is first defined (T-137)
 
             # The value is the absolute script path plus optional, order-
             # independent key=value annotations (profile=, future schema=/
@@ -516,6 +695,7 @@ sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn
             warn "Allowlist: '$name' - $owner_why; running anyway (script_ownership = warn)\n"
                 if defined $owner_why;
             $allowlist{$name} = {
+                source  => $path,
                 path    => $script_path,
                 profile => ($annot{profile} // 'default'),
                 input   => $input_mode,
@@ -532,7 +712,7 @@ sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn
     close $fh;
     _log_ascii_spaces($path, $spaced);
 
-    return (\%allowlist, \%skipped);
+    return (\%allowlist, \%skipped, \%first_line);
 }
 
 # Skip the entries whose profile agent.conf does not define (T-059): each is
@@ -559,10 +739,45 @@ sub skip_undefined_profiles ($allowlist, $skipped, $config) {
 # naming a profile agent.conf lacks are skipped. Dies only when the file
 # cannot be read. Used at start-up, on every reload and by self-check.
 sub load_scripts ($path, $config) {
-    my ($allowlist, $skipped) = load_allowlist_full($path, $config->{script_dirs},
-                                                    $config->{script_ownership});
+    my ($allowlist, $skipped, $lines) = load_allowlist_full($path, $config->{script_dirs},
+                                                            $config->{script_ownership});
+    _read_scripts_dir($path, $config, $allowlist, $skipped, $lines);
     skip_undefined_profiles($allowlist, $skipped, $config);
     return ($allowlist, $skipped);
+}
+
+# Add the entries of scripts.d/*.conf (beside scripts.conf) to the allowlist
+# just read from the main file, after it and in byte order of file name (T-137).
+# Same syntax and the same per-entry rules as scripts.conf. A name defined in
+# two files is a ConfError naming both (never an override); a directory or file
+# that cannot be read is one too, and so is an ownership break under
+# script_ownership = strict. A name repeated inside one file keeps scripts.conf's
+# rule (the last valid entry wins).
+sub _read_scripts_dir ($path, $config, $allowlist, $skipped, $lines) {
+    my $dir   = scripts_dir_for($path);
+    my $state = conf_dir_state($dir);
+    return unless $state->{present};
+    _conf_dir_policy($state, $config->{script_ownership});
+
+    my %where = map { $_ => [ $path, $lines->{$_} ] } keys %$lines;
+    for my $file (@{ $state->{files} }) {
+        my ($al, $sk, $ln) = eval {
+            load_allowlist_full($file, $config->{script_dirs}, $config->{script_ownership});
+        };
+        unless ($al) {
+            my $e = $@; $e =~ s/ at \S+ line \d+\.?\s*$//; $e =~ s/\s+\z//;
+            _conf_error($e);
+        }
+        for my $name (sort { $ln->{$a} <=> $ln->{$b} } keys %$ln) {
+            if (my $w = $where{$name}) {
+                _conf_error("Script '$name' is defined twice: in '$w->[0]' line $w->[1]"
+                    . " and in '$file' line $ln->{$name}");
+            }
+            $where{$name} = [ $file, $ln->{$name} ];
+        }
+        %$allowlist = (%$allowlist, %$al);
+        %$skipped   = (%$skipped,   %$sk);
+    }
 }
 
 # Why an 'input=' value in scripts.conf is not usable, or undef when it is:
@@ -1023,13 +1238,19 @@ use constant RESTART_ONLY_KEYS => qw(port bind cert key ca);
 # does not define is skipped with that reason (T-059; it used to fail the whole
 # reload). A scripts.conf that cannot be read does not by itself block the
 # reload: the previous allowlist stays, held to the new profiles, and the plan
-# says so in notes. Restart-only settings that changed keep their running value
-# in the returned config and add a note.
+# says so in notes. A name defined twice across scripts.conf and scripts.d, or
+# agent.conf and profiles.d, or any other problem with those directories
+# (T-137), always dies: nothing is applied and the old configuration stays.
+# Restart-only settings that changed keep their running value in the returned
+# config and add a note.
 sub reload_plan ($config_path, $allowlist_path, $old_config, $old_allowlist, $old_skipped = undef) {
     my $config = load_config($config_path);   # dies on parse/validation error
     my @notes;
 
     my ($allowlist, $skipped) = eval { load_scripts($allowlist_path, $config) };
+    # A problem in scripts.d (a name defined twice, an unreadable directory or
+    # file, T-137) refuses the whole reload: the running configuration stays.
+    if (!$allowlist) { my $e = $@; die $e if is_conf_error($e) }
     unless ($allowlist) {
         my $err = $@ || 'unknown error'; chomp $err;
         push @notes, "allowlist reload failed, keeping the previous allowlist: $err";

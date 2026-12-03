@@ -793,6 +793,17 @@ install_agent() {
     chmod 750 "$AGENT_CONF_DIR"
     chown root:"$AGENT_GROUP" "$AGENT_CONF_DIR"
 
+    # One file per application (T-137): empty, with the config directory's mode
+    # and owner; a directory already there is left alone.
+    local d
+    for d in profiles.d scripts.d; do
+        if [[ ! -d "$AGENT_CONF_DIR/$d" ]]; then
+            mkdir -p "$AGENT_CONF_DIR/$d"
+            chmod 750 "$AGENT_CONF_DIR/$d"
+            chown root:"$AGENT_GROUP" "$AGENT_CONF_DIR/$d"
+        fi
+    done
+
     if [[ ! -f "$AGENT_CONF_DIR/agent.conf" ]]; then
         safe_install 640 "$SOURCE_DIR/etc/agent.conf.example" "$AGENT_CONF_DIR/agent.conf"
         chown root:"$AGENT_GROUP" "$AGENT_CONF_DIR/agent.conf"

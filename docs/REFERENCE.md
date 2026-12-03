@@ -412,9 +412,9 @@ With no host, every registered agent is audited. The text output is one line
 per host and script:
 
 ```
-HOST        SCRIPT       USER    CAPS       WRITABLE  NNP  INPUT    OUTPUT
-agent-01    backup-db    nobody  -          any       yes  context  stored
-agent-01    deploy-cert  root    CAP_CHOWN  /etc/ssl  no   context  stored
+HOST        SCRIPT       USER    CAPS       WRITABLE  NNP  INPUT    OUTPUT  FILE
+agent-01    backup-db    nobody  -          any       yes  context  stored  /etc/ctrl-exec-agent/scripts.conf
+agent-01    deploy-cert  root    CAP_CHOWN  /etc/ssl  no   context  stored  /etc/ctrl-exec-agent/scripts.d/certs.conf
 agent-01    stray        DENY not-in-script-dirs
 agent-02    (unsupported: the agent has no /audit endpoint (older than 0.14.13))
 ```
@@ -439,6 +439,11 @@ and the entries that keep capabilities as another user.
 
 `NNP`
 : `no_new_privileges`; `-` without the executor.
+
+`FILE`
+: The file the entry came from: `scripts.conf`, or a file in `scripts.d`
+  (`defined_in` in `--json`; `-` from an agent older than 0.14.19, which does
+  not report it).
 
 `DENY <reason>`
 : The executor will refuse the script, with its reason: `not-in-script-dirs`,
@@ -1717,6 +1722,80 @@ untyped. The agent never executes or interprets the sidecar; it only advertises
 it. See `docs/SCHEMA-SIDECAR.md` for the full format, the version-identity
 rule, and the cross-host version-collision behaviour.
 
+### Configuration directories (`profiles.d`, `scripts.d`)
+
+A machine that several applications share can give each application a file of
+its own, added, replaced and removed without touching another's, instead of
+everyone editing `agent.conf` and `scripts.conf`.
+
+`/etc/ctrl-exec-agent/scripts.d/*.conf`
+: Script entries, in the `scripts.conf` syntax (`name = /path [profile=...]
+  [input=...] [output=...] [dispatchers=...]`), with the same rules for each
+  entry.
+
+`/etc/ctrl-exec-agent/profiles.d/*.conf`
+: `[profile NAME]` sections only, with the keys of a profile in `agent.conf`
+  (`run_as`, `caps`, `writable`, `no_new_privileges`). Any other section, any
+  other `agent.conf` key, or a key outside a `[profile]` section is a
+  configuration error naming the file and line.
+
+Both directories are optional: absent or empty, the agent reads exactly what it
+reads without them. They sit beside the main files (in the directory of
+`agent.conf` and of `scripts.conf`, so `--config` and `--allowlist` in another
+directory find theirs there). The packages create both, empty, with the mode and
+owner of the config directory (750 `root:ctrl-exec-agent`; on OpenWrt they are
+under `/etc/ctrl-exec-agent/`, which `sysupgrade` keeps).
+
+Read order
+: The main file first, then the files of the directory in byte order of file
+  name (`10-app.conf` before `2-app.conf`, `B.conf` before `a.conf`). A script
+  in any file may name a profile from any `profiles.d` file or from
+  `agent.conf`.
+
+Names that count
+: Only a regular file named `NAME.conf`, matching
+  `^[A-Za-z0-9][A-Za-z0-9._-]*\.conf$`. Everything else is ignored: editor
+  backups (`app.conf~`, `app.conf.bak`), package leftovers (`.dpkg-old`,
+  `.dpkg-dist`, `.apk-new`), dotfiles, symbolic links and subdirectories.
+  `doctor` and `self-check` list each ignored entry with the reason.
+
+A name defined twice
+: A script name or a profile name defined in two files (the main file and a
+  directory file, or any two directory files) is a configuration error naming
+  both files and the lines. Nothing is overridden silently. At start the agent
+  does not start (exit 78, as for any configuration error). On a reload (SIGHUP,
+  or the automatic reload below) the reload is refused, the running
+  configuration stays in force, and the reason is logged (`ACTION=reload-fail`).
+  The executor refuses a script defined twice and reports a profile defined
+  twice as a configuration error, so it never picks one. A name repeated inside
+  one file keeps the rule of the main files (the last valid entry wins). A
+  `scripts.conf` that cannot be read, and an entry naming an undefined profile,
+  keep their behaviour: the first keeps the previous allowlist on a reload, the
+  second skips only that entry.
+
+Ownership and modes
+: The directories and each file in them follow the rule scripts follow, under
+  the same `script_ownership` setting: owned by root, not group- or
+  world-writable. With `warn` (the default) a file or directory that breaks it
+  is read and the reason is logged (`ACTION=config-dir-ownership`) and shown by
+  `doctor`; with `strict` it is a configuration error and nothing from that
+  directory is read. The executor applies the same rule under `strict`. The
+  main files are not checked by the agent (the packages install them 640
+  `root:ctrl-exec-agent`); files for these directories should be 640
+  `root:ctrl-exec-agent`.
+
+Reload
+: The agent notices a file added to, changed in or removed from either
+  directory at the next connection, as it does an edit of the main files (see
+  `serve`), and reloads; the executor reads both directories afresh. An
+  application's file can therefore be replaced or removed with no reload
+  command, and a reload (or SIGHUP) applies it at once. Replacing one file
+  leaves every other file's scripts and profiles as they were.
+
+`ced audit` shows the file each script entry came from (`FILE`; `defined_in`
+in `--json`), `self-check` and `doctor` list each file and the scripts and
+profiles it contributes.
+
 ---
 
 ## ctrl-exec-agent
@@ -1774,7 +1853,9 @@ connection with the new files. The executor reads both files afresh for every
 run, so the agent and the executor always act on the same files and no reload
 command is needed after an edit. The check is two `stat` calls per connection;
 the reload happens in the serve loop's parent, so every later connection sees
-it. SIGHUP still reloads on demand (`REASON=signal`), together with the
+it. A file added to, changed in or removed from `profiles.d` or `scripts.d`
+(see *Configuration directories*) is noticed the same way. SIGHUP still
+reloads on demand (`REASON=signal`), together with the
 revocation list and the trusted-dispatcher map (which are reloaded with every
 reload, but a change to them alone is picked up only on SIGHUP):
 
@@ -1795,7 +1876,9 @@ has started the agent's code is restarted rather than taken for a clean stop.
 `agent.conf` is parsed into a new configuration first and swapped in only if it
 parses. If it does not, the previous `agent.conf` and allowlist stay in force
 and the reason is logged once (`ACTION=reload-fail`) - a reload never leaves
-the agent serving a half-applied or fail-open configuration. A `scripts.conf`
+the agent serving a half-applied or fail-open configuration. A script or
+profile name defined twice across the main files and the files of `scripts.d`
+and `profiles.d` refuses the reload in the same way, with both files named. A `scripts.conf`
 entry naming a profile `agent.conf` does not define skips only that script
 (`script not permitted: profile '<name>' is not defined in agent.conf`); the
 rest loads. On a successful reload `allowed_ips`,
@@ -2497,6 +2580,8 @@ ctrl-exec-agent self-check
 Checks performed:
 
 - `agent.conf` parses without error and required keys are present
+- `profiles.d` and `scripts.d`, when present: each file, the profiles and
+  scripts it adds, and each ignored entry; a name defined twice is an error
 - `scripts.conf` allowlist loads and all listed scripts are executable;
   entries that were skipped (path outside `script_dirs`, relative, two paths,
   over-long, and with `script_ownership = strict` the ownership rule) are
@@ -2603,6 +2688,7 @@ Checks (the `check` id in `--json` in brackets):
 |---|---|
 | `agent.conf` | cannot be loaded, so the agent does not start (problem, `agent-conf`) |
 | `scripts.conf` | cannot be read (problem, `scripts-conf`); an entry skipped, with the reason and its fix (problem, `script-skipped`); a script missing or not executable (problem, `script-missing`, `script-not-executable`); the ownership rule broken under `script_ownership = warn` - the script runs, `strict` would refuse it - one note per reason naming the scripts (note, `script-ownership`); an unknown option (note, `script-unknown-option`); a `dispatchers=` id no paired dispatcher has (note, `script-unknown-dispatcher`) |
+| `profiles.d`, `scripts.d` | each file and the profiles or scripts it adds (note, `profiles.d-file`, `scripts.d-file`); each ignored entry with the reason (note, `profiles.d-ignored`, `scripts.d-ignored`); a name defined twice, or an unreadable file, so the agent does not start (problem, `scripts-d`; for a profile, `agent-conf`); a directory or file that breaks the ownership rule (note, `profiles.d-ownership`, `scripts.d-ownership`) |
 | `script_path` | an invalid value, so scripts run with the default `PATH` (problem, `script-path`); an entry that does not exist, or whose directory (symlinks resolved) is not root-owned or is group- or world-writable (note, `script-path-entry`) |
 | Profiles and executor | a script declares a profile while `executor_socket` is unset, so it is not applied (problem, `profiles-not-applied`); `executor_socket` set but the executor not answering, so every run fails (problem, `executor`) |
 | Pairing | not paired (note, `not-paired`); the agent certificate expired (problem, `agent-cert-expired`); the agent not running (note, `agent-not-running`) |

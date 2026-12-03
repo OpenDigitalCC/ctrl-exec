@@ -102,11 +102,43 @@ sub checks (%o) {
         return \@f;
     }
 
+    push @f, _conf_dir_checks(Exec::Agent::Config::profiles_dir_for($conf_path), 'profiles.d', 'profile',
+        sub ($file) { sort grep { ($config->{profiles}{$_}{source} // '') eq $file }
+                           keys %{ $config->{profiles} // {} } });
     push @f, _script_checks($config, $conf_path, $allow_path);
     push @f, _script_path_checks($config, $conf_path);
     push @f, _executor_checks($config, $conf_path);
     push @f, _cert_and_trust_checks($config, %o);
     return \@f;
+}
+
+# What a configuration directory (scripts.d, profiles.d: T-137) holds, as notes:
+# each file and the names it contributes (what is in force), each ignored entry
+# with the reason, and each ownership-rule break with the command that fixes it.
+# $names->($file) gives the names a file contributes.
+sub _conf_dir_checks ($dir, $label, $kind, $names) {
+    my $state = eval { Exec::Agent::Config::conf_dir_state($dir) };
+    return Exec::Doctor::problem("$label-unreadable", "Cannot read $dir: " . _err($@) . '.',
+                                 'sudo ctrl-exec-agent doctor') unless $state;
+    return () unless $state->{present};
+    my @f;
+    for my $file (@{ $state->{files} }) {
+        my @n = $names->($file);
+        push @f, Exec::Doctor::note("$label-file", "$file adds " . (@n
+            ? scalar(@n) . " $kind(s): " . join(', ', @n) : "no $kind"
+            . ' (no entries, or none that load)') . '.', '');
+    }
+    for my $i (@{ $state->{ignored} }) {
+        push @f, Exec::Doctor::note("$label-ignored", "$dir/$i->{name} is ignored: $i->{why}.",
+            "remove it, or rename it NAME.conf if it is meant to be read: sudo mv " . _q("$dir/$i->{name}"));
+    }
+    for my $p (@{ $state->{problems} }) {
+        my $fix = ownership_fix($p);
+        push @f, Exec::Doctor::note("$label-ownership", "$p: $dir is read by root's executor, so"
+            . ' anyone who can write there can change what it runs (script_ownership = strict'
+            . ' refuses it).', $fix);
+    }
+    return @f;
 }
 
 sub _script_checks ($config, $conf_path, $allow_path) {
@@ -124,9 +156,19 @@ sub _script_checks ($config, $conf_path, $allow_path) {
         eval { Exec::Agent::Config::load_scripts($allow_path, $config) };
     };
     unless ($allowlist) {
+        # A problem in scripts.d (a name defined twice, an unreadable file: T-137).
+        if (Exec::Agent::Config::is_conf_error($@)) {
+            return $P->('scripts-d', 'The scripts directory cannot be loaded, so the agent does not start'
+                        . ' (and a reload is refused, keeping the running configuration): ' . _err($@) . '.',
+                        'correct the files named above (in ' . _q(Exec::Agent::Config::scripts_dir_for($allow_path))
+                        . ' or ' . _q($allow_path) . '), then: sudo ctrl-exec-agent self-check');
+        }
         return $P->('scripts-conf', 'scripts.conf cannot be read, so the agent does not start: '
                     . _err($@) . '.', 'sudoedit ' . _q($allow_path));
     }
+
+    push @f, _conf_dir_checks(Exec::Agent::Config::scripts_dir_for($allow_path), 'scripts.d', 'script',
+        sub ($file) { sort grep { ($allowlist->{$_}{source} // '') eq $file } keys %$allowlist });
 
     for my $name (sort keys %$skipped) {
         push @f, $P->('script-skipped', "scripts.conf entry '$name' is skipped and does not run: "

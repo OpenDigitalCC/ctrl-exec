@@ -18,6 +18,17 @@ case "$1" in
         chmod 750 /etc/ctrl-exec-agent
         chown root:ctrl-exec-agent /etc/ctrl-exec-agent
 
+        # One file per application (T-137): profiles.d for [profile] sections,
+        # scripts.d for script entries. Empty, like the config directory
+        # (750 root:ctrl-exec-agent); a directory already there is left alone.
+        for d in profiles.d scripts.d; do
+            if [ ! -d "/etc/ctrl-exec-agent/$d" ]; then
+                mkdir -p "/etc/ctrl-exec-agent/$d"
+                chmod 750 "/etc/ctrl-exec-agent/$d"
+                chown root:ctrl-exec-agent "/etc/ctrl-exec-agent/$d"
+            fi
+        done
+
         # Seed configs on first install only; never overwrite operator edits.
         if [ ! -f /etc/ctrl-exec-agent/agent.conf ]; then
             cp /usr/share/ctrl-exec/examples/agent.conf.example \

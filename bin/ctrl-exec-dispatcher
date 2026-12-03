@@ -662,9 +662,9 @@ sub mode_audit ($opts, @hosts) {
 # entries. A denied script shows DENY and the executor's reason.
 sub _format_audit ($results, $s) {
     my $list = sub ($v) { ref $v eq 'ARRAY' ? (@$v ? join(',', @$v) : '-') : ($v // '-') };
-    printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %s\n",
-        'HOST', 'SCRIPT', 'USER', 'CAPS', 'WRITABLE', 'NNP', 'INPUT', 'OUTPUT';
-    printf "%s\n", '-' x 132;
+    printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %-8s  %s\n",
+        'HOST', 'SCRIPT', 'USER', 'CAPS', 'WRITABLE', 'NNP', 'INPUT', 'OUTPUT', 'FILE';
+    printf "%s\n", '-' x 160;
     for my $r (@$results) {
         my $host = $r->{host} // '?';
         if (($r->{status} // '') ne 'ok') {
@@ -675,17 +675,18 @@ sub _format_audit ($results, $s) {
         printf "%-24s  (no scripts this dispatcher may run)\n", $host unless @scripts;
         for my $e (@scripts) {
             if (($e->{decision} // '') ne 'allow') {
-                printf "%-24s  %-20s  %s %s\n", $host, $e->{name} // '?',
-                    uc($e->{decision} // 'unknown'), $e->{reason} // '';
+                printf "%-24s  %-20s  %s %s%s\n", $host, $e->{name} // '?',
+                    uc($e->{decision} // 'unknown'), $e->{reason} // '',
+                    (defined $e->{defined_in} ? "  [$e->{defined_in}]" : '');
                 next;
             }
-            printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %s\n",
+            printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %-8s  %s\n",
                 $host, $e->{name} // '?', $e->{user} // '?',
                 $list->($e->{caps}),
                 (ref $e->{writable} eq 'ARRAY' && @{ $e->{writable} }
                     ? join(':', @{ $e->{writable} }) : 'any'),
                 (!defined $e->{nnp} ? '-' : $e->{nnp} ? 'yes' : 'no'),
-                $e->{input} // '?', $e->{output} // '?';
+                $e->{input} // '?', $e->{output} // '?', $e->{defined_in} // '-';
         }
     }
 

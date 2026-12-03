@@ -96,6 +96,8 @@ typedef struct {
     int  ncaps;
     char writable[MAX_WRITABLE][VALLEN];
     int  nwritable;
+    int  src;                      /* 0 = agent.conf, n = the nth profiles.d file
+                                      (T-137): a name in two sources is an error */
 } profile_t;
 
 typedef struct {
@@ -363,6 +365,86 @@ static int script_path_problem(const char *v, char *why, size_t n) {
     return 0;
 }
 
+/* ---- configuration directories (T-137) ---------------------------------- */
+/* profiles.d (beside agent.conf) and scripts.d (beside scripts.conf): NAME.conf
+ * files, read after the main file in byte order of name. Mirrors
+ * Exec::Agent::Config (conf_dir_state, _read_profiles_dir, _read_scripts_dir). */
+#define MAX_CONF_D 256
+
+static int conf_d_name_ok(const char *n);
+static int conf_d_list(const char *dir, char (*out)[VALLEN], int *count);
+static void conf_d_dir(const char *main_path, const char *sub, char *out, size_t n);
+static int conf_d_trust(const char *dir, char (*files)[VALLEN], int n, char *why, size_t wl);
+
+/* One profiles.d file: [profile NAME] sections and their settings only. Any
+ * other section or key, or a name another source also defines, is an error. */
+static int parse_profiles_file(const char *path, config_t *c, int src) {
+    FILE *f = fopen(path, "re");
+    if (!f) { fprintf(stderr, "Cannot open config '%s'\n", path); return -1; }
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t len;
+    profile_t *cur = NULL;
+    int rc = 0;
+    while ((len = getline(&line, &cap, f)) != -1) {
+        if (len && line[len - 1] == '\n') line[--len] = '\0';
+        if ((size_t)len != strlen(line)) {
+            fprintf(stderr, "Malformed config line in '%s': contains a NUL byte\n", path);
+            rc = -1; break;
+        }
+        ascii_spaces(line);
+        char *s = line;
+        while (isspace((unsigned char)*s)) s++;
+        if (!*s || *s == '#') continue;
+        if (*s == '[') {
+            char *sect = NULL, *sub = NULL;
+            if (!parse_header(trim(s), &sect, &sub)) {
+                fprintf(stderr, "Malformed config line in '%s': %s\n", path, line);
+                rc = -1; break;
+            }
+            if (strcasecmp(sect, "profile") != 0) {
+                fprintf(stderr, "'%s': only [profile NAME] sections are allowed in profiles.d (found [%s])\n",
+                        path, sect);
+                rc = -1; break;
+            }
+            if (!sub || !*sub) {
+                fprintf(stderr, "Profile section needs a name ([profile <name>]) in '%s'\n", path);
+                rc = -1; break;
+            }
+            profile_t *p = find_profile(c, sub);
+            if (p) {
+                if (p->src != src) {
+                    fprintf(stderr, "Profile '%s' is defined twice (also in '%s')\n", sub, path);
+                    rc = -1; break;
+                }
+            } else {
+                p = intern_profile(c, sub);
+                if (!p) {
+                    fprintf(stderr, "Too many profiles, or a profile name too long, in '%s'\n", path);
+                    rc = -1; break;
+                }
+                p->src = src;
+            }
+            cur = p;
+            continue;
+        }
+        char *k, *v;
+        if (!parse_kv(line, &k, &v)) {
+            fprintf(stderr, "Malformed config line in '%s': %s\n", path, line);
+            rc = -1; break;
+        }
+        if (!cur || !(strcmp(k, "run_as") == 0 || strcmp(k, "caps") == 0 ||
+                      strcmp(k, "writable") == 0 || strcmp(k, "no_new_privileges") == 0)) {
+            fprintf(stderr, "'%s': '%s' is not allowed here; profiles.d holds profiles only\n", path, k);
+            rc = -1; break;
+        }
+        if (set_profile_field(cur, k, v, path) != 0) { rc = -1; break; }
+    }
+    free(line);
+    fclose(f);
+    return rc;
+}
+
 static int parse_agent_conf(const char *path, config_t *c) {
     FILE *f = fopen(path, "re");
     if (!f) { fprintf(stderr, "Cannot open config '%s'\n", path); return -1; }
@@ -468,6 +550,24 @@ static int parse_agent_conf(const char *path, config_t *c) {
         if (rc == 0 && sp_bad)
             fprintf(stderr, "ctrl-exec-executor: invalid script_path in '%s' (%s) - using the default PATH\n",
                     path, sp_why);
+    }
+    if (rc == 0) {
+        /* profiles.d (T-137), after the main file. Under script_ownership =
+         * strict the directory and its files must pass the ownership rule, as
+         * in the front end; otherwise any NAME.conf file is read. */
+        char dir[VALLEN], why[PATH_MAX + 64];
+        char (*files)[VALLEN] = calloc(MAX_CONF_D, sizeof(*files));
+        int n = 0;
+        conf_d_dir(path, "profiles.d", dir, sizeof(dir));
+        if (!files) { fprintf(stderr, "out of memory\n"); return -1; }
+        if (conf_d_list(dir, files, &n) != 0) rc = -1;
+        if (rc == 0 && c->ownership_strict && n >= 0 && conf_d_trust(dir, files, n, why, sizeof(why)) != 0) {
+            fprintf(stderr, "%s (script_ownership = strict)\n", why);
+            rc = -1;
+        }
+        for (int i = 0; rc == 0 && i < n; i++)
+            if (parse_profiles_file(files[i], c, i + 1) != 0) rc = -1;
+        free(files);
     }
     return rc;
 }
@@ -649,6 +749,43 @@ static int find_script(const char *path, const char *want,
     return found;
 }
 
+/* find_script over scripts.conf and then the files of scripts.d (T-137), in
+ * that order. A name found in two of them is refused (not found): the front end
+ * refuses such a configuration, and nothing is ever picked silently. Under
+ * script_ownership = strict a scripts.d that breaks the ownership rule is not
+ * read. */
+static int find_script_all(const char *path, int strict, const char *want,
+                           char *out_path, size_t plen,
+                           char *out_profile, size_t prlen,
+                           char *out_input, size_t inlen,
+                           char *out_output, size_t outlen,
+                           char *out_disp, size_t dlen) {
+    int found = find_script(path, want, out_path, plen, out_profile, prlen,
+                            out_input, inlen, out_output, outlen, out_disp, dlen);
+    char dir[VALLEN], why[PATH_MAX + 64];
+    int n = 0;
+    conf_d_dir(path, "scripts.d", dir, sizeof(dir));
+    char (*files)[VALLEN] = calloc(MAX_CONF_D, sizeof(*files));
+    if (!files) return 0;
+    if (conf_d_list(dir, files, &n) != 0 || (strict && conf_d_trust(dir, files, n, why, sizeof(why)) != 0))
+        n = 0;
+    for (int i = 0; i < n; i++) {
+        char tp[VALLEN], tpr[NAMELEN], tin[INPUT_MODE_LEN], tout[OUTPUT_MODE_LEN], td[VALLEN];
+        if (!find_script(files[i], want, tp, sizeof(tp), tpr, sizeof(tpr), tin, sizeof(tin),
+                         tout, sizeof(tout), td, sizeof(td)))
+            continue;
+        if (found) { free(files); return 0; }
+        snprintf(out_path, plen, "%s", tp);
+        snprintf(out_profile, prlen, "%s", tpr);
+        snprintf(out_input, inlen, "%s", tin);
+        if (out_output) snprintf(out_output, outlen, "%s", tout);
+        snprintf(out_disp, dlen, "%s", td);
+        found = 1;
+    }
+    free(files);
+    return found;
+}
+
 /* realpath-or-literal, matching Perl `abs_path($p) // $p`. */
 static void canon(const char *in, char *out, size_t n) {
     char buf[PATH_MAX];
@@ -747,6 +884,84 @@ static int node_problem(const trust_t *t, const char *shown, const struct stat *
     }
     if (st->st_mode & S_IWOTH) { snprintf(why, wl, "'%s' is world-writable", shown); return 1; }
     if (st->st_mode & S_IWGRP) { snprintf(why, wl, "'%s' is group-writable", shown); return 1; }
+    return 0;
+}
+
+/* ---- configuration directories, continued (T-137) ----------------------- */
+
+/* ^[A-Za-z0-9][A-Za-z0-9._-]*\.conf$ */
+static int conf_d_name_ok(const char *n) {
+    size_t L = strlen(n);
+    if (L < 6 || strcmp(n + L - 5, ".conf") != 0) return 0;
+    for (size_t i = 0; i < L; i++) {
+        unsigned char ch = (unsigned char)n[i];
+        int alnum = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        if (i == 0 ? !alnum : !(alnum || ch == '.' || ch == '_' || ch == '-')) return 0;
+    }
+    return 1;
+}
+
+/* <dirname of main_path>/<sub> */
+static void conf_d_dir(const char *main_path, const char *sub, char *out, size_t n) {
+    const char *slash = strrchr(main_path, '/');
+    if (!slash)                  snprintf(out, n, "./%s", sub);
+    else if (slash == main_path) snprintf(out, n, "/%s", sub);
+    else snprintf(out, n, "%.*s/%s", (int)(slash - main_path), main_path, sub);
+}
+
+static int conf_d_cmp(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* The regular NAME.conf files of dir (symbolic links, subdirectories and every
+ * other name are ignored), full paths in byte order of name, into out[]. *count
+ * is 0 when dir does not exist. Returns -1 (message on stderr) when it exists
+ * but cannot be read, or holds more than MAX_CONF_D files. */
+static int conf_d_list(const char *dir, char (*out)[VALLEN], int *count) {
+    *count = 0;
+    DIR *d = opendir(dir);
+    if (!d) {
+        if (errno == ENOENT) return 0;
+        fprintf(stderr, "Cannot read directory '%s': %s\n", dir, strerror(errno));
+        return -1;
+    }
+    char *names[MAX_CONF_D];
+    int n = 0, rc = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!conf_d_name_ok(e->d_name)) continue;
+        char full[VALLEN];
+        if (snprintf(full, sizeof(full), "%s/%s", dir, e->d_name) >= (int)sizeof(full)) continue;
+        struct stat st;
+        if (lstat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (n >= MAX_CONF_D) {
+            fprintf(stderr, "Too many files in '%s' (max %d)\n", dir, MAX_CONF_D);
+            rc = -1; break;
+        }
+        names[n] = strdup(e->d_name);
+        if (!names[n]) { rc = -1; break; }
+        n++;
+    }
+    closedir(d);
+    if (rc == 0) {
+        qsort(names, (size_t)n, sizeof(names[0]), conf_d_cmp);
+        for (int i = 0; i < n; i++)
+            snprintf(out[i], VALLEN, "%s/%s", dir, names[i]);
+        *count = n;
+    }
+    for (int i = 0; i < n; i++) free(names[i]);
+    return rc;
+}
+
+/* The ownership rule for a configuration directory and its files (applied
+ * under script_ownership = strict): 0 when all pass, else 1 with the reason. */
+static int conf_d_trust(const char *dir, char (*files)[VALLEN], int n, char *why, size_t wl) {
+    trust_t t;
+    trust_init(&t);
+    struct stat st;
+    if (lstat(dir, &st) == 0 && node_problem(&t, dir, &st, 0, why, wl)) return 1;
+    for (int i = 0; i < n; i++)
+        if (lstat(files[i], &st) == 0 && node_problem(&t, files[i], &st, 1, why, wl)) return 1;
     return 0;
 }
 
@@ -883,8 +1098,9 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
 
     char spath[VALLEN], pname[NAMELEN], imode[INPUT_MODE_LEN], omode[OUTPUT_MODE_LEN];
     char dlist[VALLEN];
-    if (!find_script(scripts_conf, name, spath, sizeof(spath), pname, sizeof(pname),
-                     imode, sizeof(imode), omode, sizeof(omode), dlist, sizeof(dlist))) {
+    if (!find_script_all(scripts_conf, c->ownership_strict, name, spath, sizeof(spath),
+                         pname, sizeof(pname), imode, sizeof(imode), omode, sizeof(omode),
+                         dlist, sizeof(dlist))) {
         printf("DENY not-allowlisted\n");
         free(c); return 0;
     }
@@ -2119,8 +2335,9 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
         profile_t *p = NULL;
         char dwhy[160];
         /* The output mode is not needed here (see output_mode_ok): NULL. */
-        if (!find_script(scripts_conf, script, spath, sizeof(spath), pname, sizeof(pname),
-                         imode, sizeof(imode), NULL, 0, dlist, sizeof(dlist))) {
+        if (!find_script_all(scripts_conf, cfg->ownership_strict, script, spath, sizeof(spath),
+                             pname, sizeof(pname), imode, sizeof(imode), NULL, 0,
+                             dlist, sizeof(dlist))) {
             buf_add(&err, "executor: script not permitted\n", 31);
         } else if (dlist[0] && !(disp_id_ok(disp, displen) && strlen(disp) == displen
                                  && dispatchers_has(dlist, disp))) {
@@ -2268,6 +2485,37 @@ static void reap_handlers(int sig) {
     errno = saved;
 }
 
+/* What identifies the on-disk state of agent.conf and profiles.d (T-137): the
+ * file, the directory and each NAME.conf in it, by name and by stat, folded
+ * into one number; a file added, changed or removed there changes it. */
+static void sig_mix(uint64_t *h, const void *p, size_t n) {
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; i++) { *h ^= b[i]; *h *= 1099511628211ULL; }
+}
+
+static void sig_stat(uint64_t *h, const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) { sig_mix(h, "missing", 7); return; }
+    sig_mix(h, path, strlen(path));
+    int64_t v[7] = { st.st_mtim.tv_sec, st.st_mtim.tv_nsec, st.st_ctim.tv_sec, st.st_ctim.tv_nsec,
+                     (int64_t)st.st_ino, (int64_t)st.st_size, (int64_t)st.st_mode };
+    sig_mix(h, v, sizeof(v));
+}
+
+static uint64_t conf_signature(const char *agent_conf) {
+    uint64_t h = 14695981039346656037ULL;
+    sig_stat(&h, agent_conf);
+    char dir[VALLEN];
+    conf_d_dir(agent_conf, "profiles.d", dir, sizeof(dir));
+    sig_stat(&h, dir);
+    char (*files)[VALLEN] = calloc(MAX_CONF_D, sizeof(*files));
+    int n = 0;
+    if (files && conf_d_list(dir, files, &n) == 0)
+        for (int i = 0; i < n; i++) sig_stat(&h, files[i]);
+    free(files);
+    return h;
+}
+
 static int cmd_serve(const char *sockpath, const char *agent_conf,
                      const char *scripts_conf, const char *peer_user) {
     int allow_unpriv = (getenv("CTRL_EXEC_EXEC_ALLOW_UNPRIV") != NULL);
@@ -2301,8 +2549,7 @@ static int cmd_serve(const char *sockpath, const char *agent_conf,
         fprintf(stderr, "ctrl-exec-executor: cannot parse '%s'\n", agent_conf);
         free(cfg); close(sfd); return 1;
     }
-    struct stat cst;
-    time_t cfg_mtime = (stat(agent_conf, &cst) == 0) ? cst.st_mtime : 0;
+    uint64_t cfg_sig = conf_signature(agent_conf);
 
     /* Confidential run input (T-013): the parent of the per-run input=fields
      * directories, swept of anything a crash left behind. */
@@ -2332,8 +2579,9 @@ static int cmd_serve(const char *sockpath, const char *agent_conf,
         /* Reload agent.conf if it changed on disk (cheap stat per connection).
          * Parse into a fresh config and swap only on success, so a mid-edit /
          * broken file leaves the last-good config in place (fail-safe). */
-        if (stat(agent_conf, &cst) == 0 && cst.st_mtime != cfg_mtime) {
-            cfg_mtime = cst.st_mtime;
+        uint64_t sig = conf_signature(agent_conf);
+        if (sig != cfg_sig) {
+            cfg_sig = sig;
             config_t *nc = calloc(1, sizeof(*nc));
             if (nc && parse_agent_conf(agent_conf, nc) == 0) {
                 free(cfg); cfg = nc;

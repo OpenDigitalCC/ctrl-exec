@@ -37,6 +37,18 @@ mkdir -p "$CONF_DIR"
 chmod 750 "$CONF_DIR"
 chown "root:$AGENT_GROUP" "$CONF_DIR"
 
+# One file per application (T-137): profiles.d for [profile] sections, scripts.d
+# for script entries. Empty, with the config directory's mode and owner; a
+# directory already there is left alone. /etc/ctrl-exec-agent/ is in keep.d, so
+# sysupgrade keeps both.
+for d in profiles.d scripts.d; do
+    if [ ! -d "$CONF_DIR/$d" ]; then
+        mkdir -p "$CONF_DIR/$d"
+        chmod 750 "$CONF_DIR/$d"
+        chown "root:$AGENT_GROUP" "$CONF_DIR/$d"
+    fi
+done
+
 # Seed the configs on first install only; never overwrite operator edits.
 for f in agent.conf scripts.conf; do
     if [ ! -f "$CONF_DIR/$f" ]; then
@@ -118,6 +130,9 @@ for p in "$CONF_DIR/agent.conf" "$CONF_DIR/scripts.conf"; do
     [ -f "$p" ] || missing="$missing $p"
 done
 [ -d "$STATE_DIR/runs" ] || missing="$missing $STATE_DIR/runs"
+for d in profiles.d scripts.d; do
+    [ -d "$CONF_DIR/$d" ] || missing="$missing $CONF_DIR/$d"
+done
 [ -L "$VAR_STATE" ] || [ -d "$VAR_STATE" ] || missing="$missing $VAR_STATE"
 if [ -n "$missing" ]; then
     echo "ctrl-exec-agent setup: not complete, missing:$missing" >&2

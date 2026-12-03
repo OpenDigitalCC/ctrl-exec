@@ -1025,6 +1025,9 @@ sub _audit_entry ($name, $allowlist, $config, $bin, $agent_user) {
         # Whether dispatchers= limits it - never the list, which names other
         # dispatchers.
         limited     => ($d ? JSON::true : JSON::false),
+        # The file the entry came from (scripts.conf or a file in scripts.d,
+        # T-137). Not 'source': that names who decides, the executor or the agent.
+        defined_in  => (ref $allowlist->{$name} eq 'HASH' ? $allowlist->{$name}{source} : undef),
     );
 
     unless ($config->{executor_socket}) {
@@ -1385,10 +1388,24 @@ sub _send_raw ($conn, $code, $body) {
 # keeps the signature of agent.conf and scripts.conf as last read and reloads
 # both when it differs, so an edit is picked up at the next connection - by a
 # rename (new inode), an in-place write (size, mtime) or a chmod (ctime).
+#
+# A directory in the list (scripts.d, profiles.d: T-137) stands for itself and
+# for each of its NAME.conf files, by name, so a file added, changed or removed
+# there changes the signature too.
 sub config_files_signature (@paths) {
+    my $one = sub ($p) {
+        my @st = Time::HiRes::stat($p);
+        return @st ? join(':', @st[0, 1, 7, 9, 10]) : 'missing';
+    };
     return join '|', map {
-        my @st = Time::HiRes::stat($_);
-        @st ? join(':', @st[0, 1, 7, 9, 10]) : 'missing';
+        my $p = $_;
+        if (-d $p) {
+            my $state = eval { Exec::Agent::Config::conf_dir_state($p) };
+            join '|', $one->($p), ($state
+                ? (map { "$_=" . $one->($_) } @{ $state->{files} })
+                : 'unreadable');
+        }
+        else { $one->($p) }
     } @paths;
 }
 

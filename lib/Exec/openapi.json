@@ -638,7 +638,7 @@
     },
     "responses": {
       "AuditSuccess": {
-        "description": "Per-host audit results and a fleet summary. results[].scripts[] entries carry name, decision (allow, deny, unknown), reason, source (executor or agent), path, profile, user (effective), run_as, caps, writable (empty: not confined), nnp, input, output, limited (dispatchers= limits it) and ownership_check.",
+        "description": "Per-host audit results and a fleet summary. results[].scripts[] entries carry name, decision (allow, deny, unknown), reason, source (executor or agent), path, profile, user (effective), run_as, caps, writable (empty: not confined), nnp, input, output, limited (dispatchers= limits it), defined_in (the scripts.conf or scripts.d file the entry came from; absent from older agents) and ownership_check.",
         "content": {
           "application/json": {
             "schema": {
