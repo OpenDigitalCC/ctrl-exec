@@ -130,6 +130,14 @@ case "$1" in
         if [ -d /run/systemd/system ]; then
             if [ -e "$marker.enabled" ]; then
                 systemctl enable ctrl-exec-executor.service || true
+            elif [ -e "$marker.present" ]; then
+                # The old unit was there and disabled: the debhelper section
+                # above enabled and started the new one (T-148); give it the
+                # old unit's state.
+                systemctl disable ctrl-exec-executor.service || true
+                if [ ! -e "$marker.active" ]; then
+                    systemctl stop ctrl-exec-executor.service || true
+                fi
             fi
             if [ -e "$marker.active" ]; then
                 deb-systemd-invoke start ctrl-exec-executor.service || true
@@ -137,7 +145,7 @@ case "$1" in
                 echo "ctrl-exec: ctrl-exec-executor started in place of ctrl-exec-exec."
             fi
         fi
-        rm -f "$marker.active" "$marker.enabled"
+        rm -f "$marker.active" "$marker.enabled" "$marker.present"
         if [ -n "$2" ] && [ -d /run/systemd/system ]; then
             for svc in ctrl-exec-executor ctrl-exec-agent; do
                 if [ "$svc" = ctrl-exec-executor ] && [ -n "$executor_started" ]; then

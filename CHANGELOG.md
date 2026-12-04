@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.23 — the Debian agent package enables the executor
+
+Upgrading from 0.14.22: nothing to do on a host where you enabled the executor by hand. A host still running the 0.14.22 packaging with the executor disabled stays disabled (the package cannot tell that from a deliberate disable): run `systemctl enable --now ctrl-exec-executor`.
+
+- **Fixed** a fresh install of the Debian agent package left `ctrl-exec-executor.service` disabled and stopped, although the shipped `agent.conf` sets `executor_socket`, so every run failed with "ctrl-exec-executor is not available" until the operator enabled it by hand. The package now enables the executor and starts it on install (it needs no pairing), and `ctrl-exec-agent.service` is ordered after it (`After=` only: an agent with `executor_socket` unset, or a host with the executor disabled, still starts). An upgrade leaves the executor as the operator left it (an explicit disable is kept, by debhelper's own unit state), and an upgrade from before 0.13 gives the executor the state `ctrl-exec-exec` had. INSTALL step 5 names the executor and how to check it. (T-148)
+
 ## 0.14.22 — a script declares its input and output modes in its schema sidecar
 
 Upgrading from 0.14.21: nothing to do. A script whose `scripts.conf` line sets `input=` / `output=` behaves as before; upgrade the agent and the executor together: an executor older than the agent does not read the sidecar, so it delivers input as context, not as files, for a script that relies on its sidecar; a new executor with an older agent refuses such a run ("declares ... input=fields, but the request carried no input").

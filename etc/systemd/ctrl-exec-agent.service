@@ -3,6 +3,11 @@ Description=ctrl-exec Agent - remote script execution service
 Documentation=https://github.com/OpenDigitalCC/ctrl-exec
 After=network.target
 Wants=network.target
+# Order after the privileged executor when it is present and starting (boot,
+# or both started in one transaction), so its socket is up before the first run.
+# Ordering only, no Wants=/Requires=: an agent with executor_socket unset, or a
+# host where the operator disabled the executor, starts without it.
+After=ctrl-exec-executor.service
 
 [Service]
 Type=simple

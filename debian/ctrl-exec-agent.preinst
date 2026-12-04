@@ -11,7 +11,14 @@ case "$1" in
     upgrade)
         if [ -d /run/systemd/system ]; then
             marker=/run/ctrl-exec-executor-migrate
-            rm -f "$marker.active" "$marker.enabled"
+            rm -f "$marker.active" "$marker.enabled" "$marker.present"
+            # The old unit existed: this is a migration, so the postinst can tell
+            # a disabled ctrl-exec-exec (keep the new unit disabled) from a host
+            # that never had one (the package enables the executor, T-148).
+            if [ -e /lib/systemd/system/ctrl-exec-exec.service ] \
+               || [ -e /usr/lib/systemd/system/ctrl-exec-exec.service ]; then
+                : > "$marker.present"
+            fi
             if systemctl is-active --quiet ctrl-exec-exec.service 2>/dev/null; then
                 : > "$marker.active"
                 systemctl stop ctrl-exec-exec.service || true

@@ -1019,6 +1019,28 @@ sudo systemctl start ctrl-exec-agent
 sudo systemctl status ctrl-exec-agent
 ```
 
+The shipped `agent.conf` sets `executor_socket`, so every run goes through the
+privileged executor and fails with `ctrl-exec-executor is not available` while
+the executor is not running. The Debian agent package enables and starts
+`ctrl-exec-executor.service` when it is installed (it needs no pairing), and the
+agent unit starts after it. Check that it is up:
+
+```bash
+sudo systemctl is-enabled ctrl-exec-executor
+sudo systemctl is-active ctrl-exec-executor
+```
+
+On any other systemd install (the tarball's `install.sh --agent`), or if you
+disabled the executor, enable it first, before or together with the agent:
+
+```bash
+sudo systemctl enable --now ctrl-exec-executor
+```
+
+An upgrade leaves the executor as you left it: a unit you disabled stays
+disabled. To run without it, comment out `executor_socket` in `agent.conf` (see
+the comment there for what that costs).
+
 On Alpine or without systemd:
 
 ```bash

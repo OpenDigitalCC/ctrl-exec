@@ -80,7 +80,8 @@ override_dh_auto_install:
 
 # The services need a configured CA/cert and a paired identity before they can
 # run, so do not enable or start them automatically - the operator does so
-# after setup (see INSTALL.md / the post-install notes).
+# after setup (see INSTALL.md / the post-install notes). The exception is the
+# executor, which needs no pairing and is enabled and started (below).
 #
 # Two invocations are required. The first installs default-named units (the
 # agent's debian/ctrl-exec-agent.service, rendered above). The second installs the named unit
@@ -101,8 +102,13 @@ override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade --name=ctrl-exec-api
 	# The privileged executor unit (agent package). Like the API unit, the named
 	# file debian/ctrl-exec-agent.ctrl-exec-executor.service needs --name to be picked
-	# up. Not enabled/started by default - the operator opts into privsep.
-	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade --name=ctrl-exec-executor
+	# up. Enabled and started on install (T-148): the shipped agent.conf sets
+	# executor_socket, so the executor must be up for any run to work. Unlike the
+	# agent it needs no pairing, only the config files the postinst seeds before
+	# the debhelper section runs. debhelper's own enable logic (deb-systemd-helper)
+	# enables it on a fresh install only and leaves it disabled on an upgrade
+	# where the operator disabled it.
+	dh_installsystemd --no-stop-on-upgrade --name=ctrl-exec-executor
 	# Cert-lifecycle timers, enabled by default so renewal/rotation is hands-free.
 	# Each needs --name (same reason as above) to be picked up, and the timer is
 	# the activation unit dh_installsystemd enables. Both degrade to a harmless
