@@ -102,6 +102,11 @@ sub checks (%o) {
         return \@f;
     }
 
+    for my $r (@{ Exec::Agent::Config::profile_repeats($config) }) {
+        push @f, Exec::Doctor::note('profile-repeated',
+            Exec::Agent::Config::profile_repeat_text($r) . '; the later value wins.',
+            "merge the sections into one: sudoedit " . _q($r->{file}));
+    }
     push @f, _conf_dir_checks(Exec::Agent::Config::profiles_dir_for($conf_path), 'profiles.d', 'profile',
         sub ($file) { sort grep { ($config->{profiles}{$_}{source} // '') eq $file }
                            keys %{ $config->{profiles} // {} } });

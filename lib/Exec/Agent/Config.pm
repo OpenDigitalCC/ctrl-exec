@@ -183,6 +183,7 @@ sub load_config ($path = undef) {
     my $cur_profile;       # name of the [profile <name>] currently being read
     my $spaced = 0;        # lines with pasted non-ASCII spaces
     my %defined;           # profile name -> [ file, line ] of its first section (T-137)
+    my %sections;          # profile name -> its [profile] sections in this file (T-149)
 
     while (my $line = <$fh>) {
         chomp $line;
@@ -207,6 +208,7 @@ sub load_config ($path = undef) {
                 $cur_profile = $sub;
                 $config{profiles}{$sub} //= {};
                 $defined{$sub} //= [ $path, $. ];
+                push @{ $sections{$sub} }, { line => $., keys => {} };
                 croak "Too many profiles in '$path' (max " . MAX_PROFILES . ")"
                     if keys %{ $config{profiles} } > MAX_PROFILES;
             }
@@ -225,6 +227,7 @@ sub load_config ($path = undef) {
             elsif ($section eq 'profile') {
                 # Raw value; normalised in _validate_config.
                 $config{profiles}{$cur_profile}{$k} = $v;
+                $sections{$cur_profile}[-1]{keys}{$k} = [ $v, $. ];
             }
             elsif ($section eq '') {
                 # These names hold the parsed sections below; a plain top-level
@@ -242,10 +245,81 @@ sub load_config ($path = undef) {
     }
     close $fh;
 
+    # Not a key a config file can set (no space in a key name), so it cannot
+    # collide with one.
+    $config{'profile repeats'} = [ _profile_repeats($path, \%sections) ];
     _read_profiles_dir(\%config, $path, \%defined);
     _validate_config(\%config, $path);
     _log_ascii_spaces($path, $spaced);
     return \%config;
+}
+
+# A [profile NAME] repeated in one file is merged key by key, the last value
+# winning (the executor does the same); it is not an error, but the reader of
+# the top of the file would see the earlier value (T-149). %$sections maps a
+# name to its sections in the file, each { line, keys => { key => [value, line] } }.
+# Returns one hashref per name met more than once: { name, file, lines, conflicts },
+# conflicts being the keys set to different values in more than one section:
+# { key, values => [[value, line], ...] in file order }, the last of them in force.
+sub _profile_repeats ($file, $sections) {
+    my @r;
+    for my $name (sort keys %$sections) {
+        my @s = @{ $sections->{$name} };
+        next unless @s > 1;
+        my (%seen, @conflicts);
+        for my $sec (@s) {
+            for my $k (sort keys %{ $sec->{keys} }) {
+                push @{ $seen{$k} }, $sec->{keys}{$k};
+            }
+        }
+        for my $k (sort keys %seen) {
+            my @v = @{ $seen{$k} };
+            my %distinct = map { $_->[0] => 1 } @v;
+            push @conflicts, { key => $k, values => \@v } if @v > 1 && keys(%distinct) > 1;
+        }
+        push @r, { name => $name, file => $file, lines => [ map { $_->{line} } @s ],
+                   conflicts => \@conflicts };
+    }
+    return @r;
+}
+
+# The repeated profile sections of a loaded config, one hashref each (see
+# _profile_repeats). [] when there are none.
+sub profile_repeats ($config) {
+    return $config->{'profile repeats'} // [];
+}
+
+# One line saying what a repeat did: both lines, and for each key set to
+# different values, the value in force.
+sub profile_repeat_text ($r) {
+    my @l = @{ $r->{lines} };
+    my $at = @l == 2 ? "$l[0] and $l[1]" : join(', ', @l[0 .. $#l - 1]) . " and $l[-1]";
+    my $text = "profile '$r->{name}' is defined twice in '$r->{file}' (lines $at)";
+    $text =~ s/defined twice/defined ${\ scalar @l} times/ if @l > 2;
+    my @c;
+    for my $c (@{ $r->{conflicts} }) {
+        my @v = @{ $c->{values} };
+        my $win = pop @v;
+        push @c, "$c->{key}: " . join(', ', map { "'$_->[0]' (line $_->[1])" } @v)
+            . (@v == 1 ? ' is' : ' are') . " overridden by '$win->[0]' (line $win->[1])";
+    }
+    $text .= @c ? '; ' . join('; ', @c)
+                : '; no key differs, the sections only repeat each other';
+    return $text;
+}
+
+# Log each repeated profile section, once per load (T-149). The values in force
+# are the last ones, as before; this only says so.
+sub log_profile_repeats ($config) {
+    for my $r (@{ profile_repeats($config) }) {
+        Exec::Log::log_action('WARNING', {
+            ACTION  => 'profile-repeated',
+            PROFILE => $r->{name},
+            FILE    => $r->{file},
+            LINES   => join(',', @{ $r->{lines} }),
+            REASON  => profile_repeat_text($r) . '; the later value wins',
+        });
+    }
 }
 
 # The profile keys a profiles.d file may set (the keys of a [profile] section
@@ -274,7 +348,7 @@ sub _read_profiles_dir ($config, $path, $defined) {
     for my $file (@{ $state->{files} }) {
         open my $fh, '<', $file
             or _conf_error("Cannot open '$file': $!");
-        my ($cur, $spaced);
+        my ($cur, $spaced, %sections);
         while (my $line = <$fh>) {
             chomp $line;
             _conf_error("Malformed config line in '$file' line $.: contains a NUL byte")
@@ -301,6 +375,7 @@ sub _read_profiles_dir ($config, $path, $defined) {
                         if keys %{ $config->{profiles} } > MAX_PROFILES;
                 }
                 $cur = $sub;
+                push @{ $sections{$sub} }, { line => $., keys => {} };
             }
             elsif ($line =~ /^\s*(\w+[\w-]*)\s*=\s*(.+?)\s*$/) {
                 my ($k, $v) = ($1, $2);
@@ -310,12 +385,14 @@ sub _read_profiles_dir ($config, $path, $defined) {
                     . " (profiles.d holds profiles only: run_as, caps, writable, no_new_privileges)")
                     unless PROFILE_KEYS->{$k};
                 $config->{profiles}{$cur}{$k} = $v;
+                $sections{$cur}[-1]{keys}{$k} = [ $v, $. ];
             }
             else {
                 _conf_error("Malformed config line in '$file' line $.: $line");
             }
         }
         close $fh;
+        push @{ $config->{'profile repeats'} }, _profile_repeats($file, \%sections);
         _log_ascii_spaces($file, $spaced);
     }
 }

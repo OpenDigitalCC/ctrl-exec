@@ -1863,7 +1863,11 @@ A name defined twice
   configuration stays in force, and the reason is logged (`ACTION=reload-fail`).
   The executor refuses a script defined twice and reports a profile defined
   twice as a configuration error, so it never picks one. A name repeated inside
-  one file keeps the rule of the main files (the last valid entry wins). A
+  one file keeps the rule of the main files (the last valid entry wins); a
+  `[profile NAME]` section repeated in one file is merged key by key, the later
+  value winning, never an error, and `self-check` (a `WARNING` line), `doctor`
+  (note `profile-repeated`) and the agent log (`ACTION=profile-repeated`, at
+  start and at each reload) name both lines and the value in force. A
   `scripts.conf` that cannot be read, and an entry naming an undefined profile,
   keep their behaviour: the first keeps the previous allowlist on a reload, the
   second skips only that entry.
@@ -2806,7 +2810,8 @@ Checks performed:
 
 - `agent.conf` parses without error and required keys are present
 - `profiles.d` and `scripts.d`, when present: each file, the profiles and
-  scripts it adds, and each ignored entry; a name defined twice is an error
+  scripts it adds, and each ignored entry; a name defined twice is an error;
+  a `[profile NAME]` repeated within one file is a warning (the later value wins)
 - `scripts.conf` allowlist loads and all listed scripts are executable;
   entries that were skipped (path outside `script_dirs`, relative, two paths,
   over-long, and with `script_ownership = strict` the ownership rule) are
@@ -2913,7 +2918,7 @@ Checks (the `check` id in `--json` in brackets):
 |---|---|
 | `agent.conf` | cannot be loaded, so the agent does not start (problem, `agent-conf`) |
 | `scripts.conf` | cannot be read (problem, `scripts-conf`); an entry skipped, with the reason and its fix (problem, `script-skipped`); a script missing or not executable (problem, `script-missing`, `script-not-executable`); the ownership rule broken under `script_ownership = warn` - the script runs, `strict` would refuse it - one note per reason naming the scripts (note, `script-ownership`); an unknown option (note, `script-unknown-option`); a `dispatchers=` id no paired dispatcher has (note, `script-unknown-dispatcher`) |
-| `profiles.d`, `scripts.d` | each file and the profiles or scripts it adds (note, `profiles.d-file`, `scripts.d-file`); each ignored entry with the reason (note, `profiles.d-ignored`, `scripts.d-ignored`); a name defined twice, or an unreadable file, so the agent does not start (problem, `scripts-d`; for a profile, `agent-conf`); a directory or file that breaks the ownership rule (note, `profiles.d-ownership`, `scripts.d-ownership`) |
+| `profiles.d`, `scripts.d` | each file and the profiles or scripts it adds (note, `profiles.d-file`, `scripts.d-file`); each ignored entry with the reason (note, `profiles.d-ignored`, `scripts.d-ignored`); a name defined twice, or an unreadable file, so the agent does not start (problem, `scripts-d`; for a profile, `agent-conf`); a directory or file that breaks the ownership rule (note, `profiles.d-ownership`, `scripts.d-ownership`); a `[profile NAME]` repeated within one file, with both lines and the value in force (note, `profile-repeated`) |
 | `script_path` | an invalid value, so scripts run with the default `PATH` (problem, `script-path`); an entry that does not exist, or whose directory (symlinks resolved) is not root-owned or is group- or world-writable (note, `script-path-entry`) |
 | Profiles and executor | a script declares a profile while `executor_socket` is unset, so it is not applied (problem, `profiles-not-applied`); `executor_socket` set but the executor not answering, so every run fails (problem, `executor`) |
 | Pairing | not paired (note, `not-paired`); the certificates present but no dispatcher trusted - the map absent or empty, for example after the state directory was lost (problem, `trust-none`); the agent certificate expired (problem, `agent-cert-expired`); the agent not running (note, `agent-not-running`) |

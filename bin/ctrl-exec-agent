@@ -532,6 +532,7 @@ MSG
         exit 78;
     };
 
+    Exec::Agent::Config::log_profile_repeats($config);
     Exec::Agent::Config::log_skipped($skipped);
     Exec::Agent::Config::log_ownership_warnings($allowlist);
     Exec::Agent::Config::log_sidecar_warnings($allowlist);
@@ -616,6 +617,7 @@ MSG
             my $sc_now = $sidecar_stats->();
             exists $sc_before->{$_} and $sc_now->{$_} = $sc_before->{$_} for keys %$sc_now;
             $files_sig = $compose->($base_before, $sc_now);
+            Exec::Agent::Config::log_profile_repeats($config);
             Exec::Agent::Config::log_skipped($skipped);
             Exec::Agent::Config::log_ownership_warnings($allowlist);
             Exec::Agent::Config::log_sidecar_warnings($allowlist);
@@ -1353,6 +1355,9 @@ sub mode_self_check {
     my $config = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
     if ($@) { print "Config error: $@\n"; exit 1; }
     print "  Config OK (port $config->{port})\n";
+    print "  WARNING: " . Exec::Agent::Config::profile_repeat_text($_)
+        . "; the later value wins. Merge the sections into one.\n"
+        for @{ Exec::Agent::Config::profile_repeats($config) };
     _print_conf_dirs($config);
     print "  Listens on: " . (defined $config->{bind} ? "$config->{bind} only (bind)" : 'every address (bind unset)') . "\n";
 

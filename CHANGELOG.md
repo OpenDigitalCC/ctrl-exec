@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.24 — a repeated profile section is reported
+
+Upgrading from 0.14.23: nothing to do. The agent and the executor start, reload and resolve every profile exactly as before.
+
+- **Added** a `[profile NAME]` section repeated within one file (`agent.conf`, or one `profiles.d` file) was merged key by key, the last value winning, without a word, so a reader of the top of the file saw a value that was not in force. `self-check` now shows a `WARNING` line, `doctor` a note (`profile-repeated`) and the agent log one `ACTION=profile-repeated` line per repeated profile at start and at each reload, each naming the file and both lines and, for every key set to different values, the value that wins. It is a warning, never an error; a name defined in two files is still a configuration error. (T-149)
+
 ## 0.14.23 — the Debian agent package enables the executor
 
 Upgrading from 0.14.22: nothing to do on a host where you enabled the executor by hand. A host still running the 0.14.22 packaging with the executor disabled stays disabled (the package cannot tell that from a deliberate disable): run `systemctl enable --now ctrl-exec-executor`.
