@@ -83,7 +83,10 @@ sub perl_resolve {
          . "|caps=" . join(',', @{ $p->{caps} // [] })
          . "|writable=" . join(':', @{ $p->{writable} // [] })
          . "|input=$al->{$name}{input}|output=$al->{$name}{output}|ownership=$config->{script_ownership}"
-         . "|dispatchers=*|script_path=" . Exec::Agent::Config::script_path($config);
+         . "|dispatchers=*|script_path=" . Exec::Agent::Config::script_path($config)
+         . "|input_source=" . Exec::Agent::Config::script_input_source($name, $al)
+         . "|output_source=" . Exec::Agent::Config::script_output_source($name, $al)
+         . "|sidecar=" . join('; ', @{ Exec::Agent::Config::script_sidecar_warnings($name, $al) });
 }
 
 subtest 'files in both directories: the same decision as the front end' => sub {

@@ -978,7 +978,7 @@ our $SCRIPTS_CONF = '/etc/ctrl-exec-agent/scripts.conf';
 
 # The fields of an executor `resolve` OK line, in its order.
 my @RESOLVE_KEYS = qw(path profile run_as nnp caps writable input output
-                      ownership dispatchers script_path);
+                      ownership dispatchers script_path input_source output_source sidecar);
 
 sub _executor_bin () {
     for my $b (@EXECUTOR_BINS) { return $b if -f $b && -x _ }
@@ -1022,6 +1022,10 @@ sub _audit_entry ($name, $allowlist, $config, $bin, $agent_user) {
         profile     => scalar(Exec::Agent::Config::script_profile($name, $allowlist)),
         input       => Exec::Agent::Config::script_input_mode($name, $allowlist),
         output      => Exec::Agent::Config::script_output_mode($name, $allowlist),
+        # Where the two modes came from (T-056): scripts.conf, the script's
+        # schema sidecar or the default.
+        input_source  => Exec::Agent::Config::script_input_source($name, $allowlist),
+        output_source => Exec::Agent::Config::script_output_source($name, $allowlist),
         # Whether dispatchers= limits it - never the list, which names other
         # dispatchers.
         limited     => ($d ? JSON::true : JSON::false),
@@ -1077,6 +1081,11 @@ sub _audit_entry ($name, $allowlist, $config, $bin, $agent_user) {
         profile         => $r->{profile},
         input           => $r->{input}  // $e{input},
         output          => $r->{output} // $e{output},
+        # The executor's own reading of scripts.conf and the sidecar, as it
+        # will act on it; the warnings are why a sidecar was not used.
+        input_source    => $r->{input_source}  // $e{input_source},
+        output_source   => $r->{output_source} // $e{output_source},
+        (length($r->{sidecar} // '') ? (sidecar_warnings => [ split /; (?=schema sidecar )/, $r->{sidecar} ]) : ()),
         run_as          => $r->{run_as},
         # No run_as: the action keeps the executor's own user, root.
         user            => (length $r->{run_as} ? $r->{run_as} : 'root'),

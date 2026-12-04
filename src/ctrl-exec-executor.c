@@ -28,6 +28,7 @@
 #define _GNU_SOURCE
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -656,6 +657,18 @@ static int dispatchers_has(const char *list, const char *disp) {
 }
 
 /* ---- scripts.conf lookup ---------------------------------------------- */
+
+#define SC_WARN_LEN      16384            /* two texts naming a 4107-character file fit */
+
+/* Where each mode of a found script came from, and the sidecar's warnings. */
+typedef struct {
+    const char *in_src, *out_src;           /* scripts.conf, sidecar or default */
+    char warn[SC_WARN_LEN];
+} modeinfo_t;
+
+static void apply_sidecar(const char *spath, int expl, char *in, size_t inl,
+                          char *out, size_t outl, modeinfo_t *mi);
+
 /* Find one script by name. Returns 1 found (out_path/out_profile/out_input/
  * out_disp set, and out_output when it is not NULL), 0 not present / skipped
  * (matches a Perl-skipped entry: not allowlisted). out_disp is the entry's
@@ -670,7 +683,7 @@ static int find_script(const char *path, const char *want,
                        char *out_profile, size_t prlen,
                        char *out_input, size_t inlen,
                        char *out_output, size_t outlen,
-                       char *out_disp, size_t dlen) {
+                       char *out_disp, size_t dlen, int *out_expl) {
     FILE *f = fopen(path, "re");
     if (!f) return 0;
     char *line = NULL; size_t cap = 0; ssize_t len; int found = 0;
@@ -739,8 +752,12 @@ static int find_script(const char *path, const char *want,
         if (scriptpath[0] != '/') continue;               /* relative -> skipped */
         snprintf(out_path, plen, "%s", scriptpath);
         snprintf(out_profile, prlen, "%s", profile);
-        snprintf(out_input, inlen, "%s", inputv ? inputv : "context");
-        if (out_output) snprintf(out_output, outlen, "%s", outputv ? outputv : "stored");
+        /* An input= or output= the line does not set is left empty here and
+         * *out_expl says which were set: the schema sidecar, then the default,
+         * fill them in (apply_sidecar, T-056). */
+        snprintf(out_input, inlen, "%s", inputv ? inputv : "");
+        if (out_output) snprintf(out_output, outlen, "%s", outputv ? outputv : "");
+        *out_expl = (inputv ? 1 : 0) | (outputv ? 2 : 0);
         snprintf(out_disp, dlen, "%s", dispv ? dispv : "");   /* < VALLEN: fits */
         found = 1;                                        /* a later one may replace it */
     }
@@ -750,7 +767,9 @@ static int find_script(const char *path, const char *want,
 }
 
 /* find_script over scripts.conf and then the files of scripts.d (T-137), in
- * that order. A name found in two of them is refused (not found): the front end
+ * that order, then the input and output modes the entry leaves unset are taken
+ * from the script's schema sidecar (T-056; mi, when not NULL, says where each
+ * came from and why a sidecar was ignored). A name found in two of them is refused (not found): the front end
  * refuses such a configuration, and nothing is ever picked silently. Under
  * script_ownership = strict a scripts.d that breaks the ownership rule is not
  * read. */
@@ -759,9 +778,13 @@ static int find_script_all(const char *path, int strict, const char *want,
                            char *out_profile, size_t prlen,
                            char *out_input, size_t inlen,
                            char *out_output, size_t outlen,
-                           char *out_disp, size_t dlen) {
+                           char *out_disp, size_t dlen, modeinfo_t *mi) {
+    char lout[OUTPUT_MODE_LEN];            /* the output mode, when the caller wants none */
+    char *oo = out_output ? out_output : lout;
+    size_t ol = out_output ? outlen : sizeof(lout);
+    int expl = 0;
     int found = find_script(path, want, out_path, plen, out_profile, prlen,
-                            out_input, inlen, out_output, outlen, out_disp, dlen);
+                            out_input, inlen, oo, ol, out_disp, dlen, &expl);
     char dir[VALLEN], why[PATH_MAX + 64];
     int n = 0;
     conf_d_dir(path, "scripts.d", dir, sizeof(dir));
@@ -771,18 +794,21 @@ static int find_script_all(const char *path, int strict, const char *want,
         n = 0;
     for (int i = 0; i < n; i++) {
         char tp[VALLEN], tpr[NAMELEN], tin[INPUT_MODE_LEN], tout[OUTPUT_MODE_LEN], td[VALLEN];
+        int texpl = 0;
         if (!find_script(files[i], want, tp, sizeof(tp), tpr, sizeof(tpr), tin, sizeof(tin),
-                         tout, sizeof(tout), td, sizeof(td)))
+                         tout, sizeof(tout), td, sizeof(td), &texpl))
             continue;
         if (found) { free(files); return 0; }
         snprintf(out_path, plen, "%s", tp);
         snprintf(out_profile, prlen, "%s", tpr);
         snprintf(out_input, inlen, "%s", tin);
-        if (out_output) snprintf(out_output, outlen, "%s", tout);
+        snprintf(oo, ol, "%s", tout);
         snprintf(out_disp, dlen, "%s", td);
+        expl = texpl;
         found = 1;
     }
     free(files);
+    if (found) apply_sidecar(out_path, expl, out_input, inlen, oo, ol, mi);
     return found;
 }
 
@@ -1076,6 +1102,428 @@ static int script_trust_check(const char *path, char *why, size_t wl, struct sta
     return 0;
 }
 
+/* ---- schema sidecar modes (T-056) --------------------------------------- */
+/* The input and output modes a script declares in <script>.schema.json when its
+ * scripts.conf line sets neither: `input.mode` and `output.mode`, each a string
+ * with exactly the values scripts.conf accepts. scripts.conf wins; the sidecar
+ * is next; the default last.
+ *
+ * The executor never takes a mode from the front end: it reads the sidecar
+ * itself, as root, under the rule the script passes (script_trust_check: every
+ * directory above it and the file root-owned, neither group- nor world-
+ * writable, a regular file) and not through a symbolic link. A sidecar that
+ * breaks the rule, is over 64 KiB, or is not a JSON object is ignored whole;
+ * a mode that is not one of the accepted values is ignored alone. Either way
+ * the default applies and `resolve` reports why (the front end logs the same
+ * text, from Exec::Agent::Sidecar - KEEP IN SYNC, t/sidecar-parity.t).
+ *
+ * The JSON is read by a bounded validating scanner, not a general parser: the
+ * whole document is checked (RFC 8259 grammar, strict UTF-8, nesting at most
+ * 512) and only `input.mode` and `output.mode` are kept; every other value is
+ * skipped. Duplicate keys: the last one wins, as in Perl's JSON. */
+
+#define SIDECAR_MAX      65536
+#define JSON_MAX_DEPTH   512
+
+typedef struct { const unsigned char *p, *end; } jp_t;
+
+static void jp_ws(jp_t *j) {
+    while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')) j->p++;
+}
+
+/* Length (1-4) of the well-formed UTF-8 character at p (RFC 3629: no overlong
+ * forms, surrogates or code points above U+10FFFF), or 0. */
+static int utf8_char_len(const unsigned char *p, const unsigned char *end) {
+    unsigned c = p[0];
+    size_t avail = (size_t)(end - p);
+    if (c < 0x80) return 1;
+    if (c >= 0xC2 && c <= 0xDF) return (avail >= 2 && (p[1] & 0xC0) == 0x80) ? 2 : 0;
+    if (c >= 0xE0 && c <= 0xEF) {
+        if (avail < 3 || (p[2] & 0xC0) != 0x80) return 0;
+        unsigned lo = 0x80, hi = 0xBF;
+        if (c == 0xE0) lo = 0xA0; else if (c == 0xED) hi = 0x9F;
+        return (p[1] >= lo && p[1] <= hi) ? 3 : 0;
+    }
+    if (c >= 0xF0 && c <= 0xF4) {
+        if (avail < 4 || (p[2] & 0xC0) != 0x80 || (p[3] & 0xC0) != 0x80) return 0;
+        unsigned lo = 0x80, hi = 0xBF;
+        if (c == 0xF0) lo = 0x90; else if (c == 0xF4) hi = 0x8F;
+        return (p[1] >= lo && p[1] <= hi) ? 4 : 0;
+    }
+    return 0;
+}
+
+static int hex4(const unsigned char *p, unsigned *v) {
+    unsigned x = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned c = p[i], d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return -1;
+        x = x * 16 + d;
+    }
+    *v = x;
+    return 0;
+}
+
+/* A JSON string at *p (the opening quote). The decoded characters go to buf
+ * (at most cap of them; *total counts them all): an ASCII character as itself,
+ * any other as 0xFF, which no ASCII character is. 0 valid, -1 not. */
+static int jp_string(jp_t *j, unsigned char *buf, size_t cap, size_t *n, size_t *total) {
+    size_t nn = 0, tt = 0;
+#define SC_EMIT(ch) do { tt++; if (nn < cap) buf[nn++] = (unsigned char)(ch); } while (0)
+    if (j->p >= j->end || *j->p != '"') return -1;
+    j->p++;
+    for (;;) {
+        if (j->p >= j->end) return -1;
+        unsigned c = *j->p;
+        if (c == '"') { j->p++; break; }
+        if (c < 0x20) return -1;
+        if (c == '\\') {
+            j->p++;
+            if (j->p >= j->end) return -1;
+            c = *j->p++;
+            switch (c) {
+            case '"': case '\\': case '/': SC_EMIT(c); break;
+            case 'b': SC_EMIT(8); break;
+            case 'f': SC_EMIT(12); break;
+            case 'n': SC_EMIT(10); break;
+            case 'r': SC_EMIT(13); break;
+            case 't': SC_EMIT(9); break;
+            case 'u': {
+                unsigned cp, lo;
+                if (j->end - j->p < 4 || hex4(j->p, &cp) != 0) return -1;
+                j->p += 4;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {          /* needs its low half */
+                    if (j->end - j->p < 6 || j->p[0] != '\\' || j->p[1] != 'u'
+                        || hex4(j->p + 2, &lo) != 0 || lo < 0xDC00 || lo > 0xDFFF) return -1;
+                    j->p += 6;
+                    SC_EMIT(0xFF);
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    return -1;
+                } else if (cp < 0x80) {
+                    SC_EMIT(cp);
+                } else {
+                    SC_EMIT(0xFF);
+                }
+                break;
+            }
+            default: return -1;
+            }
+        } else if (c < 0x80) {
+            SC_EMIT(c); j->p++;
+        } else {
+            int l = utf8_char_len(j->p, j->end);
+            if (!l) return -1;
+            j->p += l;
+            SC_EMIT(0xFF);
+        }
+    }
+#undef SC_EMIT
+    if (n) *n = nn;
+    if (total) *total = tt;
+    return 0;
+}
+
+static int jp_number(jp_t *j) {
+    const unsigned char *p = j->p, *e = j->end;
+    if (p < e && *p == '-') p++;
+    if (p >= e) return -1;
+    if (*p == '0') p++;
+    else if (*p >= '1' && *p <= '9') { while (p < e && *p >= '0' && *p <= '9') p++; }
+    else return -1;
+    if (p < e && *p == '.') {
+        p++;
+        if (p >= e || *p < '0' || *p > '9') return -1;
+        while (p < e && *p >= '0' && *p <= '9') p++;
+    }
+    if (p < e && (*p == 'e' || *p == 'E')) {
+        p++;
+        if (p < e && (*p == '+' || *p == '-')) p++;
+        if (p >= e || *p < '0' || *p > '9') return -1;
+        while (p < e && *p >= '0' && *p <= '9') p++;
+    }
+    j->p = p;
+    return 0;
+}
+
+static int jp_literal(jp_t *j, const char *word) {
+    size_t n = strlen(word);
+    if ((size_t)(j->end - j->p) < n || memcmp(j->p, word, n) != 0) return -1;
+    j->p += n;
+    return 0;
+}
+
+static int jp_value(jp_t *j, int depth);
+
+/* An object or array (at its opening bracket) that is only validated. `depth`
+ * is the number of containers it is inside, itself included. */
+static int jp_container(jp_t *j, int depth) {
+    if (depth > JSON_MAX_DEPTH) return -1;
+    unsigned char open = *j->p++, close = open == '{' ? '}' : ']';
+    jp_ws(j);
+    if (j->p < j->end && *j->p == close) { j->p++; return 0; }
+    for (;;) {
+        if (open == '{') {
+            jp_ws(j);
+            if (jp_string(j, NULL, 0, NULL, NULL) != 0) return -1;
+            jp_ws(j);
+            if (j->p >= j->end || *j->p != ':') return -1;
+            j->p++;
+        }
+        if (jp_value(j, depth) != 0) return -1;
+        jp_ws(j);
+        if (j->p >= j->end) return -1;
+        if (*j->p == ',') { j->p++; continue; }
+        if (*j->p == close) { j->p++; return 0; }
+        return -1;
+    }
+}
+
+/* A value, validated and skipped. `depth` is the number of containers it is in. */
+static int jp_value(jp_t *j, int depth) {
+    jp_ws(j);
+    if (j->p >= j->end) return -1;
+    switch (*j->p) {
+    case '{': case '[': return jp_container(j, depth + 1);
+    case '"': return jp_string(j, NULL, 0, NULL, NULL);
+    case 't': return jp_literal(j, "true");
+    case 'f': return jp_literal(j, "false");
+    case 'n': return jp_literal(j, "null");
+    default:  return jp_number(j);
+    }
+}
+
+/* What the document says under one of the two top-level keys. */
+enum { SK_NONE = 0,      /* key absent */
+       SK_NOMODE,        /* an object without "mode" */
+       SK_NOTOBJ,        /* not an object */
+       SK_NOTSTR,        /* "mode" is not a string */
+       SK_STR };         /* "mode" is a string: val */
+typedef struct { int kind; unsigned char val[96]; size_t n, total; } skey_t;
+
+/* The value of a top-level input / output key (depth 2 inside the document). */
+static int jp_modeobj(jp_t *j, skey_t *k) {
+    memset(k, 0, sizeof(*k));
+    k->kind = SK_NOMODE;
+    jp_ws(j);
+    if (j->p >= j->end) return -1;
+    if (*j->p != '{') { k->kind = SK_NOTOBJ; return jp_value(j, 1); }
+    j->p++;
+    jp_ws(j);
+    if (j->p < j->end && *j->p == '}') { j->p++; return 0; }
+    for (;;) {
+        unsigned char kb[8];
+        size_t kn = 0, kt = 0;
+        jp_ws(j);
+        if (jp_string(j, kb, sizeof(kb), &kn, &kt) != 0) return -1;
+        jp_ws(j);
+        if (j->p >= j->end || *j->p != ':') return -1;
+        j->p++;
+        if (kt == 4 && kn == 4 && memcmp(kb, "mode", 4) == 0) {
+            jp_ws(j);
+            if (j->p < j->end && *j->p == '"') {
+                k->n = k->total = 0;
+                if (jp_string(j, k->val, sizeof(k->val), &k->n, &k->total) != 0) return -1;
+                k->kind = SK_STR;
+            } else {
+                k->kind = SK_NOTSTR;
+                if (jp_value(j, 2) != 0) return -1;
+            }
+        } else if (jp_value(j, 2) != 0) {
+            return -1;
+        }
+        jp_ws(j);
+        if (j->p >= j->end) return -1;
+        if (*j->p == ',') { j->p++; continue; }
+        if (*j->p == '}') { j->p++; return 0; }
+        return -1;
+    }
+}
+
+/* The whole document. Returns 0 when it is valid JSON (*isobj says whether it
+ * is an object, in which case in/out hold what it says), -1 when it is not. */
+static int sidecar_scan(const unsigned char *buf, size_t len, skey_t *in, skey_t *out, int *isobj) {
+    jp_t j = { buf, buf + len };
+    memset(in, 0, sizeof(*in));
+    memset(out, 0, sizeof(*out));
+    jp_ws(&j);
+    if (j.p >= j.end) return -1;
+    if (*j.p != '{') {
+        *isobj = 0;
+        if (jp_value(&j, 0) != 0) return -1;
+        jp_ws(&j);
+        return j.p == j.end ? 0 : -1;
+    }
+    *isobj = 1;
+    j.p++;
+    jp_ws(&j);
+    if (j.p < j.end && *j.p == '}') {
+        j.p++;
+    } else {
+        for (;;) {
+            unsigned char kb[8];
+            size_t kn = 0, kt = 0;
+            jp_ws(&j);
+            if (jp_string(&j, kb, sizeof(kb), &kn, &kt) != 0) return -1;
+            jp_ws(&j);
+            if (j.p >= j.end || *j.p != ':') return -1;
+            j.p++;
+            int rc;
+            if (kt == 5 && memcmp(kb, "input", 5) == 0)        rc = jp_modeobj(&j, in);
+            else if (kt == 6 && memcmp(kb, "output", 6) == 0)  rc = jp_modeobj(&j, out);
+            else                                               rc = jp_value(&j, 1);
+            if (rc != 0) return -1;
+            jp_ws(&j);
+            if (j.p >= j.end) return -1;
+            if (*j.p == ',') { j.p++; continue; }
+            if (*j.p == '}') { j.p++; break; }
+            return -1;
+        }
+    }
+    jp_ws(&j);
+    return j.p == j.end ? 0 : -1;
+}
+
+typedef struct {
+    int  have_in, have_out;
+    char input[INPUT_MODE_LEN], output[OUTPUT_MODE_LEN];
+    char warn[SC_WARN_LEN];                 /* one text per problem, "; " apart */
+} scres_t;
+
+static void sc_warn(scres_t *r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void sc_warn(scres_t *r, const char *fmt, ...) {
+    size_t used = strlen(r->warn);
+    if (used + 3 >= sizeof(r->warn)) return;
+    if (used) { memcpy(r->warn + used, "; ", 3); used += 2; }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(r->warn + used, sizeof(r->warn) - used, fmt, ap);
+    va_end(ap);
+}
+
+/* The file is not used: no modes, one warning. */
+static void sc_ignored(scres_t *r, const char *file, const char *why) {
+    r->have_in = r->have_out = 0;
+    r->warn[0] = '\0';
+    sc_warn(r, "schema sidecar '%s' ignored: %s", file, why);
+}
+
+/* What one top-level key declares: 1 a usable mode (copied to dst), 0 none,
+ * -1 a problem (text in why). The mode is judged, and shown, as printable
+ * ASCII, a character outside it being '?': as Exec::Agent::Sidecar. */
+static int sc_key(const skey_t *k, int is_input, char *dst, size_t dl, char *why, size_t wl) {
+    const char *key = is_input ? "input" : "output";
+    switch (k->kind) {
+    case SK_NONE: case SK_NOMODE: return 0;
+    case SK_NOTOBJ: snprintf(why, wl, "%s is not an object", key); return -1;
+    case SK_NOTSTR: snprintf(why, wl, "%s.mode is not a string", key); return -1;
+    default: break;
+    }
+    char san[sizeof(k->val) + 1];
+    for (size_t i = 0; i < k->n; i++) {
+        unsigned char c = k->val[i];
+        san[i] = (c >= 0x20 && c <= 0x7e) ? (char)c : '?';
+    }
+    san[k->n] = '\0';
+    int ok = k->total == k->n && (is_input ? input_mode_ok(san) : output_mode_ok(san));
+    if (ok) { snprintf(dst, dl, "%s", san); return 1; }
+    if (is_input && k->n >= 4 && strncmp(san, "raw:", 4) == 0) {
+        snprintf(why, wl, "its input=raw:<name> field name is not valid (allowed: A-Z a-z 0-9 _ . -, 1-64 characters)");
+        return -1;
+    }
+    char shown[48];
+    if (k->total > 40) { memcpy(shown, san, 40); memcpy(shown + 40, "...", 4); }
+    else snprintf(shown, sizeof(shown), "%s", san);
+    snprintf(why, wl, is_input ? "its input mode '%s' is not one of context, raw, raw:<name>, fields"
+                               : "its output mode '%s' is not one of stored, confidential", shown);
+    return -1;
+}
+
+/* Read <script>.schema.json for the modes scripts.conf left to it (want_in,
+ * want_out). A problem with a mode that is not wanted is not reported. */
+static void sidecar_modes(const char *spath, int want_in, int want_out, scres_t *r) {
+    memset(r, 0, sizeof(*r));
+    char file[VALLEN + 16], why[PATH_MAX + 320];
+    if (snprintf(file, sizeof(file), "%s.schema.json", spath) >= (int)sizeof(file)) return;
+
+    struct stat ls, fs;
+    if (lstat(file, &ls) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) return;       /* no sidecar */
+        snprintf(why, sizeof(why), "it cannot be examined: %s", strerror(errno));
+        sc_ignored(r, file, why);
+        return;
+    }
+    if (S_ISLNK(ls.st_mode)) { sc_ignored(r, file, "it is a symbolic link"); return; }
+    if (script_trust_check(file, why, sizeof(why), &fs) != 0) { sc_ignored(r, file, why); return; }
+    if (ls.st_size > SIDECAR_MAX) {
+        sc_ignored(r, file, "it is larger than 65536 bytes");
+        return;
+    }
+    /* Not through a link, and the file that was checked. */
+    int fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(why, sizeof(why), "it cannot be read: %s", strerror(errno));
+        sc_ignored(r, file, why);
+        return;
+    }
+    unsigned char *buf = malloc(SIDECAR_MAX + 1);
+    struct stat os;
+    if (!buf || fstat(fd, &os) != 0 || os.st_dev != ls.st_dev || os.st_ino != ls.st_ino) {
+        close(fd); free(buf);
+        sc_ignored(r, file, buf ? "it changed while it was read" : "it cannot be read: out of memory");
+        return;
+    }
+    size_t len = 0;
+    ssize_t got = 0;
+    while (len < SIDECAR_MAX + 1 && (got = read(fd, buf + len, SIDECAR_MAX + 1 - len)) > 0) len += (size_t)got;
+    int rerr = errno;
+    close(fd);
+    if (got < 0) {
+        snprintf(why, sizeof(why), "it cannot be read: %s", strerror(rerr));
+        sc_ignored(r, file, why);
+        free(buf);
+        return;
+    }
+    if (len > SIDECAR_MAX) { sc_ignored(r, file, "it is larger than 65536 bytes"); free(buf); return; }
+
+    skey_t in, out;
+    int isobj = 0;
+    int bad = sidecar_scan(buf, len, &in, &out, &isobj);
+    free(buf);
+    if (bad)       { sc_ignored(r, file, "it is not valid JSON");    return; }
+    if (!isobj)    { sc_ignored(r, file, "it is not a JSON object"); return; }
+
+    for (int is_input = 1; is_input >= 0; is_input--) {
+        if (!(is_input ? want_in : want_out)) continue;
+        int rc = is_input ? sc_key(&in, 1, r->input, sizeof(r->input), why, sizeof(why))
+                          : sc_key(&out, 0, r->output, sizeof(r->output), why, sizeof(why));
+        if (rc > 0) { if (is_input) r->have_in = 1; else r->have_out = 1; }
+        else if (rc < 0) sc_warn(r, "schema sidecar '%s': %s ignored: %s", file, is_input ? "input" : "output", why);
+    }
+}
+
+/* Fill in the input and output modes scripts.conf left unset (expl: bit 0 set
+ * = input= was given, bit 1 = output=) from the script's sidecar, else the
+ * defaults. in / out hold the explicit values or "". */
+static void apply_sidecar(const char *spath, int expl, char *in, size_t inl,
+                          char *out, size_t outl, modeinfo_t *mi) {
+    modeinfo_t local;
+    if (!mi) mi = &local;
+    mi->warn[0] = '\0';
+    mi->in_src  = (expl & 1) ? "scripts.conf" : "default";
+    mi->out_src = (expl & 2) ? "scripts.conf" : "default";
+    if (!(expl & 1)) snprintf(in, inl, "context");
+    if (!(expl & 2)) snprintf(out, outl, "stored");
+    if ((expl & 3) == 3) return;
+    scres_t r;
+    sidecar_modes(spath, !(expl & 1), !(expl & 2), &r);
+    if (r.have_in)  { snprintf(in, inl, "%s", r.input);   mi->in_src = "sidecar"; }
+    if (r.have_out) { snprintf(out, outl, "%s", r.output); mi->out_src = "sidecar"; }
+    snprintf(mi->warn, sizeof(mi->warn), "%s", r.warn);
+}
+
 /* check-path: print the ownership verdict for one path (OK / DENY <reason> /
  * UNKNOWN <reason>). Exit 0 for OK, 1 otherwise. For operators and the parity
  * test; the serve path applies the same check before every run. */
@@ -1098,9 +1546,10 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
 
     char spath[VALLEN], pname[NAMELEN], imode[INPUT_MODE_LEN], omode[OUTPUT_MODE_LEN];
     char dlist[VALLEN];
+    modeinfo_t mi;
     if (!find_script_all(scripts_conf, c->ownership_strict, name, spath, sizeof(spath),
                          pname, sizeof(pname), imode, sizeof(imode), omode, sizeof(omode),
-                         dlist, sizeof(dlist))) {
+                         dlist, sizeof(dlist), &mi)) {
         printf("DENY not-allowlisted\n");
         free(c); return 0;
     }
@@ -1129,12 +1578,18 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
         strncat(writ, p->writable[i], sizeof(writ) - strlen(writ) - 1);
     }
 
+    /* The sidecar's warnings (T-056) are text from a file name: one line, and
+     * no '|', which separates the fields. */
+    for (char *q = mi.warn; *q; q++)
+        if ((unsigned char)*q < 0x20 || *q == 0x7f || *q == '|') *q = '?';
+
     /* dispatchers=* : no limit, every trusted dispatcher (T-063). */
     printf("OK path=%s|profile=%s|run_as=%s|nnp=%d|caps=%s|writable=%s|input=%s|output=%s"
-           "|ownership=%s|dispatchers=%s|script_path=%s\n",
+           "|ownership=%s|dispatchers=%s|script_path=%s|input_source=%s|output_source=%s"
+           "|sidecar=%s\n",
            spath, pname, p->run_as, p->nnp, caps, writ, imode, omode,
            c->ownership_strict ? "strict" : "warn", dlist[0] ? dlist : "*",
-           c->path_env + strlen(PATH_ENV_PREFIX));
+           c->path_env + strlen(PATH_ENV_PREFIX), mi.in_src, mi.out_src, mi.warn);
     free(c);
     return 0;
 }
@@ -1168,9 +1623,9 @@ static int cmd_resolve(const char *agent_conf, const char *scripts_conf,
  * v2 carries confidential run input. In v2, stdin is the context JSON for an
  * input=context script (with an "input" object when there is input), context
  * is the context JSON for CTRL_EXEC_CONTEXT (no input, no caller token; the
- * agent builds both), and the fields are the input itself. The executor never
- * parses JSON: it takes the mode from its own scripts.conf and picks which of
- * these to deliver. FRAME_V2_MAGIC sits where v1 has the reqid length and is
+ * agent builds both), and the fields are the input itself. The executor does
+ * not parse the frame's JSON: it takes the mode from its own scripts.conf (or
+ * the script's schema sidecar, T-056) and picks which of these to deliver. FRAME_V2_MAGIC sits where v1 has the reqid length and is
  * larger than MAX_FRAME, so an executor that predates v2 fails its first length
  * check and replies "malformed request" without running anything; this
  * executor reads either form (a v1 frame is a run with no input).
@@ -2337,7 +2792,7 @@ static void handle_conn(int cfd, config_t *cfg, const char *scripts_conf,
         /* The output mode is not needed here (see output_mode_ok): NULL. */
         if (!find_script_all(scripts_conf, cfg->ownership_strict, script, spath, sizeof(spath),
                              pname, sizeof(pname), imode, sizeof(imode), NULL, 0,
-                             dlist, sizeof(dlist))) {
+                             dlist, sizeof(dlist), NULL)) {
             buf_add(&err, "executor: script not permitted\n", 31);
         } else if (dlist[0] && !(disp_id_ok(disp, displen) && strlen(disp) == displen
                                  && dispatchers_has(dlist, disp))) {

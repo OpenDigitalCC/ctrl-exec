@@ -54,6 +54,9 @@ if (!$epid) {
 }
 for (1 .. 100) { last if -S $sock; select undef, undef, undef, 0.05 }
 ok -S $sock, 'executor started' or BAIL_OUT('executor did not start');
+# The agent applies the ownership rule to a sidecar (T-056) as the executor's test build does.
+$ENV{CE_TEST_TRUSTED_UID} = $>;
+$ENV{CE_TEST_TRUSTED_TOP} = $d;
 ok $rig->start, 'agent started' or BAIL_OUT('agent did not start: ' . $rig->log_text);
 
 my $JSON = JSON::PP->new;
@@ -120,6 +123,34 @@ subtest 'a line pasted with non-breaking spaces just works' => sub {
     run_script('ctx');
     is scalar(() = substr($rig->log_text, $from) =~ /config-nonascii-space/g), 1,
         'once per load, not per run';
+};
+
+# T-056: a schema sidecar is watched with scripts.conf: one added, changed or
+# removed is in effect at the next run, in the agent and in the executor, with
+# no reload command and no scripts.conf edit.
+subtest 'a schema sidecar edited: used by the next run, no reload' => sub {
+    scripts("ctx = $d/s/ctx.sh\n");
+    like run_script('ctx')->{stdout} // '', qr/ctx mode=context/, 'no sidecar: context';
+    my $from = $rig->log_len;
+    write_file("$d/s/ctx.sh.schema.json", '{"input":{"mode":"fields"}}', 0644);
+    my $r = run_script('ctx');
+    is $r->{exit}, 0, 'runs' or diag explain $r;
+    like $r->{stdout}, qr/ctx mode=fields/, 'sidecar added: both sides read input.mode=fields';
+    ok $rig->wait_log(qr/ACTION=allowlist-reload REASON=changed/, 5, $from), 'the reload is logged';
+    $from = $rig->log_len;
+    write_file("$d/s/ctx.sh.schema.json", '{"input":{"mode":"context"}}', 0644);
+    like run_script('ctx')->{stdout} // '', qr/ctx mode=context/, 'sidecar changed: context again';
+    $from = $rig->log_len;
+    write_file("$d/s/ctx.sh.schema.json", '{"input":{"mode":"bogus"}}', 0644);
+    $r = run_script('ctx');
+    like $r->{stdout} // '', qr/ctx mode=context/, 'a bad mode: the default';
+    ok $rig->wait_log(qr/ACTION=sidecar-ignored REASON="[^"]*input ignored[^"]*" SCRIPT=ctx/, 5, $from),
+        'one warning in the agent log';
+    $from = $rig->log_len;
+    run_script('ctx');
+    unlike substr($rig->log_text, $from), qr/sidecar-ignored/, 'once per load, not per run';
+    unlink "$d/s/ctx.sh.schema.json";
+    like run_script('ctx')->{stdout} // '', qr/ctx mode=context/, 'sidecar removed: context';
 };
 
 # T-137: scripts.d and profiles.d are watched and read by both sides: a script

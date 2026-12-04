@@ -480,6 +480,7 @@ Response:
           "profile": "cert-deploy", "profile_applied": true,
           "user": "root", "run_as": "root", "caps": ["CAP_CHOWN"], "writable": ["/etc/ssl"],
           "nnp": false, "input": "context", "output": "stored", "limited": false,
+          "input_source": "default", "output_source": "default",
           "ownership_check": "OK" },
         { "name": "stray", "decision": "deny", "reason": "not-in-script-dirs",
           "source": "executor", "path": "/tmp/stray.sh", "profile": "default",

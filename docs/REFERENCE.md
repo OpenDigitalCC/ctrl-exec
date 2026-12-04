@@ -2453,8 +2453,9 @@ reports `script not permitted: its input mode '<value>' is not one of context,
 raw, raw:<name>, fields`. `/capabilities` lists each script's `input` mode.
 
 All three modes work with and without the executor. With the executor, the
-mode is taken from the executor's own reading of `scripts.conf`, as the path
-and profile are; the agent's reading only decides what it checks and sends
+mode is taken from the executor's own reading of `scripts.conf` (and, when it
+sets no `input=`, of the script's schema sidecar, below), as the path and
+profile are; the agent's reading only decides what it checks and sends
 first. The executor applies its own limits to what the agent hands it: at most
 32 fields, names as above, and at most 4194304 bytes (4 MiB) of values in
 total, so a `max_input_bytes` above 4 MiB on the agent is refused at the
@@ -2471,6 +2472,70 @@ executor refuses a run that needs input with `ctrl-exec-executor does not
 support run input: it is older than this agent. Restart
 ctrl-exec-executor.service ...`; runs without input, of `input=context`
 scripts, still go through it unchanged.
+
+#### Declaring the mode in the script's schema sidecar
+
+A script that needs `input=fields` or `output=confidential` says so in its own
+schema sidecar (`<script>.schema.json`, see `SCHEMA-SIDECAR.md`), so that no
+host's `scripts.conf` has to repeat it. Since 0.14.22, when the script's
+`scripts.conf` entry does not set `input=` (or `output=`), the agent takes it
+from the sidecar:
+
+```json
+{
+  "input":  { "mode": "fields" },
+  "output": { "mode": "confidential" }
+}
+```
+
+`input.mode` takes the values `input=` takes (`context`, `raw`, `raw:<name>`,
+`fields`), `output.mode` the values `output=` takes (`stored`,
+`confidential`). The two keys sit beside the sidecar's other keys (`input`
+also carries the `required` and `fields` descriptions a consumer reads); only
+the string `mode` inside each is read for this, and nothing else in the sidecar
+changes how a script runs.
+
+The mode of a script is, in this order:
+
+1. `input=` / `output=` on its `scripts.conf` (or `scripts.d`) line, when it
+   sets one: an explicit value always wins, key by key (`input=context` is
+   explicit);
+2. the sidecar's `input.mode` / `output.mode`;
+3. the default, `context` and `stored`.
+
+The sidecar is used only when it can be trusted as the script is. It is
+ignored whole, with the default (or the line's value) applying, when:
+
+- it is a symbolic link;
+- it, or a directory above it, is not owned by root or is writable by group or
+  others, or it is not a regular file (the rule the script itself must pass,
+  `script_ownership`; a sidecar breaking it is ignored under `warn` as well as
+  `strict`, because a sidecar anyone could edit would let them turn
+  confidential delivery off);
+- it is larger than 64 KiB (65536 bytes);
+- it is not valid JSON (RFC 8259, UTF-8, nesting at most 512) or not a JSON
+  object.
+
+A mode that is not one of the values above, or `input` / `output` that is not
+an object holding a `mode` string, is ignored on its own. Each case is one
+warning, naming the file and the reason, in the agent log
+(`ACTION=sidecar-ignored`) at start and at each reload, in `self-check`
+(`[warning: ...]`) and as a note in `doctor` (`script-sidecar`). Nothing is
+reported for a script with no sidecar, for a sidecar with no `mode`, or for a
+mode `scripts.conf` already sets. An edit to a sidecar is picked up before the
+next request, like one to `scripts.conf`.
+
+The executor never takes the mode from the agent. It reads `scripts.conf` and
+the sidecar itself, as root, with the same rules (the ownership check on the
+sidecar is the executor's own), so a front end that disagrees, or a sidecar
+swapped by a user, cannot change how input is delivered. An executor older
+than the agent does not read the sidecar and would deliver input as context, so
+upgrade the agent and the executor together. Where
+the mode is shown: `self-check` lists `input: <mode> (sidecar)` for each script
+that takes one from its sidecar, `ced audit` marks it with `*`, and the audit
+(`GET /audit`) entries carry `input_source` and `output_source`
+(`scripts.conf`, `sidecar` or `default`), with `sidecar_warnings` when a
+sidecar was ignored. `/capabilities` lists the effective `input` and `output`.
 
 ---
 
@@ -2510,7 +2575,8 @@ empty value, `output=Confidential`) is skipped, and a run of it reports
 `script not permitted: its output mode '<value>' is not one of stored,
 confidential`. The executor reads the same value from its own `scripts.conf`
 and skips such an entry too. `/capabilities` lists each script's `output`
-mode.
+mode. A script's sidecar can declare it instead ("Declaring the mode in the
+script's schema sidecar", above).
 
 The protection depends on the agent's declaration: the dispatcher cannot tell
 that output is secret unless the agent marks the result. A result without the

@@ -21,7 +21,7 @@ surface, and once core ships it the bridge can be built against it independently
 The governing invariant is that **core never interprets the schema body.** It
 treats the sidecar as opaque JSON it carries from the agent to the consumer; it
 derives one identity string from it; it never executes it and never uses it to
-alter how a script runs.
+alter how a script runs (but for the two delivery modes, see *Delivery modes*).
 
 | Concern | Owner |
 | --- | --- |
@@ -56,8 +56,9 @@ Rules enforced by the agent:
   is not in the allowlist.
 - Maximum size **64 KiB**. Larger → treated as absent (see *Fallbacks*).
 - Must parse as a JSON **object**. Otherwise → treated as absent.
-- Read as data only. The agent does **not** act on any field; it forwards the
-  body and moves on.
+- Read as data only. The agent does **not** act on any field, except the two
+  delivery modes `input.mode` and `output.mode` (see *Delivery modes*); it
+  forwards the body and moves on.
 - Re-read on `SIGHUP` alongside the allowlist.
 
 
@@ -129,6 +130,31 @@ If `argv` is omitted, the consumer falls back to emitting each
 `arguments.properties` value in declaration order, and **should** warn that the
 ordering is implicit. Authors are encouraged to always supply `argv` for
 deterministic mapping. Core ignores `argv` entirely.
+
+
+### Delivery modes `input` and `output` (core-interpreted)
+
+Two top-level keys are read by the agent itself (and by the executor), not only
+carried: the script's delivery modes, for a script whose `scripts.conf` line
+does not set `input=` / `output=`.
+
+```json
+"input":  { "mode": "fields", "required": ["cert", "key"], "fields": { "cert": { "description": "PEM" } } },
+"output": { "mode": "confidential" }
+```
+
+- `input.mode` *(string)* - `context`, `raw`, `raw:<name>` or `fields`, the
+  values `input=` takes in `scripts.conf`. The rest of `input` (`required`,
+  `fields`: what the fields are, `secret` marks one) is for the consumer.
+- `output.mode` *(string)* - `stored` or `confidential`, the values `output=`
+  takes.
+
+This is the one place the contract above is stepped over: these two strings
+change how a run is delivered, so they are read under conditions (a
+root-owned sidecar that is not a symbolic link, at most 64 KiB, a JSON object;
+`scripts.conf` wins; any other value is ignored with a warning) set out in
+REFERENCE.md, "Declaring the mode in the script's schema sidecar". Nothing else
+in the sidecar changes behaviour, and the body is still advertised verbatim.
 
 
 ### Enforcement: an optional agent hook

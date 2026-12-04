@@ -138,7 +138,8 @@ is 0770 root:ctrl-exec - readable by all members of the `ctrl-exec` group.
 
 Options for handling sensitive output:
 
-- Declare the script `output=confidential` in the agent's `scripts.conf`
+- Declare the script `output=confidential` in the agent's `scripts.conf` (or
+  `output.mode` in its schema sidecar, 0.14.22 and later)
   (0.13.0 and later on the agent): the output is returned in the synchronous
   response only and the stored record keeps the exit status; async runs of the
   script are refused. An agent older than 0.13.0 does not mark its results, so

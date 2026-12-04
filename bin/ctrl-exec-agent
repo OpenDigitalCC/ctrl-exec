@@ -476,7 +476,7 @@ sub mode_serve ($opts) {
     # pairing appends to both, and takes effect without a restart. Their paths
     # come from agent.conf, so the signature is taken once it is loaded.
     my $trusted_path;
-    my $watched = sub {
+    my $base_watched = sub {
         # profiles.d and scripts.d (T-137) are watched with their files: one
         # added, changed or removed is picked up like an edit of the main file.
         Exec::Agent::Server::config_files_signature($CONFIG_PATH, $ALLOWLIST_PATH,
@@ -484,6 +484,20 @@ sub mode_serve ($opts) {
             Exec::Agent::Config::scripts_dir_for($ALLOWLIST_PATH),
             grep { defined } ($config ? $config->{ca} : undef), $trusted_path);
     };
+    # The schema sidecar of each script (T-056) can declare its input and output
+    # modes: an edit to one is picked up like one to scripts.conf. One state per
+    # sidecar path of the loaded allowlist.
+    my $sidecar_stats = sub {
+        my %s;
+        for my $e (values %{ $allowlist // {} }) {
+            next unless ref $e eq 'HASH';
+            my $p = "$e->{path}.schema.json";
+            $s{$p} = Exec::Agent::Server::config_files_signature($p);
+        }
+        return \%s;
+    };
+    my $compose = sub ($base, $sc) { join '|', $base, map { "$_=$sc->{$_}" } sort keys %$sc };
+    my $watched = sub { $compose->($base_watched->(), $sidecar_stats->()) };
     my $files_sig = $watched->();
     eval {
         $config    = Exec::Agent::Config::load_config($CONFIG_PATH);
@@ -520,6 +534,7 @@ MSG
 
     Exec::Agent::Config::log_skipped($skipped);
     Exec::Agent::Config::log_ownership_warnings($allowlist);
+    Exec::Agent::Config::log_sidecar_warnings($allowlist);
     Exec::Agent::Config::log_unknown_options($allowlist);
 
     # Profiles are enforced only by the executor. If scripts declare non-default
@@ -574,7 +589,9 @@ MSG
         # Taken first, so a change made while this reload reads the files is
         # seen at the next connection. A path that changes with agent.conf
         # makes the next check differ once more: one extra, harmless reload.
-        $files_sig = $watched->();
+        my $base_before = $base_watched->();
+        my $sc_before   = $sidecar_stats->();
+        $files_sig = $compose->($base_before, $sc_before);
         Exec::Log::log_action('INFO', { ACTION => 'allowlist-reload', REASON => $why });
         warn "Reloading agent.conf, allowlist, schemas, revocation list, and trusted-dispatcher map...\n";
 
@@ -593,8 +610,15 @@ MSG
             $config       = $plan->{config};
             $allowlist    = $plan->{allowlist};
             $skipped      = $plan->{skipped};
+            # The sidecars of the new allowlist: a sidecar of a script that was
+            # already loaded keeps the state taken before the reload read it, the
+            # sidecar of one that was added is stated now.
+            my $sc_now = $sidecar_stats->();
+            exists $sc_before->{$_} and $sc_now->{$_} = $sc_before->{$_} for keys %$sc_now;
+            $files_sig = $compose->($base_before, $sc_now);
             Exec::Agent::Config::log_skipped($skipped);
             Exec::Agent::Config::log_ownership_warnings($allowlist);
+            Exec::Agent::Config::log_sidecar_warnings($allowlist);
             Exec::Agent::Config::log_unknown_options($allowlist);
             $rate_config  = $config->{rate_limit} // {};
             $max_children = $config->{max_children} // 256;
@@ -1414,7 +1438,14 @@ sub mode_self_check {
         # no paired dispatcher has and unknown options (T-063).
         my $warn    = join '', map { " [warning: $_->{text}]" }
             Exec::Agent::Config::script_warnings($name, $allowlist, $paired_ids);
-        print "  Script '$name': $path  (profile: $profile$limit) [$ok]$warn\n";
+        # The delivery modes a sidecar declares (T-056), and where each came from.
+        my $modes   = join '', map { ", $_->[0]: $_->[1] ($_->[2])" }
+            grep { $_->[2] ne 'default' }
+            ([ input  => Exec::Agent::Config::script_input_mode($name, $allowlist),
+               Exec::Agent::Config::script_input_source($name, $allowlist) ],
+             [ output => Exec::Agent::Config::script_output_mode($name, $allowlist),
+               Exec::Agent::Config::script_output_source($name, $allowlist) ]);
+        print "  Script '$name': $path  (profile: $profile$limit$modes) [$ok]$warn\n";
     }
 
     # With executor_socket set every run goes through the executor; if it is

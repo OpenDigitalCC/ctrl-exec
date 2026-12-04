@@ -141,6 +141,24 @@ subtest 'scripts.conf: skipped, missing, not executable, unknown option and disp
     like $p->{fix}, qr/executor_socket = .*systemctl enable --now ctrl-exec-executor/, 'fix: the executor';
 };
 
+subtest 'a schema sidecar that is ignored is a note (T-056)' => sub {
+    my $um = umask 022;    # a sidecar the umask made group-writable would be ignored too
+    my $rig = rig(allowlist => "ok = ok.sh\n");
+    my $d = $rig->{dir};
+    spew($rig->{allow}, "ok = $d/ok.sh\nbad = $d/bad.sh\ngood = $d/good.sh\n");
+    script("$d/$_.sh") for qw(bad good);
+    spew("$d/bad.sh.schema.json",  '{"input":{"mode":"nonsense"}}');
+    spew("$d/good.sh.schema.json", '{"input":{"mode":"fields"}}');
+    my $f = run_checks($rig);
+    my @n = by_check($f, 'script-sidecar');
+    is scalar(@n), 1, 'one note, for the sidecar that is ignored';
+    is $n[0]{severity}, 'note', 'a note';
+    like $n[0]{what}, qr/Script 'bad': schema sidecar '\Q$d\E\/bad\.sh\.schema\.json': input ignored: its input mode 'nonsense'/,
+        'names the script, the file and the reason';
+    like $n[0]{fix}, qr/input= \/ output= in scripts\.conf/, 'fix: say it in scripts.conf, or correct the sidecar';
+    umask $um;
+};
+
 subtest 'the ownership rule: a note per reason under warn, a problem under strict' => sub {
     my $rig = rig(second_ca => 1);
     my $d = $rig->{dir};

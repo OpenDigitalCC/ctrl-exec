@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.22 — a script declares its input and output modes in its schema sidecar
+
+Upgrading from 0.14.21: nothing to do. A script whose `scripts.conf` line sets `input=` / `output=` behaves as before; upgrade the agent and the executor together: an executor older than the agent does not read the sidecar, so it delivers input as context, not as files, for a script that relies on its sidecar; a new executor with an older agent refuses such a run ("declares ... input=fields, but the request carried no input").
+
+- **Added** the agent takes a script's `input` and `output` modes from its schema sidecar (`<script>.schema.json`: `{"input": {"mode": "fields"}, "output": {"mode": "confidential"}}`, the layout cert-deploy's sidecar already uses for `input`) when its `scripts.conf` line does not set them; an explicit `input=` or `output=` on the line wins, key by key, and the default applies when neither says. The executor reads the sidecar itself, as root, and never takes the mode from the agent; the sidecar is used only if it is root-owned with every directory above it, not group- or world-writable, a regular file and not a symbolic link, at most 64 KiB and a JSON object (whatever `script_ownership` says), and only the two `mode` strings are read, with exactly the values `input=` and `output=` take. Anything else is ignored with one warning naming the file and the reason (agent log `ACTION=sidecar-ignored`, `self-check`, `doctor` note `script-sidecar`). `self-check` shows each mode taken from a sidecar, `ced audit` marks it with `*`, and `GET /audit` entries carry `input_source`, `output_source` and `sidecar_warnings`. An edit to a sidecar is picked up like one to `scripts.conf`. A cert-deploy install needs no `input=fields` in `scripts.conf` any more. (T-056)
+
 ## 0.14.21 — a read-only LuCI page for the OpenWrt agent
 
 Upgrading from 0.14.20: nothing to do.

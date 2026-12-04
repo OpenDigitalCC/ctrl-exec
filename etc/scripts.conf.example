@@ -46,6 +46,14 @@
 # Any other value skips the entry. The dispatcher relies on the mark, so an
 # agent older than 0.13 (no mark) has its output stored as before.
 #
+# input= and output= may be left out for a script whose schema sidecar
+# (<script>.schema.json) declares them as {"input":{"mode":"fields"},
+# "output":{"mode":"confidential"}}: the agent, and the executor on its own
+# reading, take the mode from the sidecar when this line sets none (0.14.22).
+# A value here always wins. A sidecar that is a symlink, not root-owned, group-
+# or world-writable, over 64 KiB or not a JSON object is ignored (with a
+# warning in the log, self-check and doctor).
+#
 # The optional 'dispatchers=<id>[,<id>...]' limits the script to the named
 # dispatchers (ids from the trusted-dispatcher map, as given at pairing; commas,
 # no spaces); order-independent like profile=. Absent: every trusted dispatcher.

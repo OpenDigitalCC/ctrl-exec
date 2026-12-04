@@ -78,7 +78,12 @@ sub perl_resolve {
     # script_path (T-074): the PATH the action gets. The two parsers must reach
     # the same PATH, the default included, for every value valid or not.
     my $sp = Exec::Agent::Config::script_path($config);
-    return "OK path=$path|profile=$prof|run_as=$runas|nnp=$nnp|caps=$caps|writable=$writ|input=$input|output=$output|ownership=$own|dispatchers=$disp|script_path=$sp";
+    # input_source, output_source and sidecar (T-056): where the two modes came from
+    # and why a sidecar was ignored; t/sidecar-parity.t covers the cases.
+    my $isrc = Exec::Agent::Config::script_input_source($name, $al);
+    my $osrc = Exec::Agent::Config::script_output_source($name, $al);
+    my $sidecar = join '; ', @{ Exec::Agent::Config::script_sidecar_warnings($name, $al) };
+    return "OK path=$path|profile=$prof|run_as=$runas|nnp=$nnp|caps=$caps|writable=$writ|input=$input|output=$output|ownership=$own|dispatchers=$disp|script_path=$sp|input_source=$isrc|output_source=$osrc|sidecar=$sidecar";
 }
 
 # --- fixtures: each names the scripts to resolve against one config pair -------

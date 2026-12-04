@@ -191,6 +191,12 @@ sub _script_checks ($config, $conf_path, $allow_path) {
             if ($w->{kind} eq 'ownership') {
                 push @{ $by_reason{ $w->{value} } }, $name;
             }
+            elsif ($w->{kind} eq 'sidecar') {
+                push @per_script, $N->('script-sidecar',
+                    "Script '$name': $w->{text}; the default (or scripts.conf) applies instead.",
+                    'make the sidecar root-owned, not group- or world-writable, a regular file of at most'
+                    . ' 64 KiB with a valid input/output mode, or set input= / output= in scripts.conf');
+            }
             elsif ($w->{kind} eq 'unknown-dispatcher') {
                 my $known = %$paired ? join(', ', sort keys %$paired) : 'none';
                 push @per_script, $N->('script-unknown-dispatcher',

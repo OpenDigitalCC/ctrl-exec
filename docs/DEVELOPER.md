@@ -915,8 +915,19 @@ Functions:
   `output_mode_problem($value)` gives the skip reason for any other value; the
   executor's `find_script` applies the same rule (t/exec-conformance.t).
 
+`script_input_mode($name, $allowlist)`, `script_output_mode`, `script_input_source`, `script_output_source`
+: The effective modes (T-056: the `scripts.conf` value, else the script's schema
+  sidecar via `Exec::Agent::Sidecar::sidecar_modes`, else the default) and where
+  each came from (`scripts.conf`, `sidecar`, `default`). `script_sidecar_warnings`
+  gives why a sidecar was ignored; `log_sidecar_warnings` logs them once per load
+  and `script_warnings` hands them to `self-check` and `doctor`. The executor
+  decides the same from the same files (`sidecar_modes` in
+  `src/ctrl-exec-executor.c`, a bounded validating JSON scanner); keep the two in
+  step: `t/sidecar-parity.t` runs one table (`t/lib/SidecarCases.pm`) through both.
+
 `validate_script($name, $allowlist, $script_dirs)`
-: Returns the script path if `$name` matches `/^[\w-]+$/` and exists in the
+: Returns the script path
+ if `$name` matches `/^[\w-]+$/` and exists in the
   allowlist, `undef` otherwise. Security gate called on every `run` request.
   If `$script_dirs` is provided, re-validates the path at execution time (not
   only at load time), guarding against allowlist modification between load and

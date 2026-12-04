@@ -599,7 +599,10 @@ Schema sidecars are advertised, never executed
 : A script's optional `<script>.schema.json` sidecar (see REFERENCE.md) is read
   only for allowlisted scripts, capped at 64 KiB, and treated as opaque data:
   the agent advertises it on `/capabilities` but never parses its `arguments` /
-  `argv`, never validates against it, and never lets it influence execution. The
+  `argv`, never validates against it, and never lets it influence execution, with one narrow exception (0.14.22): its
+  `input.mode` and `output.mode` strings supply the delivery modes a
+  `scripts.conf` line leaves unset, under the checks in "Confidential input at
+  the executor". The
   allowlist remains the sole gate on what runs - a sidecar cannot widen the
   callable surface, and a sidecar beside a non-allowlisted script is never read.
   This is what lets the schema be safely consumed by an LLM via the MCP bridge:
@@ -618,8 +621,8 @@ JSON context on stdin
 Confidential input
 : A request may carry `input` (named string fields) for values that must not
   appear in the process table: keys, passwords. The script declares in
-  `scripts.conf` how it receives them (`input=context|raw|raw:<name>|fields`,
-  see REFERENCE.md): inside the stdin JSON, as stdin bytes, or as 0600 files in
+  `scripts.conf` (or in its schema sidecar, when the line sets none) how it
+  receives them (`input=context|raw|raw:<name>|fields`, see REFERENCE.md): inside the stdin JSON, as stdin bytes, or as 0600 files in
   a private 0700 directory removed after the run. Input is never placed in
   argv or in the environment (`CTRL_EXEC_INPUT` is only a path), never given
   to either auth hook (they see field names and the total size), never logged
@@ -634,11 +637,14 @@ Confidential input
 
 Confidential input at the executor
 : With `executor_socket` set, the agent hands the input to the executor in the
-  run request (frame v2) and the executor delivers it; the executor never
-  parses JSON. What root does with it:
+  run request (frame v2) and the executor delivers it; the executor does not
+  parse the request, which is length-prefixed fields, and the one JSON it
+  reads is a script's schema sidecar, for the two delivery modes (below). What
+  root does with it:
 
   - It takes the input mode from its own root-owned `scripts.conf`, as it does
-    the path and profile, never from the request. A request that does not fit
+    the path and profile, never from the request (and, when `scripts.conf`
+    sets none, from the script's schema sidecar: see below). A request that does not fit
     the mode (`raw` without exactly one field, `raw:<name>` without that field)
     is refused before anything is created or forked, naming the field.
   - It bounds the input itself before using any of it: at most 32 fields, names
@@ -669,6 +675,22 @@ Confidential input at the executor
     and never followed. If the handler itself dies, the executor removes every
     entry in the `input` directory at its next start-up. A process the action
     left running keeps its open files until it exits.
+  - The delivery modes in a script's schema sidecar (`input.mode`,
+    `output.mode`; T-056) are read by the executor itself, never taken from the
+    front end: the executor is the privileged side and does not trust the
+    network-facing one. The sidecar is used only if it passes the rule the
+    script passes (root-owned with every directory above it, not group- or
+    world-writable, a regular file) and is not a symbolic link, is at most
+    64 KiB, and is a JSON object, whatever `script_ownership` says; otherwise
+    the default applies and the agent logs why. A user who could write the
+    sidecar could otherwise switch a script to or from `input=fields` or
+    `output=confidential`. The file is read with `O_NOFOLLOW` and checked again
+    with `fstat` on the descriptor, and scanned by a bounded validating scanner
+    (no allocation per value, nesting at most 512, strict UTF-8) that keeps only
+    the two `mode` strings and skips everything else. An explicit `input=` or
+    `output=` in `scripts.conf` always wins. The agent's reading of the same
+    file is only for what it reports and checks; the executor never takes the
+    mode from it.
   - The environment gains only `CTRL_EXEC_CONTEXT` (the agent's context JSON
     without input and without the caller's token) for `raw` and `fields`, and
     `CTRL_EXEC_INPUT` (the path) for `fields`. Executor messages name fields
@@ -680,7 +702,7 @@ Confidential output (secrets at rest)
   `ctrl-exec`) for 24 hours, and an async result also waits on the agent in
   `/var/lib/ctrl-exec-agent/runs/` until fetched. A script that prints a
   secret (a new private key) is declared `output=confidential` in the agent's
-  `scripts.conf` (see REFERENCE.md). Its output then reaches the caller in the
+  `scripts.conf` or its schema sidecar (see REFERENCE.md). Its output then reaches the caller in the
   synchronous response and is stored nowhere: the agent marks the result
   `output_confidential`, the dispatcher's run store writes such a result with
   the exit status and metadata only (sync records, and any async result
@@ -1560,7 +1582,7 @@ Pairing
 | CA key theft | 0600 root-only, offline backup, host access controls |
 | Cert remaining valid after unpair | Revocation list on agent; add serial and reload |
 | Compromised dispatcher cert | Add serial to revoked-serials on all agents; reload |
-| Secret script output at rest on the dispatcher | `output=confidential` in the agent's `scripts.conf`: output returned to the caller only, run store keeps exit status; async refused (depends on the agent's declaration; older agents send no mark) |
+| Secret script output at rest on the dispatcher | `output=confidential` in the agent's `scripts.conf` (or `output.mode` in the script's sidecar): output returned to the caller only, run store keeps exit status; async refused (depends on the agent's declaration; older agents send no mark) |
 | Root code through self-upgrade | Not enabled by the package; `dispatchers=` and the auth hook limit who may run it; `--sha256` ties it to the published package files; arguments are tokens, the archive members checked, nothing downloaded; the install runs a copy of the installed version's code (*Self-upgrade*) |
 | Token leaking via logs | Tokens never logged by dispatcher or agent |
 | Token leaking via ps | Use `ENVEXEC_TOKEN` env var not `--token` flag |

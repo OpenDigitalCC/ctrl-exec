@@ -668,6 +668,14 @@ sub mode_audit ($opts, @hosts) {
 # entries. A denied script shows DENY and the executor's reason.
 sub _format_audit ($results, $s) {
     my $list = sub ($v) { ref $v eq 'ARRAY' ? (@$v ? join(',', @$v) : '-') : ($v // '-') };
+    # A mode the script's schema sidecar declares (not scripts.conf, T-056) is marked '*'.
+    my $starred = 0;
+    my $mode = sub ($e, $k) {
+        my $v = $e->{$k} // '?';
+        return $v unless ($e->{"${k}_source"} // '') eq 'sidecar';
+        $starred = 1;
+        return "$v*";
+    };
     printf "%-24s  %-20s  %-12s  %-24s  %-24s  %-4s  %-8s  %-8s  %s\n",
         'HOST', 'SCRIPT', 'USER', 'CAPS', 'WRITABLE', 'NNP', 'INPUT', 'OUTPUT', 'FILE';
     printf "%s\n", '-' x 160;
@@ -692,9 +700,10 @@ sub _format_audit ($results, $s) {
                 (ref $e->{writable} eq 'ARRAY' && @{ $e->{writable} }
                     ? join(':', @{ $e->{writable} }) : 'any'),
                 (!defined $e->{nnp} ? '-' : $e->{nnp} ? 'yes' : 'no'),
-                $e->{input} // '?', $e->{output} // '?', $e->{defined_in} // '-';
+                $mode->($e, 'input'), $mode->($e, 'output'), $e->{defined_in} // '-';
         }
     }
+    print "* declared by the script's schema sidecar, not in scripts.conf\n" if $starred;
 
     print "\n";
     for my $r (grep { ($_->{status} // '') eq 'ok' } @$results) {

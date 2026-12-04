@@ -12,6 +12,7 @@ use Exec::Log qw();
 use Exec::RateLimit qw();
 use Exec::Agent::AgentPairing qw();
 use Exec::Agent::ConfError qw();
+use Exec::Agent::Sidecar qw();
 
 
 # Return the first of the given paths that cannot be read because of a
@@ -694,12 +695,27 @@ sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn
             }
             warn "Allowlist: '$name' - $owner_why; running anyway (script_ownership = warn)\n"
                 if defined $owner_why;
+            # input= and output= the line does not set (T-056): the script's
+            # schema sidecar declares them, else the default stands. The line
+            # wins; the executor derives the same from the same files.
+            my ($input_source, $output_source) = map { exists $annot{$_} ? 'scripts.conf' : 'default' } qw(input output);
+            my @sidecar_warnings;
+            if ($input_source eq 'default' || $output_source eq 'default') {
+                my $sc = Exec::Agent::Sidecar::sidecar_modes($script_path,
+                    $input_source eq 'default', $output_source eq 'default');
+                if (defined $sc->{input})  { $input_mode  = $sc->{input};  $input_source  = 'sidecar' }
+                if (defined $sc->{output}) { $output_mode = $sc->{output}; $output_source = 'sidecar' }
+                @sidecar_warnings = @{ $sc->{warnings} };
+            }
             $allowlist{$name} = {
                 source  => $path,
                 path    => $script_path,
                 profile => ($annot{profile} // 'default'),
                 input   => $input_mode,
                 output  => $output_mode,
+                input_source  => $input_source,
+                output_source => $output_source,
+                (@sidecar_warnings ? (sidecar_warnings => \@sidecar_warnings) : ()),
                 (defined $dispatchers ? (dispatchers => $dispatchers) : ()),
                 (%unknown ? (unknown_options => [ sort keys %unknown ]) : ()),
                 (defined $owner_why ? (ownership_warning => $owner_why) : ()),
@@ -1058,6 +1074,21 @@ sub log_ownership_warnings ($allowlist) {
     }
 }
 
+# Log each schema sidecar that is ignored, or whose input/output mode is (T-056),
+# once per load like log_skipped. The script runs with the mode scripts.conf
+# gives it, else the default.
+sub log_sidecar_warnings ($allowlist) {
+    for my $name (sort keys %{ $allowlist // {} }) {
+        for my $w (@{ script_sidecar_warnings($name, $allowlist) }) {
+            Exec::Log::log_action('WARNING', {
+                ACTION => 'sidecar-ignored',
+                SCRIPT => $name,
+                REASON => $w,
+            });
+        }
+    }
+}
+
 # Log each unknown key=value option on an allowlisted scripts.conf entry, once
 # per load (T-063): a misspelt option would otherwise be ignored without a
 # word. The entry is kept and runs as before.
@@ -1092,7 +1123,7 @@ sub paired_dispatcher_ids ($config) {
 }
 
 # What is worth a warning about one allowlisted script, as a list of
-#   { kind => 'ownership' | 'unknown-dispatcher' | 'unknown-option',
+#   { kind => 'ownership' | 'sidecar' | 'unknown-dispatcher' | 'unknown-option',
 #     value => <reason | dispatcher id | option key>, text => <warning text> }
 # in that order. $paired is paired_dispatcher_ids. self-check prints each text
 # as "[warning: <text>]"; doctor turns each into a finding.
@@ -1100,6 +1131,9 @@ sub script_warnings ($name, $allowlist, $paired) {
     my @w;
     if (defined(my $owner = script_ownership_warning($name, $allowlist))) {
         push @w, { kind => 'ownership', value => $owner, text => $owner };
+    }
+    for my $text (@{ script_sidecar_warnings($name, $allowlist) }) {
+        push @w, { kind => 'sidecar', value => $text, text => $text };
     }
     for my $id (grep { !$paired->{$_} } @{ script_dispatchers($name, $allowlist) // [] }) {
         push @w, { kind => 'unknown-dispatcher', value => $id,
@@ -1173,6 +1207,28 @@ sub script_output_mode ($name, $allowlist) {
     my $entry = $allowlist->{$name};
     return 'stored' unless ref $entry eq 'HASH';
     return $entry->{output} // 'stored';
+}
+
+# Where the input and output modes of a script came from (T-056): 'scripts.conf'
+# (the line sets it), 'sidecar' (the script's schema sidecar declares it) or
+# 'default'.
+sub script_input_source ($name, $allowlist) {
+    my $entry = $allowlist->{$name};
+    return 'default' unless ref $entry eq 'HASH';
+    return $entry->{input_source} // 'default';
+}
+
+sub script_output_source ($name, $allowlist) {
+    my $entry = $allowlist->{$name};
+    return 'default' unless ref $entry eq 'HASH';
+    return $entry->{output_source} // 'default';
+}
+
+# The warnings recorded at load about a script's schema sidecar (T-056): why it,
+# or a mode in it, is ignored. [] when there is nothing to say.
+sub script_sidecar_warnings ($name, $allowlist) {
+    my $entry = $allowlist->{$name};
+    return ref $entry eq 'HASH' ? ($entry->{sidecar_warnings} // []) : [];
 }
 
 # The dispatcher ids a script is limited to (dispatchers=, T-063), as an

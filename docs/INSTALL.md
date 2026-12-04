@@ -292,7 +292,10 @@ run_as = root
 ```
 
 Then `/etc/init.d/ctrl-exec-executor restart` and `/etc/init.d/ctrl-exec-agent
-reload`. The profile has no `writable`, unlike Debian's: a profile with
+reload`. (`input=` and `output=` on a `scripts.conf` line are optional for a
+script that declares them in its schema sidecar, `input.mode` and `output.mode`;
+a value on the line wins. Since 0.14.22; see REFERENCE.md, "Declaring the mode
+in the script's schema sidecar".) The profile has no `writable`, unlike Debian's: a profile with
 `writable` gets a private `/tmp`, and on OpenWrt `/var/run` (procd's ubus
 socket) is under `/tmp`, so the script could not reach procd (it refuses and
 says so). It keeps no capabilities, and `/etc/ctrl-exec-agent` stays read-only
