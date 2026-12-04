@@ -164,15 +164,15 @@ out=$(run probe-netadmin)
 check "caps=CAP_NET_ADMIN (not in the container's set): run fails" "$out" 'keeps CAP_NET_ADMIN, which the executor does not hold'
 if grep -q 'user=' <<< "$out"; then nok "caps=CAP_NET_ADMIN: script output absent"; else ok "caps=CAP_NET_ADMIN: script output absent"; fi
 
-# --- 3. reload without a restart ---------------------------------------------
+# --- 3. scripts.conf changes take effect without a restart ------------------
 started=$(docker inspect -f '{{.State.StartedAt}}' "$AGENT")
 docker exec "$AGENT" sh -c 'echo "probe-new = /opt/ctrl-exec-scripts/probe.sh profile=web" >> /etc/ctrl-exec-agent/scripts.conf'
 out=$(run probe-new)
-check "before reload: the new script is not yet allowed" "$out" 'not (in the allowlist|permitted|allowed)|unknown script|not found'
+check "a new scripts.conf entry is allowed at the next request (reload on change)" "$out" 'user=www-data'
 docker kill -s HUP "$AGENT" > /dev/null
 sleep 2
 out=$(run probe-new)
-check "after docker kill -s HUP: the new script runs" "$out" 'user=www-data'
+check "after docker kill -s HUP: the agent still serves the new script" "$out" 'user=www-data'
 docker exec "$AGENT" sh -c 'echo "probe-new2 = /opt/ctrl-exec-scripts/probe.sh profile=web" >> /etc/ctrl-exec-agent/scripts.conf'
 docker exec "$AGENT" sh -c 'kill -HUP 1'
 sleep 2
