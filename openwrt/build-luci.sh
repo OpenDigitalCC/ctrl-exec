@@ -34,7 +34,9 @@ source "$HERE/target.conf"
 
 SRC="$HERE/luci-app-ctrl-exec"
 PKG=luci-app-ctrl-exec
-MAINTAINER="OpenDigital CC <sjm@opendigital.cc>"
+# The maintainer is written once, in debian/control.
+MAINTAINER=$(sed -n "s/^Maintainer: *//p" "$HERE/../debian/control" | head -n1)
+[ -n "$MAINTAINER" ] || { echo "$0: no Maintainer: line in $HERE/../debian/control" >&2; exit 1; }
 HOMEPAGE="https://github.com/OpenDigitalCC/ctrl-exec"
 # The agent package, LuCI's base (rpcd, the JavaScript runtime and the ACL
 # machinery) and jshn, which the backend uses for its JSON. No version is pinned.

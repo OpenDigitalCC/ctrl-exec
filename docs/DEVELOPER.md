@@ -2033,6 +2033,8 @@ tools/upgrade-rig/run.sh --from <last release>
 ./make-release.sh
 ```
 
+By default the script builds and stops, printing the git steps that follow. `--auto` instead commits the release, tags it, fast-forwards `main` and pushes the branch and tag.
+
 `make-release.sh` will:
 
 - Validate `VERSION` is semver and the working tree is clean

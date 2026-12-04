@@ -3,7 +3,7 @@
 # or repackage a ctrl-exec release under a licensed brand name.
 #
 # Usage:
-#   ./make-release.sh [--no-auto] [--no-deb] [--no-openwrt] [--dry-run]
+#   ./make-release.sh [--auto] [--no-deb] [--no-openwrt] [--dry-run]
 #       Build ctrl-exec-<version>.tar.gz from the current source tree.
 #       Bumps VERSION, creates git tag, generates sbom.json. Also builds the
 #       versioned .deb packages (ctrl-exec-common, ctrl-exec-agent, ctrl-exec)
@@ -11,9 +11,9 @@
 #       release version, and the OpenWrt packages of the agent
 #       (ctrl-exec-agent_<version>_<arch>.ipk for opkg and .apk for OpenWrt
 #       25.12+, openwrt/build-ipk.sh). By default
-#       it then commits the release and pushes the
-#       branch and tag; --no-auto stops after building and prints the manual git
-#       steps instead. --no-deb skips the .deb build; it is also skipped
+#       it stops after building and prints the manual git steps; --auto then
+#       commits the release, tags it, fast-forwards the release branch and
+#       pushes the branch and tag. --no-deb skips the .deb build; it is also skipped
 #       gracefully when debian/ or dpkg-buildpackage is absent. --no-openwrt
 #       skips the .ipk and .apk; they are also skipped, with a warning, when
 #       docker or a builder image (openwrt/target.conf) is absent. --dry-run builds
@@ -98,11 +98,18 @@ build_debs() {
     # the produced .debs are versioned to match. Only add an entry when it
     # differs (the first release at the current changelog version is a no-op).
     local cl_version
+    # Maintainer for the changelog entry: debian/control is the one place it is
+    # written (DEBEMAIL and DEBFULLNAME, if set, still win).
+    ce_maint=$(sed -n "s/^Maintainer: *//p" debian/control | head -n1)
+    [[ "$ce_maint" == *"<"*">"* ]] || { echo "debian/control has no Maintainer: Name <address> line" >&2; exit 1; }
+    ce_maint_name=${ce_maint%% <*}
+    ce_maint_email=${ce_maint##*<}
+    ce_maint_email=${ce_maint_email%>}
     cl_version=$(dpkg-parsechangelog -l debian/changelog -S Version 2>/dev/null || echo "")
     if [[ "$cl_version" != "$version" ]]; then
         info "Adding debian/changelog entry for $version (was ${cl_version:-none})..."
-        DEBEMAIL="${DEBEMAIL:-sjm@opendigital.cc}" \
-        DEBFULLNAME="${DEBFULLNAME:-OpenDigital CC}" \
+        DEBEMAIL="${DEBEMAIL:-$ce_maint_email}" \
+        DEBFULLNAME="${DEBFULLNAME:-$ce_maint_name}" \
         dch --changelog debian/changelog --newversion "$version" \
             --distribution unstable "Release $version" \
             || die "dch failed to set debian/changelog to $version"
@@ -422,10 +429,11 @@ DIST_DIR="dist"
 # Argument parsing
 # ---------------------------------------------------------------------------
 
-# Auto-commit-and-push is the default; --no-auto stops after building and prints
-# the manual git steps. --auto/--force are kept as accepted no-ops for callers
+# Build-only is the default: the script stops after building and prints the
+# manual git steps. --auto (or --force) commits, tags, fast-forwards the release
+# branch and pushes. --no-auto/--manual are kept as accepted no-ops for callers
 # (and habits) that still pass them.
-AUTO=1
+AUTO=0
 BRAND=""
 FROM=""
 BUILD_DEBS=1

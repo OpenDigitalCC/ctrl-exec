@@ -50,7 +50,9 @@ REPO=$(dirname "$HERE")
 source "$HERE/target.conf"
 
 PKG=ctrl-exec-agent
-MAINTAINER="OpenDigital CC <sjm@opendigital.cc>"
+# The maintainer is written once, in debian/control.
+MAINTAINER=$(sed -n "s/^Maintainer: *//p" "$HERE/../debian/control" | head -n1)
+[ -n "$MAINTAINER" ] || { echo "$0: no Maintainer: line in $HERE/../debian/control" >&2; exit 1; }
 HOMEPAGE="https://github.com/OpenDigitalCC/ctrl-exec"
 # The packages the agent's code loads, verified against the 24.10.4 x86_64
 # feeds (opkg info). Each is the package that holds a module the agent or one
