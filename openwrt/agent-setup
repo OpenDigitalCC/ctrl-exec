@@ -116,6 +116,9 @@ cp "$EXAMPLES/ctrl-exec-demonstrator.sh" "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh
 chmod 755 "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
 chown root:root "$SCRIPTS_DIR/ctrl-exec-demonstrator.sh"
 
+# The hourly adoption entry in cron (T-151), exactly once: see agent-cron.
+sh /usr/lib/ctrl-exec/ctrl-exec-agent-cron add || echo "ctrl-exec-agent: could not install the hourly cron entry" >&2
+
 # (After an upgrade, postinst runs doctor once the services are started.)
 if [ "${PKG_UPGRADE}" != "1" ] && [ -n "${seeded:-}" ]; then
     echo "ctrl-exec-agent: installed. Review $CONF_DIR/agent.conf and scripts.conf, then pair:"

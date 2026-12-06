@@ -261,7 +261,7 @@ like $mr, qr/git add "\$DIST_DIR"\/ctrl-exec-agent_"\$\{VERSION\}"_\*\.apk /, 't
     like $pi, qr/^\(\n\@POSTINST_PKG\@\n\)$/m, 'apk post-install: postinst-pkg is inlined in a subshell, as default_postinst sources it';
     like $pi, qr/\[ "\$\{PKG_UPGRADE\}" = "1" \]/, 'apk post-install: doctor only after an upgrade';
     my $pd = slurp("$root/openwrt/apk-pre-deinstall");
-    like $pd, qr/^export pkgname="ctrl-exec-agent"\ndefault_prerm$/m, 'apk pre-deinstall: OpenWrt\'s default_prerm for the package';
+    like $pd, qr/^export pkgname="ctrl-exec-agent"\n(?:#[^\n]*\n|if [^\n]*\n[^\n]*\nfi\n)*default_prerm$/m, 'apk pre-deinstall: OpenWrt\'s default_prerm for the package';
     my $b = slurp("$root/openwrt/build-ipk.sh");
     for my $s (qw(post-install post-upgrade pre-deinstall pre-upgrade)) {
         like $b, qr{--script $s:/in/scripts/$s}, "build-ipk.sh puts the $s script in the .apk";
@@ -411,10 +411,62 @@ like slurp("$root/openwrt/postinst-pkg"), qr/uci set firewall\.ctrl_exec_agent\.
     like $b, qr{^cp "\$HERE/setup\.uci-defaults" "\$R/etc/uci-defaults/98-ctrl-exec-agent-setup"$}m,
         'build-ipk.sh ships the first-boot script as 98 (before the 99 firewall rule)';
     like $b, qr{^cp "\$HERE/agent-setup" "\$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup"$}m, 'and the setup routine';
-    like $b, qr{"\$R/etc/uci-defaults/98-ctrl-exec-agent-setup" \\\n\s+"\$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" \\}, 'both 0755';
+    like $b, qr{"\$R/etc/uci-defaults/98-ctrl-exec-agent-setup" \\\n\s+"\$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" "\$R/usr/lib/ctrl-exec/ctrl-exec-agent-cron" \\}, 'both 0755';
     for my $f (qw(postinst-pkg agent-setup setup.uci-defaults)) {
         is system('sh', '-n', "$root/openwrt/$f"), 0, "openwrt/$f parses as sh";
     }
+}
+
+# --- the hourly adoption cron entry (T-151) ---
+{
+    my $cron = "$root/openwrt/agent-cron";
+    my $ct   = "$tmp/crontab";
+    my $run  = sub { my $o = `CTRL_EXEC_CRONTAB=$ct sh $cron $_[0] 2>&1`; return ($? >> 8, $o) };
+    my $count = sub { my $c = slurp($ct); scalar(() = $c =~ /# ctrl-exec-agent-adopt$/mg) };
+    is system('sh', '-n', $cron), 0, 'openwrt/agent-cron parses as sh';
+
+    spew($ct, "0 3 * * * /bin/true\n# keep me\n");
+    is(($run->('add'))[0], 0, 'add succeeds');
+    is $count->(), 1, 'one adoption entry after the first add';
+    ok index(slurp($ct), "17 * * * * /usr/bin/ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart # ctrl-exec-agent-adopt\n") >= 0,
+        'it runs hourly, restarting only when a certificate is staged';
+    my $once = slurp($ct);
+    $run->('add'); $run->('add');
+    is slurp($ct), $once, 'adding again (an upgrade, the first-boot run) changes nothing';
+    like $once, qr{^0 3 \* \* \* /bin/true\n# keep me\n}, 'the operator\'s lines are untouched';
+
+    # A duplicate or a stale marker line is brought back to exactly one.
+    spew($ct, $once . "30 * * * * old command # ctrl-exec-agent-adopt\n");
+    $run->('add');
+    is $count->(), 1, 'a second marked line is collapsed to one';
+    like slurp($ct), qr{^0 3 \* \* \* /bin/true$}m, '... other lines kept';
+
+    $run->('remove');
+    is $count->(), 0, 'remove takes the entry out';
+    is slurp($ct), "0 3 * * * /bin/true\n# keep me\n", '... and only it';
+    $run->('remove');
+    is slurp($ct), "0 3 * * * /bin/true\n# keep me\n", 'removing again changes nothing';
+
+    unlink $ct;
+    $run->('add');
+    is $count->(), 1, 'add creates a missing crontab';
+    $run->('remove');
+    is $count->(), 0, 'and remove leaves it without the entry';
+    isnt(($run->('bogus'))[0], 0, 'an unknown argument is refused');
+
+    like slurp("$root/openwrt/agent-setup"), qr{^sh /usr/lib/ctrl-exec/ctrl-exec-agent-cron add}m,
+        'the setup (install, upgrade, first boot) adds the entry';
+    for my $f (qw(prerm apk-pre-deinstall)) {
+        like slurp("$root/openwrt/$f"),
+            qr{PKG_UPGRADE\}" != "1" \]; then\n\s+sh /usr/lib/ctrl-exec/ctrl-exec-agent-cron remove}, "$f removes it on removal, not on upgrade";
+        is system('sh', '-n', "$root/openwrt/$f"), 0, "$f parses as sh";
+    }
+    my $b = slurp("$root/openwrt/build-ipk.sh");
+    like $b, qr{^cp "\$HERE/agent-cron" "\$R/usr/lib/ctrl-exec/ctrl-exec-agent-cron"$}m, 'build-ipk.sh ships it';
+    like $b, qr{"\$R/usr/lib/ctrl-exec/ctrl-exec-agent-cron" \\}, '... 0755';
+    unlike slurp("$root/openwrt/keep.d"), qr/crontabs/, 'keep.d does not keep the crontab (the first-boot setup recreates the line)';
+    like slurp("$root/docs/INSTALL.md"), qr/package installs (?:an|the) hourly/i, 'INSTALL says the package installs the entry';
+    unlike slurp("$root/docs/INSTALL.md"), qr/Add a cron entry/, '... and no longer tells the operator to add one';
 }
 
 # --- the variant is named in one place ---

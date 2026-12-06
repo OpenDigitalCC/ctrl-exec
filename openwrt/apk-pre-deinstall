@@ -15,4 +15,14 @@
 . "${IPKG_INSTROOT}/lib/functions.sh"
 export root="${IPKG_INSTROOT}"
 export pkgname="ctrl-exec-agent"
+# On removal (this script without PKG_UPGRADE) take out the package's own
+# hourly cron line (T-151); the pre-upgrade variant exports PKG_UPGRADE=1.
+if [ -z "${IPKG_INSTROOT}" ] && [ "${PKG_UPGRADE}" != "1" ]; then
+    sh /usr/lib/ctrl-exec/ctrl-exec-agent-setup remove-cron || true
+fi
+# On removal (this script without PKG_UPGRADE) take out the package's own
+# hourly cron line (T-151); the pre-upgrade variant exports PKG_UPGRADE=1.
+if [ -z "${IPKG_INSTROOT}" ] && [ "${PKG_UPGRADE}" != "1" ]; then
+    sh /usr/lib/ctrl-exec/ctrl-exec-agent-cron remove || true
+fi
 default_prerm

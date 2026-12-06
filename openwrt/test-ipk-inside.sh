@@ -171,6 +171,15 @@ check "sysupgrade keeps the config and scripts" grep -qx /etc/ctrl-exec-agent/ /
 check "uci-defaults script ran and was removed" [ ! -e /etc/uci-defaults/99-ctrl-exec-agent ]
 check "the first-boot setup script ran at install and was removed (T-136)" [ ! -e /etc/uci-defaults/98-ctrl-exec-agent-setup ]
 expect_mog /usr/lib/ctrl-exec/ctrl-exec-agent-setup "755 root:root"
+expect_mog /usr/lib/ctrl-exec/ctrl-exec-agent-cron "755 root:root"
+# The hourly adoption entry (T-151): in the root crontab exactly once, with the
+# staged-only command, and cron enabled.
+adopt_lines() { grep -c '# ctrl-exec-agent-adopt$' /etc/crontabs/root 2>/dev/null; }
+check "the hourly adoption cron entry is installed once (T-151)" [ "$(adopt_lines)" = 1 ]
+check "it runs hourly and only restarts when a cert is staged" \
+    grep -qx '17 \* \* \* \* /usr/bin/ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart # ctrl-exec-agent-adopt' /etc/crontabs/root
+check "cron is enabled at boot" sh -c 'ls /etc/rc.d/S*cron >/dev/null 2>&1'
+echo '0 3 * * * /bin/true # operator line' >> /etc/crontabs/root
 expect_mog /etc/ctrl-exec-upgrade            "700 root:root"
 check "the install prints the pairing note once" sh -c '[ "$(grep -c "ctrl-exec-agent: installed. Review" /tmp/install.log)" = 1 ]'
 check "one firewall rule for 7443" [ "$(rules)" = 1 ]
@@ -439,6 +448,8 @@ pm_remove > /tmp/remove.log 2>&1
 cat /tmp/remove.log
 pm_not_installed() { ! pm_installed > /dev/null 2>&1; }
 check "package removed" pm_not_installed
+check "remove took out the package's cron line and only that (T-151)" \
+    sh -c '[ "$(grep -c ctrl-exec-agent-adopt /etc/crontabs/root)" = 0 ] && grep -q "# operator line" /etc/crontabs/root'
 check "agent binary gone" [ ! -e /usr/bin/ctrl-exec-agent ]
 check "init scripts gone" [ ! -e /etc/init.d/ctrl-exec-agent ]
 check "agent.conf kept after remove" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
@@ -449,6 +460,8 @@ check "firewall rule unchanged by remove" \
 if pm_install "$IPK" > /tmp/reinstall.log 2>&1; then ok "reinstall"; else nok "reinstall"; fi
 cat /tmp/reinstall.log
 check "agent.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
+check "the reinstall put the cron line back once, beside the operator's (T-151)" \
+    sh -c '[ "$(grep -c ctrl-exec-agent-adopt /etc/crontabs/root)" = 1 ] && [ "$(grep -c "# operator line" /etc/crontabs/root)" = 1 ]'
 check "scripts.conf unchanged by reinstall" cmp /etc/ctrl-exec-agent/scripts.conf /tmp/scripts.conf.before
 check "still one firewall rule" [ "$(rules)" = 1 ]
 check "the operator's rule unchanged by reinstall (enabled, both networks)" \
@@ -462,6 +475,7 @@ cat /tmp/upgrade.log
 VER_B=$(pm_version)
 check "upgraded version installed ($VER_A -> $VER_B)" sh -c '[ -n "$1" ] && [ "$1" != "$2" ]' sh "$VER_B" "$VER_A"
 check "agent.conf unchanged by upgrade" cmp /etc/ctrl-exec-agent/agent.conf /tmp/agent.conf.before
+check "the upgrade left exactly one cron line (T-151)" [ "$(grep -c ctrl-exec-agent-adopt /etc/crontabs/root)" = 1 ]
 check "still one firewall rule after upgrade" [ "$(rules)" = 1 ]
 check "the operator's rule unchanged by upgrade" \
     rule_as_before

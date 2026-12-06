@@ -31,6 +31,8 @@
 #   /usr/lib/ctrl-exec/ctrl-exec-agent-setup   the setup (config, state, scripts
 #                                              directories), run by postinst and at first
 #                                              boot (T-136)
+#   /usr/lib/ctrl-exec/ctrl-exec-agent-cron    the hourly adoption line in the root crontab
+#                                              (T-151), added by the setup, removed by prerm
 #   /etc/uci-defaults/98-ctrl-exec-agent-setup first-boot run of that setup, for a
 #                                              package baked into an image (T-136)
 #   /etc/uci-defaults/99-ctrl-exec-agent       the firewall rule for TCP 7443
@@ -146,6 +148,7 @@ done
 cp "$HERE/firewall.uci-defaults" "$R/etc/uci-defaults/99-ctrl-exec-agent"
 cp "$HERE/setup.uci-defaults" "$R/etc/uci-defaults/98-ctrl-exec-agent-setup"
 cp "$HERE/agent-setup" "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup"
+cp "$HERE/agent-cron" "$R/usr/lib/ctrl-exec/ctrl-exec-agent-cron"
 cp "$HERE/keep.d" "$R/lib/upgrade/keep.d/$PKG"
 
 # Modes: directories and executables 0755, everything else 0644.
@@ -155,7 +158,7 @@ chmod 0755 "$R/usr/bin/ctrl-exec-agent" "$R/usr/sbin/ctrl-exec-executor" \
     "$R/usr/lib/ctrl-exec/ctrl-exec-self-upgrade" \
     "$R/etc/init.d/ctrl-exec-agent" "$R/etc/init.d/ctrl-exec-executor" \
     "$R/etc/uci-defaults/99-ctrl-exec-agent" "$R/etc/uci-defaults/98-ctrl-exec-agent-setup" \
-    "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" \
+    "$R/usr/lib/ctrl-exec/ctrl-exec-agent-setup" "$R/usr/lib/ctrl-exec/ctrl-exec-agent-cron" \
     "$R/usr/share/ctrl-exec/examples/auth-hook-args.example" \
     "$R/usr/share/ctrl-exec/examples/ctrl-exec-demonstrator.sh"
 

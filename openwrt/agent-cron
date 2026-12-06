@@ -1,0 +1,64 @@
+#!/bin/sh
+# ctrl-exec-agent hourly adoption entry (OpenWrt, T-151): installed as
+# /usr/lib/ctrl-exec/ctrl-exec-agent-cron. The agent adopts a renewed
+# certificate only when it restarts. On a systemd host
+# ctrl-exec-agent-renew.timer does that every hour; here one line in the root
+# crontab does. Usage:
+#   ctrl-exec-agent-cron add      make the crontab hold the line exactly once
+#   ctrl-exec-agent-cron remove   take out the package's own line
+# add is run by ctrl-exec-agent-setup (at install, upgrade and, for a package
+# baked into an image or kept across sysupgrade, at first boot); remove by
+# prerm / pre-deinstall on removal, not on upgrade. Both are idempotent.
+#
+# The line is found again by its trailing comment (the marker); other lines are
+# never touched. The command is the systemd service's logic: restart only when a
+# renewed certificate is staged (cert-staged exits 0 then, honouring
+# cert_staging_path); the init script's start promotes the staged certificate
+# (the procd equivalent of ExecStartPre). cron is enabled at boot, and
+# restarted only when the crontab changed. /etc/crontabs is not in keep.d: a
+# sysupgrade that keeps the package recreates the line at first boot, one that
+# drops the package leaves no stale line. No network access. POSIX sh (ash).
+#
+# CTRL_EXEC_CRONTAB overrides the crontab path (tests); with it set, cron's
+# init script is not touched.
+
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+CRON_FILE=${CTRL_EXEC_CRONTAB:-/etc/crontabs/root}
+CRON_MARK='# ctrl-exec-agent-adopt'
+CRON_LINE="17 * * * * /usr/bin/ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart $CRON_MARK"
+
+case "$1" in
+    add)    add=1 ;;
+    remove) add=0 ;;
+    *) echo "usage: $0 add|remove" >&2; exit 2 ;;
+esac
+
+cur=
+[ -f "$CRON_FILE" ] && cur=$(cat "$CRON_FILE")
+n=$(printf '%s\n' "$cur" | grep -cF "$CRON_MARK")
+
+changed=1
+if [ "$add" = 1 ]; then
+    [ "$n" = 1 ] && printf '%s\n' "$cur" | grep -qxF "$CRON_LINE" && changed=0
+else
+    [ "$n" = 0 ] && changed=0
+fi
+
+if [ "$changed" = 1 ]; then
+    mkdir -p "$(dirname "$CRON_FILE")"
+    {
+        [ -n "$cur" ] && printf '%s\n' "$cur" | grep -vF "$CRON_MARK"
+        [ "$add" = 1 ] && printf '%s\n' "$CRON_LINE"
+        :
+    } > "$CRON_FILE.new"
+    chmod 600 "$CRON_FILE.new"
+    mv "$CRON_FILE.new" "$CRON_FILE"
+fi
+
+[ -n "${CTRL_EXEC_CRONTAB}" ] && exit 0
+if [ -x /etc/init.d/cron ]; then
+    [ "$add" = 1 ] && /etc/init.d/cron enable
+    [ "$changed" = 1 ] && /etc/init.d/cron restart >/dev/null 2>&1
+fi
+exit 0

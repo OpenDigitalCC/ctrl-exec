@@ -37,7 +37,7 @@ like $nix, qr/cert-staged\s*\\?\s*\n?\s*&&.*try-restart/s, 'NixOS module: restar
 
 # OpenWrt ships no adoption timer; the documented cron entry is hourly.
 my $inst = slurp("$Bin/../docs/INSTALL.md");
-my ($cron) = $inst =~ /^> (\S+ \S+ \S+ \S+ \S+) ctrl-exec-agent cert-staged/m;
+my ($cron) = $inst =~ m{^> (\S+ \S+ \S+ \S+ \S+) (?:/usr/bin/)?ctrl-exec-agent cert-staged}m;
 ok defined $cron, 'INSTALL documents a cron entry for non-systemd hosts';
 like $cron // '', qr/^\d+ \* \* \* \*$/, 'the documented cron entry runs hourly';
 unlike $inst, qr/check daily at/, 'no daily adoption advice remains';

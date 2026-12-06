@@ -1617,25 +1617,25 @@ because none can fail. If you slow either timer (an override of
 `ctrl-exec-maintenance.timer` or `ctrl-exec-agent-renew.timer`), keep the two
 intervals added together under half of the lifetime.
 
-> **OpenWrt / non-systemd hosts.** The restart-to-adopt mechanism above relies on
-> systemd timers and the `ExecStartPre` promote step, which procd does not
-> provide. The init script *does* promote any staged cert at start (so a manual
-> `/etc/init.d/ctrl-exec-agent restart` adopts it), but nothing triggers that
-> restart automatically. Add a cron entry that restarts only when a cert is
-> staged (`cert-staged` exits 0 when one is, honouring `cert_staging_path`):
+> **OpenWrt.** procd has no timers and no `ExecStartPre` promote step, so the
+> package does it with cron. Its init script promotes any staged cert at start,
+> and the package installs one line in `/etc/crontabs/root` (marked
+> `# ctrl-exec-agent-adopt`, which is how it is found again) that restarts the
+> agent only when a cert is staged (`cert-staged` exits 0 when one is, honouring
+> `cert_staging_path`):
 >
 > ```cron
-> # adopt a staged renewed cert (check hourly, as the systemd timer does)
-> 17 * * * * ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart
+> 17 * * * * /usr/bin/ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart # ctrl-exec-agent-adopt
 > ```
 >
-> The package installs no such entry, so an OpenWrt agent adopts a renewed cert
-> only at its next restart unless you add this one. The restart happens only when
-> a cert is staged. Staging happens at half-life, and the dispatcher's
-> maintenance run is every 4 hours, so with an hourly check a staged cert is
-> adopted at least 7 hours before even a 1-day cert ends. A slower cron entry
-> narrows that margin: keep the check interval, plus 4 hours, well inside half of
-> `cert_days`.
+> The package installs an hourly entry exactly once (an upgrade does not repeat
+> it, and no other crontab line is touched), enables cron at boot and restarts
+> it only when the file changed. Removing the package removes that line only.
+> `/etc/crontabs` is not part of what sysupgrade keeps: an image that includes
+> the package recreates the line at first boot. Staging happens at half-life and
+> the dispatcher's maintenance run is every 4 hours, so a staged cert is adopted
+> at least 7 hours before even a 1-day cert ends. If you edit the line to run
+> less often, keep its interval, plus 4 hours, well inside half of `cert_days`.
 
 
 ## Dispatcher Redundancy
