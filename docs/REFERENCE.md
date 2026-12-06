@@ -1094,6 +1094,8 @@ header: Field | Meaning
 `renew_failed` | One `{agent, error}` per agent whose renewal failed in this pass
 `rotate` | `{rotated: 0|1}`; `serial` (the new serial) when `rotated` is 1; `error` when the rotation check could not run (no `cert` configured, certificate file missing, expiry unreadable)
 `expired` | Agents marked stale because the overlap window closed without their confirmation
+`cert_expired` | One `{agent, expiry}` per agent whose served certificate has expired (`staged_expiry` too when a renewal is staged on it): a ping failed with a TLS error and the expiry last seen is in the past. The dispatcher cannot connect to such an agent, so it cannot renew it
+`cert_expiring` | One `{agent, expiry}` per agent whose served certificate ends before the next maintenance run and has no renewal staged
 `retired` | Agents the previous serial was removed from (0 when no retirement was due, or no agent had taken the new serial)
 `purged` | Async run records removed
 ```
@@ -1102,7 +1104,16 @@ The four original fields (`ok`, `agents`, `pinged`, `failed`) keep their names
 and meaning, except that `ok` is now also 0 for a non-fatal rotation error. The
 exit code is unchanged: 1 only when a phase died. The `ACTION=maintain` summary
 line in the log carries the same counts (`RENEWED`, `RENEW_FAILED`, `ROTATED`,
-`EXPIRED`, `RETIRED`, `PURGED`). `ced ping --json` results gain `renewed` (1)
+`EXPIRED`, `RETIRED`, `PURGED`) and `CERT_EXPIRED` / `CERT_EXPIRING`, the agents above;
+`EXPIRED` itself counts agents marked stale, not expired certificates. Each agent
+in `cert_expired` also gets an `ACTION=cert-expired` ERR line (`ACTION=cert-expiring`
+WARNING for `cert_expiring`) naming the agent, the expiry and the recovery: restart the
+agent when a renewal is staged on it (`ctrl-exec-agent-renew.timer` does so within the
+hour), otherwise re-pair it (`ctrl-exec-agent request-pairing --dispatcher <host>` on
+the agent, then `ctrl-exec-dispatcher approve <reqid>`). `ced list-agents` shows
+`CERT EXPIRY` as the certificate the agent serves, as its last successful ping reported
+it, and `staged=<expiry> (not yet adopted)` beside it while a renewal is staged but not
+adopted; an unreachable agent keeps its last seen expiry. `ced ping --json` results gain `renewed` (1)
 or `renew_error` on an agent whose certificate was due and renewed or failed
 during that ping; the API never renews and is unchanged.
 

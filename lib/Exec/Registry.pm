@@ -227,6 +227,49 @@ sub update_expiry (%opts) {
     });
 }
 
+# Record what is known of an agent's certificates (T-152), leaving every other
+# field alone. `expiry` is the expiry of the certificate the agent SERVES, as
+# its last successful ping reported it; `staged_expiry` is that of a renewed
+# certificate the agent has staged but not yet adopted (set when the dispatcher
+# delivers a renewal, cleared once a ping shows nothing staged). A record that
+# predates these fields has `expiry` only and no `staged_expiry`; both stay
+# optional. Writes only when something changes. No-op (returns 0) when the
+# agent is not registered.
+#
+# Required opts:
+#   hostname => $str
+# Optional opts:
+#   served   => $str   (openssl notAfter string) the served certificate's expiry
+#   staged   => $str   the staged certificate's expiry
+#   clear_staged => 1  forget the staged expiry (the agent adopted or lost it)
+sub update_cert_state (%opts) {
+    my $hostname = $opts{hostname} or croak "hostname required";
+    my $dir      = $opts{registry_dir} // $REGISTRY_DIR;
+    my $path     = "$dir/$hostname.json";
+    my $changed  = 0;
+
+    _locked($dir, sub {
+        return unless -f $path;
+        my $record = eval { decode_json(slurp($path)) } // return;
+        if (defined $opts{served} && length $opts{served}
+                && ($record->{expiry} // '') ne $opts{served}) {
+            $record->{expiry} = $opts{served};
+            $changed = 1;
+        }
+        if (defined $opts{staged} && length $opts{staged}
+                && ($record->{staged_expiry} // '') ne $opts{staged}) {
+            $record->{staged_expiry} = $opts{staged};
+            $changed = 1;
+        }
+        if ($opts{clear_staged} && exists $record->{staged_expiry}) {
+            delete $record->{staged_expiry};
+            $changed = 1;
+        }
+        write_atomic($path, encode_json($record)) if $changed;
+    });
+    return $changed;
+}
+
 # Refresh the cached tags for an existing agent. Tags are reported live by the
 # agent in /capabilities; discovery calls this to cache them in the registry so
 # list-agents --tags can filter offline (Option C). Replaces the tags field.

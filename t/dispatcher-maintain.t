@@ -114,7 +114,8 @@ sub reset_run {
 
 # The T-100 fields of a quiet pass.
 my %QUIET = (renewed => [], renew_failed => [], rotate => { rotated => 0 },
-             expired => 0, retired => 0, purged => 0);
+             expired => 0, retired => 0, purged => 0,
+             cert_expired => [], cert_expiring => []);
 
 sub run_maintain {
     my ($opts) = @_;

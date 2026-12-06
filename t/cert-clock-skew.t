@@ -92,7 +92,7 @@ subtest 'a certificate the agent refuses is a failed renewal, not a recorded exp
     local *Exec::CA::sign_csr      = sub { "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n" };
     local *Exec::CA::read_ca_cert  = sub { 'CA' };
     local *Exec::Engine::_extract_expiry = sub { 'Dec  7 12:00:00 2026 GMT' };
-    local *Exec::Registry::update_expiry = sub { push @expiry_calls, {@_} };
+    local *Exec::Registry::update_cert_state = sub { my %a = @_; push @expiry_calls, \%a if defined $a{staged} };
     local *Exec::Log::log_action   = sub { push @logs, { level => $_[0], %{ $_[1] } } };
     local *Exec::Engine::_fan_out = sub {
         return [ { name => 'cxa1', target => 'cxa1:7443',

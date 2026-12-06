@@ -1601,7 +1601,10 @@ agent (`ACTION=cert-promote`), and retried on the next maintenance run. A failed
 maintenance phase also makes `ced maintain` exit 1, so
 `ctrl-exec-maintenance.service` shows as failed in `systemctl --failed` (the
 timer still fires on its next interval; there is no restart loop). A cert
-that fails repeatedly will eventually expire and require re-pairing. Alert on
+that fails repeatedly will eventually expire and require re-pairing (the
+dispatcher cannot connect to an agent whose certificate has expired, so it
+cannot renew it); `ced maintain` logs `ACTION=cert-expired` for such an agent
+and `ACTION=cert-expiring` for one about to. Alert on
 those ERR lines so a stalled renewal is visible well before expiry.
 
 To change cert lifetime, update `cert_days` in `ctrl-exec.conf`. Existing certs

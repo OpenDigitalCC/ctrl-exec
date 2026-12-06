@@ -292,14 +292,10 @@ sub ping_all (%opts) {
         # refuses (renewal stays with the issuing CA). The expiry it reports is
         # recorded, so list-agents follows the issuing dispatcher's renewals.
         my $pinned = defined _pinned_ca($config, $f->{name});
-        if ($pinned && ($result->{status} // '') eq 'ok'
-                && defined Exec::CertInfo::expiry_epoch($result->{expiry})) {
-            my $rec = eval { Exec::Registry::get_agent(hostname => $f->{name},
-                registry_dir => $config->{registry_dir}) } // {};
-            eval { Exec::Registry::update_expiry(hostname => $f->{name},
-                expiry => $result->{expiry}, registry_dir => $config->{registry_dir}) }
-                if ($rec->{expiry} // '') ne $result->{expiry};
-        }
+        # Record the expiry of the certificate the agent serves (and forget a
+        # staged one once nothing is staged), and flag an agent whose served
+        # certificate has expired or is about to (T-152).
+        _note_cert_state($result, $f->{name}, $config);
         if ($renew && !$pinned && ($result->{status} // '') eq 'ok' && $result->{expiry}
                 && !$result->{staged}) {
             require Exec::CA;
@@ -1545,6 +1541,54 @@ sub _x509_cached ($pem) {
     return $x509 ? ($X509_CACHE{$pem} = $x509) : undef;
 }
 
+# A served certificate that ends before the next maintenance run (the shipped
+# ctrl-exec-maintenance.timer is every 4 h) counts as about to expire.
+our $MAINTENANCE_INTERVAL = 4 * 3600;
+
+# What a ping (or its failure) says about the certificate an agent serves
+# (T-152). Updates the registry (`expiry` = the served certificate's expiry as
+# last seen by a successful ping; `staged_expiry` cleared once the agent shows
+# nothing staged) and marks the result:
+#   cert_state    'expired' | 'expiring'   (absent for a healthy agent)
+#   cert_expiry   the served expiry the state is about
+#   staged_expiry a renewal staged on the agent and not yet adopted, if any
+# An agent that serves an expired certificate cannot be pinged at all (the
+# dispatcher verifies the agent's certificate), so the failed ping is the
+# evidence only together with the recorded expiry: a TLS failure alone is not
+# proof, a TLS failure with a recorded expiry in the past is.
+sub _note_cert_state ($result, $name, $config) {
+    my $dir = $config->{registry_dir};
+    my $now = time();
+    my $rec = eval { Exec::Registry::get_agent(hostname => $name,
+        registry_dir => $dir) } // {};
+
+    if (($result->{status} // '') eq 'ok') {
+        my $served = $result->{expiry};
+        my $epoch  = Exec::CertInfo::expiry_epoch($served);
+        return unless defined $epoch;
+        eval { Exec::Registry::update_cert_state(hostname => $name,
+            served => $served, clear_staged => ($result->{staged} ? 0 : 1),
+            registry_dir => $dir) };
+        $result->{staged_expiry} = $rec->{staged_expiry}
+            if $result->{staged} && defined $rec->{staged_expiry};
+        # A staged renewal is adopted within the hour; only an agent with nothing
+        # staged is left to expire.
+        return if $result->{staged} && $epoch > $now;
+        if    ($epoch <= $now)                         { $result->{cert_state} = 'expired' }
+        elsif ($epoch - $now < $MAINTENANCE_INTERVAL)  { $result->{cert_state} = 'expiring' }
+        $result->{cert_expiry} = $served if $result->{cert_state};
+        return;
+    }
+
+    return unless ($result->{error} // '') =~ /^TLS handshake/;
+    my $epoch = Exec::CertInfo::expiry_epoch($rec->{expiry});
+    return unless defined $epoch && $epoch <= $now;
+    $result->{cert_state}  = 'expired';
+    $result->{cert_expiry} = $rec->{expiry};
+    $result->{staged_expiry} = $rec->{staged_expiry} if defined $rec->{staged_expiry};
+    return;
+}
+
 # Returns true if the cert should be renewed.
 # Renewal is due when remaining validity is less than half of cert_days.
 # Returns false (safe default) if the expiry string cannot be parsed.
@@ -1639,7 +1683,10 @@ sub _renew_one (%opts) {
     # resolved connect address, which under lookup_by=ip would create a stray
     # IP-keyed record).
     my $expiry = _extract_expiry($cert_pem) // 'unknown';
-    Exec::Registry::update_expiry(hostname => $name, expiry => $expiry,
+    # The agent has only STAGED this certificate: it serves the old one until its
+    # next restart (T-151), so record it as staged. The served expiry is recorded
+    # from the next ping that sees it.
+    Exec::Registry::update_cert_state(hostname => $name, staged => $expiry,
         registry_dir => $config->{registry_dir});
 
     Exec::Log::log_action('INFO', {
