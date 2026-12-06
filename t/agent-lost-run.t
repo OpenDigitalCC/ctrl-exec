@@ -75,9 +75,15 @@ sub crash {
     }
     kill 'KILL', $j->{job_pid};
     kill 'KILL', -$spid if $spid;
-    for (1 .. 100) {
-        last unless -e "/proc/$j->{job_pid}/stat" && (do { open my $f, '<', "/proc/$j->{job_pid}/stat"; (<$f> // '') !~ /\)\s+Z/ });
-        Time::HiRes::sleep(0.05);
+    # Wait for the job AND the script to be gone (or zombies). SIGKILL is
+    # delivered at once but acted on when the process next runs; on a loaded
+    # host the script can still be alive when /result looks, and the agent then
+    # rightly stops it and says "its script was stopped".
+    for my $p (grep { defined } $j->{job_pid}, $spid) {
+        for (1 .. 100) {
+            last unless defined Exec::Agent::AsyncRunner::_proc_start($p);
+            Time::HiRes::sleep(0.05);
+        }
     }
 }
 
