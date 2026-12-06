@@ -831,7 +831,7 @@ sub mode_maintain ($opts) {
         my $msg = "Agent '$c->{agent}': its certificate expires on $c->{expiry}, before the next"
             . ' maintenance run, and no renewed certificate is staged. Check the renewal errors above and'
             . " the agent's log; if renewal cannot succeed, re-pair it before then: on $c->{agent}:"
-            . " sudo ctrl-exec-agent request-pairing --dispatcher " . _dispatcher_address($config) . ','
+            . " sudo ctrl-exec-agent request-pairing --dispatcher " . Exec::Pairing::dispatcher_address($config) . ','
             . ' then: sudo ctrl-exec-dispatcher approve <reqid>';
         push @expiring_lines, $msg;
         Exec::Log::log_action('WARNING', { ACTION => 'cert-expiring', AGENT => $c->{agent},
@@ -880,16 +880,6 @@ sub mode_maintain ($opts) {
     exit 1 if @failed;
 }
 
-# The address an agent is told to re-pair against (T-155). The registry does
-# not record the address an agent paired against, and ctrl-exec.conf has no
-# address setting, so the one configured name there is: an explicit
-# dispatcher_id. Without one, the placeholder stays (the hostname the id would
-# default to is not known to be one the agent can reach).
-sub _dispatcher_address ($config) {
-    my $id = ref $config eq 'HASH' ? $config->{dispatcher_id} : undef;
-    return (defined $id && $id =~ /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/) ? $id : '<this-host>';
-}
-
 # The maintain line for an agent whose served certificate has expired (T-152).
 # The dispatcher verifies the certificate an agent serves, so it cannot connect
 # to the agent, and therefore cannot renew it: renewal needs that connection.
@@ -905,7 +895,7 @@ sub _cert_expired_message ($c, $config = undef) {
             . ' ctrl-exec-agent-renew.timer does this within the hour); if it stays unreachable, re-pair it.';
     }
     else {
-        $msg .= " Re-pair it: on $c->{agent}: sudo ctrl-exec-agent request-pairing --dispatcher " . _dispatcher_address($config) . ','
+        $msg .= " Re-pair it: on $c->{agent}: sudo ctrl-exec-agent request-pairing --dispatcher " . Exec::Pairing::dispatcher_address($config) . ','
             . ' then: sudo ctrl-exec-dispatcher approve <reqid>';
     }
     return $msg;

@@ -263,6 +263,18 @@ subtest 'the registry: agents another dispatcher\'s CA issued, expired agents' =
         'names the agent and the CA';
     like $p->{fix}, qr/maintain there.*--rekey/, 'fix: renew there, or re-key here';
     like((by_check($f, 'agent-cert-expired'))[0]{what}, qr/'own-expired'/, 'the expired one named');
+
+    # The re-pair command names the dispatcher by dispatcher_id when one is
+    # configured, else keeps the placeholder (T-155).
+    like((by_check($f, 'agent-cert-expired'))[0]{fix}, qr/--dispatcher <this-host>,/, 'no dispatcher_id: placeholder');
+    like $p->{fix}, qr/--dispatcher <this-host> --rekey/, '... also in the re-key fix';
+    open my $cf, '>>', $x->{conf} or die "conf: $!";
+    print $cf "\ndispatcher_id = ctrl.example.net\n";
+    close $cf;
+    $f = checks($x);
+    like((by_check($f, 'agent-cert-expired'))[0]{fix}, qr/--dispatcher ctrl\.example\.net,/, 'dispatcher_id configured: named');
+    ($p) = by_check($f, 'agent-cert-pinned-expiry');
+    like $p->{fix}, qr/--dispatcher ctrl\.example\.net --rekey/, '... also in the re-key fix';
 };
 
 sub ced {

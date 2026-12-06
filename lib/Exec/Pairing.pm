@@ -98,6 +98,17 @@ sub resolve_dispatcher_id ($config = undef) {
     return $id;
 }
 
+# The address an agent is told to re-pair against in the messages of
+# maintain and doctor (T-155). The registry does not record the address an
+# agent paired against, and ctrl-exec.conf has no address setting, so the one
+# configured name is an explicit dispatcher_id; without one the placeholder
+# stays (the hostname the id would default to is not known to be one the agent
+# can reach). A value that is not a plain name is never put in a command.
+sub dispatcher_address ($config = undef) {
+    my $id = ref $config eq 'HASH' ? $config->{dispatcher_id} : undef;
+    return (defined $id && $id =~ /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/) ? $id : '<this-host>';
+}
+
 # Start pairing mode - listen on port for agent CSR requests
 # Blocks until interrupted (SIGINT/SIGTERM)
 sub run_pairing_mode (%opts) {

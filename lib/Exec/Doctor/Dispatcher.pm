@@ -29,6 +29,7 @@ use Exec::CertInfo         qw();
 use Exec::Registry         qw();
 use Exec::APIClient        qw();
 use Exec::TLS              qw();
+use Exec::Pairing          qw();
 
 use constant EXPIRY_PROBLEM_DAYS => 30;
 
@@ -273,12 +274,12 @@ sub _registry_checks ($config) {
                 . ($days < 0 ? '' : " ($days days)") . '.',
                 "renew it on the dispatcher that issued it (sudo ctrl-exec-dispatcher maintain there),"
                 . " or re-key it with this one: on $h: sudo ctrl-exec-agent request-pairing --dispatcher"
-                . ' <this-host> --rekey');
+                . ' ' . Exec::Pairing::dispatcher_address($config) . ' --rekey');
         }
         elsif ($days < 0) {
             push @f, Exec::Doctor::problem('agent-cert-expired', "Agent '$h': its certificate expired on"
                 . " $a->{expiry}, so this dispatcher can no longer reach it.",
-                "re-pair it: on $h: sudo ctrl-exec-agent request-pairing --dispatcher <this-host>,"
+                "re-pair it: on $h: sudo ctrl-exec-agent request-pairing --dispatcher " . Exec::Pairing::dispatcher_address($config) . ","
                 . ' then: sudo ctrl-exec-dispatcher approve <reqid>');
         }
     }
@@ -350,7 +351,7 @@ sub _rotation_checks ($config) {
                               : 'and the certificate it still trusts is gone (a rotation before'
                               . ' 0.14 replaced it before telling the agents)')
             . ': it refuses this dispatcher.',
-            "re-pair it: on $h: sudo ctrl-exec-agent request-pairing --dispatcher <this-host>,"
+            "re-pair it: on $h: sudo ctrl-exec-agent request-pairing --dispatcher " . Exec::Pairing::dispatcher_address($config) . ","
             . ' then: sudo ctrl-exec-dispatcher approve <reqid>');
     }
     return @f;
