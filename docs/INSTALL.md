@@ -1585,8 +1585,8 @@ How a renewed cert is adopted, by stage:
 2. The agent validates the signed cert and writes it to a *staging* file in its
    own writable state dir (`/var/lib/ctrl-exec-agent/agent.crt.staged`). The live
    cert is untouched and still valid - renewal runs well before expiry.
-3. The agent's `ctrl-exec-agent-renew.timer` notices the staged cert and restarts
-   the service; an `ExecStartPre` step (root) promotes it into the live cert path
+3. The agent's `ctrl-exec-agent-renew.timer` (hourly) notices the staged cert and
+   restarts the service, so a staged cert is adopted within an hour; an `ExecStartPre` step (root) promotes it into the live cert path
    before the server starts, and the agent comes up on the renewed cert.
 
 No operator action is needed during normal operation. To see cert age across the
@@ -1605,7 +1605,14 @@ that fails repeatedly will eventually expire and require re-pairing. Alert on
 those ERR lines so a stalled renewal is visible well before expiry.
 
 To change cert lifetime, update `cert_days` in `ctrl-exec.conf`. Existing certs
-are unaffected until their next renewal.
+are unaffected until their next renewal. `cert_days` is a whole number of days,
+so the shortest lifetime is 1 day: renewal starts with 12 hours left, at the
+latest 4 hours later (the maintenance interval), and the agent adopts within an
+hour after that, leaving at least 7 hours on the old certificate. Every allowed
+`cert_days` therefore fits the shipped timers; the dispatcher gives no warning
+because none can fail. If you slow either timer (an override of
+`ctrl-exec-maintenance.timer` or `ctrl-exec-agent-renew.timer`), keep the two
+intervals added together under half of the lifetime.
 
 > **OpenWrt / non-systemd hosts.** The restart-to-adopt mechanism above relies on
 > systemd timers and the `ExecStartPre` promote step, which procd does not
@@ -1615,14 +1622,17 @@ are unaffected until their next renewal.
 > staged (`cert-staged` exits 0 when one is, honouring `cert_staging_path`):
 >
 > ```cron
-> # adopt a staged renewed cert (check daily at 04:00)
-> 0 4 * * * ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart
+> # adopt a staged renewed cert (check hourly, as the systemd timer does)
+> 17 * * * * ctrl-exec-agent cert-staged && /etc/init.d/ctrl-exec-agent restart
 > ```
 >
-> Because the default cert lifetime is a year and staging happens at half-life, a
-> daily (or even monthly) check is ample. Pick a `cert_days` comfortably longer
-> than your restart cadence so a staged cert is always adopted before the live one
-> expires.
+> The package installs no such entry, so an OpenWrt agent adopts a renewed cert
+> only at its next restart unless you add this one. The restart happens only when
+> a cert is staged. Staging happens at half-life, and the dispatcher's
+> maintenance run is every 4 hours, so with an hourly check a staged cert is
+> adopted at least 7 hours before even a 1-day cert ends. A slower cron entry
+> narrows that margin: keep the check interval, plus 4 hours, well inside half of
+> `cert_days`.
 
 
 ## Dispatcher Redundancy

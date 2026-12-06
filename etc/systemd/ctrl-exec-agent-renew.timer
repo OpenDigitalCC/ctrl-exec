@@ -3,10 +3,14 @@ Description=ctrl-exec agent - adopt a staged renewed certificate
 Documentation=https://github.com/OpenDigitalCC/ctrl-exec
 
 [Timer]
-# Check daily (and shortly after boot) whether a renewed cert has been staged.
-# Renewal runs well before expiry, so a daily adoption cadence has ample margin.
+# Check hourly (and shortly after boot) whether a renewed cert has been staged.
+# The dispatcher renews at half the certificate's life and the agent adopts the
+# staged certificate only when this runs, so the cadence is the longest a staged
+# certificate waits: an hourly run adopts it long before a short-lived (even
+# 1-day) certificate ends. The service restarts the agent only when a certificate
+# is staged; an hourly run with nothing staged does nothing.
 OnBootSec=10min
-OnUnitActiveSec=1d
+OnUnitActiveSec=1h
 Persistent=true
 
 [Install]

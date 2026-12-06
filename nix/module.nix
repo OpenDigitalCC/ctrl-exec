@@ -341,7 +341,7 @@ in
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnBootSec = "10min";
-        OnUnitActiveSec = "1d";
+        OnUnitActiveSec = "1h";
         Persistent = true;
       };
     };

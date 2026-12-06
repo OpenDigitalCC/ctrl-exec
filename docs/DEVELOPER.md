@@ -1680,8 +1680,8 @@ The renewal flow:
    the running server keeps using it (still valid - renewal runs well before
    expiry). No privileged writer is needed: the cert is public material the agent
    owns.
-5. The agent's `ctrl-exec-agent-renew.timer` notices a staged cert and restarts
-   the service. The unit's `ExecStartPre=+ctrl-exec-agent promote-cert` runs as
+5. The agent's `ctrl-exec-agent-renew.timer` (hourly) notices a staged cert and
+   restarts the service. The unit's `ExecStartPre=+ctrl-exec-agent promote-cert` runs as
    root before the server starts, re-validates the staged cert and atomically
    promotes it into the root-owned live cert path (`promote_staged_cert`), then
    the server comes up on the renewed cert. A staged cert that fails validation is
