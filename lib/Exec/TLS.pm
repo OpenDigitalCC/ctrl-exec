@@ -254,4 +254,102 @@ sub response_kex ($resp) {
     return { group => $g, pq => ($g =~ /MLKEM/i ? 1 : 0) };
 }
 
+# The certificate a TLS server presents, read without trusting it (T-155).
+#
+#   my $c = Exec::TLS::read_served_cert($host, $port, timeout => 5);
+#   # { not_after => 'Dec  6 05:10:47 2026 GMT', not_before => ..., serial => 'hex' }
+#   # or undef when no certificate could be read
+#
+# Used only to REPORT what an agent serves when the dispatcher's own connection
+# to it failed at the handshake (an expired certificate is refused there, so
+# the ping never sees it). Why this is safe:
+#   - verification is off, so nothing here decides whether the peer is
+#     trustworthy, and the result is never used as such: the caller reads three
+#     fields to describe the certificate (expiry, serial) and for nothing else;
+#   - nothing is sent on the connection: no HTTP request, and no client
+#     certificate (the dispatcher's cert and key are the process-wide SSL
+#     defaults, so they are overridden to undef here) - a peer that is not the
+#     agent learns nothing and receives no credential;
+#   - the connection is closed straight after the handshake.
+# The shared hardening() options are kept, so the probe offers what the real
+# connection offers. Never dies.
+sub read_served_cert ($host, $port, %o) {
+    my $timeout = $o{timeout} // 5;
+    my $pem = eval { _probe_peer_pem($host, $port, $timeout, 0) }
+           // eval { _probe_peer_pem($host, $port, $timeout, 1) };
+    return unless defined $pem && length $pem;
+    return eval { _describe_pem($pem) };
+}
+
+# One probe connection; $via_callback 0: read the peer certificate after a
+# handshake with verification off. 1: the same, but capture the leaf in a
+# verify callback (which sees it even if the server then aborts the handshake
+# because we sent no client certificate).
+sub _probe_peer_pem ($host, $port, $timeout, $via_callback) {
+    require IO::Socket::SSL;
+    require IO::Select;
+    require Time::HiRes;
+    local $SIG{PIPE} = 'IGNORE';
+    my $captured;
+    my %mode = $via_callback
+        ? (SSL_verify_mode => 0x01, SSL_verify_callback => sub {
+              my ($ok, $store, $name, $err, $cert) = @_;
+              my $depth = eval { Net::SSLeay::X509_STORE_CTX_get_error_depth($store) } // 0;
+              $captured //= Net::SSLeay::PEM_get_string_X509($cert) if $depth == 0 && $cert;
+              return 1;   # never a verdict: keep going, nothing is trusted
+          })
+        : (SSL_verify_mode => 0x00);
+    my $sock = IO::Socket::SSL->new(
+        PeerAddr => $host, PeerPort => $port, Timeout => $timeout,
+        hardening(),
+        %mode,
+        # No client certificate on a probe, whatever the process defaults are.
+        SSL_cert_file => undef, SSL_key_file => undef, SSL_cert => undef, SSL_key => undef,
+        # Verification off needs no CA; with the callback, any CA setting is
+        # moot (the callback accepts everything) but IO::Socket::SSL wants one.
+        ($via_callback ? () : (SSL_ca_file => undef, SSL_ca => undef, SSL_ca_path => undef)),
+    );
+    my $pem = $captured;
+    if ($sock) {
+        my $x509 = $sock->peer_certificate;   # the leaf, owned by the socket
+        $pem //= Net::SSLeay::PEM_get_string_X509($x509) if $x509;
+        # Let the server finish its side before closing: it writes session
+        # tickets (TLS 1.3) right after the handshake, and a write that meets
+        # our already-closed socket kills an agent older than the fix for it
+        # (SIGPIPE in its accept loop). Only reads, and only for a moment:
+        # nothing is sent.
+        $sock->blocking(0);
+        my $sel   = IO::Select->new($sock);
+        my $until = Time::HiRes::time() + 1;
+        while ((my $left = $until - Time::HiRes::time()) > 0) {
+            last unless $sock->pending || $sel->can_read($left);
+            my $n = $sock->sysread(my $junk, 1024);
+            next if !defined $n && ($IO::Socket::SSL::SSL_ERROR == IO::Socket::SSL::SSL_WANT_READ()
+                                 || $IO::Socket::SSL::SSL_ERROR == IO::Socket::SSL::SSL_WANT_WRITE());
+            last unless $n;   # EOF (0) or a real error (undef)
+        }
+        $sock->close(SSL_no_shutdown => 1);
+    }
+    return $pem;
+}
+
+sub _describe_pem ($pem) {
+    my $bio = Net::SSLeay::BIO_new(Net::SSLeay::BIO_s_mem()) or return;
+    Net::SSLeay::BIO_write($bio, $pem);
+    my $x509 = Net::SSLeay::PEM_read_bio_X509($bio);
+    Net::SSLeay::BIO_free($bio);
+    return unless $x509;
+    my $out = eval {
+        my $trim = sub { my $t = shift; $t =~ s/\s+\z//; $t };
+        my $sn = Net::SSLeay::P_ASN1_INTEGER_get_hex(Net::SSLeay::X509_get_serialNumber($x509));
+        {
+            not_after  => $trim->(Net::SSLeay::P_ASN1_TIME_put2string(Net::SSLeay::X509_get_notAfter($x509))),
+            not_before => $trim->(Net::SSLeay::P_ASN1_TIME_put2string(Net::SSLeay::X509_get_notBefore($x509))),
+            serial     => lc($sn // ''),
+        };
+    };
+    Net::SSLeay::X509_free($x509);
+    return $out;
+}
+
 1;

@@ -776,6 +776,8 @@ sub mode_maintain ($opts) {
                 # the next run (T-152).
                 my $cs = $r->{cert_state} // next;
                 my $rec = { agent => $who, expiry => $r->{cert_expiry} };
+                $rec->{serial} = $r->{cert_serial} if defined $r->{cert_serial};
+                $rec->{source} = $r->{cert_source} if defined $r->{cert_source};
                 $rec->{staged_expiry} = $r->{staged_expiry} if defined $r->{staged_expiry};
                 push @{ $cs eq 'expired' ? \@cert_expired : \@cert_expiring }, $rec;
             }
@@ -819,16 +821,17 @@ sub mode_maintain ($opts) {
     # (T-152), each naming the agent, the expiry and what recovers it.
     my @expiring_lines;
     for my $c (@cert_expired) {
-        my $msg = _cert_expired_message($c);
+        my $msg = _cert_expired_message($c, $config);
         Exec::Log::log_action('ERR', { ACTION => 'cert-expired', AGENT => $c->{agent},
-            EXPIRY => $c->{expiry}, (defined $c->{staged_expiry} ? (STAGED => $c->{staged_expiry}) : ()),
+            EXPIRY => $c->{expiry}, (defined $c->{serial} ? (SERIAL => $c->{serial}) : ()),
+            (defined $c->{staged_expiry} ? (STAGED => $c->{staged_expiry}) : ()),
             MESSAGE => $msg });
     }
     for my $c (@cert_expiring) {
         my $msg = "Agent '$c->{agent}': its certificate expires on $c->{expiry}, before the next"
             . ' maintenance run, and no renewed certificate is staged. Check the renewal errors above and'
             . " the agent's log; if renewal cannot succeed, re-pair it before then: on $c->{agent}:"
-            . ' sudo ctrl-exec-agent request-pairing --dispatcher <this-host>,'
+            . " sudo ctrl-exec-agent request-pairing --dispatcher " . _dispatcher_address($config) . ','
             . ' then: sudo ctrl-exec-dispatcher approve <reqid>';
         push @expiring_lines, $msg;
         Exec::Log::log_action('WARNING', { ACTION => 'cert-expiring', AGENT => $c->{agent},
@@ -867,7 +870,7 @@ sub mode_maintain ($opts) {
             . ", rotated: $rotate{rotated}, expired: $expired, retired: $retired"
             . ", purged: $purged\n";
         print "Renewal error: $_->{agent}: $_->{error}\n" for @renew_failed;
-        print "Certificate expired: $_\n" for map { _cert_expired_message($_) } @cert_expired;
+        print "Certificate expired: $_\n" for map { _cert_expired_message($_, $config) } @cert_expired;
         print "Certificate expiring: $_\n" for @expiring_lines;
         print "Certificates: " . scalar(@cert_expired) . " expired, " . scalar(@cert_expiring)
             . " expiring before the next run\n" if @cert_expired || @cert_expiring;
@@ -877,21 +880,32 @@ sub mode_maintain ($opts) {
     exit 1 if @failed;
 }
 
+# The address an agent is told to re-pair against (T-155). The registry does
+# not record the address an agent paired against, and ctrl-exec.conf has no
+# address setting, so the one configured name there is: an explicit
+# dispatcher_id. Without one, the placeholder stays (the hostname the id would
+# default to is not known to be one the agent can reach).
+sub _dispatcher_address ($config) {
+    my $id = ref $config eq 'HASH' ? $config->{dispatcher_id} : undef;
+    return (defined $id && $id =~ /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/) ? $id : '<this-host>';
+}
+
 # The maintain line for an agent whose served certificate has expired (T-152).
 # The dispatcher verifies the certificate an agent serves, so it cannot connect
 # to the agent, and therefore cannot renew it: renewal needs that connection.
 # A renewal the agent has staged is adopted by restarting it; otherwise only
 # pairing it again recovers it.
-sub _cert_expired_message ($c) {
-    my $msg = "Agent '$c->{agent}': its certificate expired on $c->{expiry}, so this dispatcher"
-        . ' can no longer connect to it or renew it.';
+sub _cert_expired_message ($c, $config = undef) {
+    my $msg = "Agent '$c->{agent}': its certificate expired on $c->{expiry}"
+        . (($c->{source} // '') eq 'served' ? ' (read from the certificate it serves)' : '')
+        . ', so this dispatcher can no longer connect to it or renew it.';
     if (defined $c->{staged_expiry}) {
         $msg .= " A renewed certificate (to $c->{staged_expiry}) is staged on the agent but not adopted:"
             . " on $c->{agent}: sudo systemctl restart ctrl-exec-agent (the agent's"
             . ' ctrl-exec-agent-renew.timer does this within the hour); if it stays unreachable, re-pair it.';
     }
     else {
-        $msg .= " Re-pair it: on $c->{agent}: sudo ctrl-exec-agent request-pairing --dispatcher <this-host>,"
+        $msg .= " Re-pair it: on $c->{agent}: sudo ctrl-exec-agent request-pairing --dispatcher " . _dispatcher_address($config) . ','
             . ' then: sudo ctrl-exec-dispatcher approve <reqid>';
     }
     return $msg;
@@ -1628,7 +1642,7 @@ sub _format_ping_results ($results) {
             $host,
             $r->{status}  // 'error',
             $r->{rtt}     // '?',
-            $r->{expiry}  // '?',
+            $r->{expiry}  // (defined $r->{cert_expiry} ? "$r->{cert_expiry} (expired)" : '?'),
             $r->{version} // '?',
             Exec::TLS::kex_label(defined $r->{kex}
                 ? { group => $r->{kex}, pq => $r->{kex_pq} } : undef);

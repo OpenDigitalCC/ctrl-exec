@@ -296,7 +296,7 @@ sub ping_all (%opts) {
         # Record the expiry of the certificate the agent serves (and forget a
         # staged one once nothing is staged), and flag an agent whose served
         # certificate has expired or is about to (T-152).
-        _note_cert_state($result, $f->{name}, $config);
+        _note_cert_state($result, $f->{name}, $config, $f->{target}, $port);
         if ($renew && !$pinned && ($result->{status} // '') eq 'ok' && $result->{expiry}
                 && !$result->{staged}) {
             require Exec::CA;
@@ -1575,7 +1575,7 @@ our $MAINTENANCE_INTERVAL = 4 * 3600;
 # dispatcher verifies the agent's certificate), so the failed ping is the
 # evidence only together with the recorded expiry: a TLS failure alone is not
 # proof, a TLS failure with a recorded expiry in the past is.
-sub _note_cert_state ($result, $name, $config) {
+sub _note_cert_state ($result, $name, $config, $target = undef, $default_port = undef) {
     my $dir = $config->{registry_dir};
     my $now = time();
     my $rec = eval { Exec::Registry::get_agent(hostname => $name,
@@ -1600,12 +1600,47 @@ sub _note_cert_state ($result, $name, $config) {
     }
 
     return unless ($result->{error} // '') =~ /^TLS handshake/;
-    my $epoch = Exec::CertInfo::expiry_epoch($rec->{expiry});
-    return unless defined $epoch && $epoch <= $now;
+
+    # The handshake failed, so the ping said nothing about the certificate.
+    # What the agent serves decides (T-155): read it from a probe connection.
+    # The registry's stored expiry can be wrong (0.14.22 recorded expiries of
+    # certificates the agent never served), so it is only the fallback for when
+    # the served certificate cannot be read.
+    my $served = defined $target
+        ? _read_served_cert(parse_host($target, $default_port // $DEFAULT_PORT)) : undef;
+    my ($expiry, $epoch);
+    if ($served && defined($epoch = Exec::CertInfo::expiry_epoch($served->{not_after}))) {
+        $expiry = $served->{not_after};
+        # The served certificate is the agent's real expiry: record it.
+        eval { Exec::Registry::update_cert_state(hostname => $name, served => $expiry,
+            registry_dir => $dir) };
+        $result->{cert_serial}     = $served->{serial}     if length($served->{serial} // '');
+        $result->{cert_not_before} = $served->{not_before} if length($served->{not_before} // '');
+        $result->{cert_source}     = 'served';
+    }
+    else {
+        $expiry = $rec->{expiry};
+        $epoch  = Exec::CertInfo::expiry_epoch($expiry);
+        $result->{cert_source} = 'registry';
+    }
+    unless (defined $epoch && $epoch <= $now) {
+        delete $result->{cert_source};
+        return;
+    }
     $result->{cert_state}  = 'expired';
-    $result->{cert_expiry} = $rec->{expiry};
+    $result->{cert_expiry} = $expiry;
     $result->{staged_expiry} = $rec->{staged_expiry} if defined $rec->{staged_expiry};
     return;
+}
+
+# The certificate an agent presents, read on a connection of its own (T-155):
+# { not_after, not_before, serial } or undef. A seam over
+# Exec::TLS::read_served_cert, which explains why this is safe: verification is
+# off and nothing is sent, so the result is for reporting the served expiry
+# and for nothing else.
+sub _read_served_cert ($host, $port) {
+    require Exec::TLS;
+    return Exec::TLS::read_served_cert($host, $port);
 }
 
 # Returns true if the cert should be renewed.
