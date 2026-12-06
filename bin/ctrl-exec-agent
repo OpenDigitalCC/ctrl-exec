@@ -774,6 +774,12 @@ MSG
     # cannot interrupt anything else (the handshake, a log write). Each handler
     # restores the default disposition and mask before doing anything else.
     my $chld = POSIX::SigSet->new(POSIX::SIGCHLD());
+    # A peer that closes during or right after the handshake must not kill the
+    # agent (T-157): the handshake runs in this process, and its next write to
+    # the closed socket would raise SIGPIPE, whose default action ends the
+    # process. Ignored, the write fails with EPIPE and that connection is
+    # dropped. Scripts get the default back (Exec::Agent::Runner, before exec).
+    $SIG{PIPE} = 'IGNORE';
     $SIG{CHLD} = sub { };
     POSIX::sigprocmask(POSIX::SIG_BLOCK(), $chld);
 

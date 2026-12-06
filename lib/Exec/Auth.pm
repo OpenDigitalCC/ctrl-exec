@@ -365,6 +365,8 @@ sub _run_hook ($hook, $context, $timeout = undef) {
         close $out_w;
         open STDERR, '>', '/dev/null';
 
+        # An ignored SIGPIPE survives exec; the hook gets the default (T-157).
+        $SIG{PIPE} = 'DEFAULT';
         exec { $hook } $hook;
         exit AUTH_DENIED;   # only reached if exec fails
     }

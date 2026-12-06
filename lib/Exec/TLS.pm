@@ -315,8 +315,10 @@ sub _probe_peer_pem ($host, $port, $timeout, $via_callback) {
         $pem //= Net::SSLeay::PEM_get_string_X509($x509) if $x509;
         # Let the server finish its side before closing: it writes session
         # tickets (TLS 1.3) right after the handshake, and a write that meets
-        # our already-closed socket kills an agent older than the fix for it
-        # (SIGPIPE in its accept loop). Only reads, and only for a moment:
+        # our already-closed socket kills an agent older than 0.14.26 (SIGPIPE
+        # in its accept loop, T-157). The agents that serve an expired
+        # certificate are by definition not yet upgraded, so this stays for as
+        # long as such agents are in use. Only reads, and only for a moment:
         # nothing is sent.
         $sock->blocking(0);
         my $sel   = IO::Select->new($sock);

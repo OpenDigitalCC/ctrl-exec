@@ -200,6 +200,10 @@ sub run_pairing_mode (%opts) {
     # reaches the caller's own handling (it reaps the renewal-check child).
     my $stop = sub { $stopped ||= 'signal'; };
     local @SIG{qw(INT TERM)} = ($stop, $stop);
+    # A peer that closes mid-handshake must not kill the listener (T-157): the
+    # write to it fails with EPIPE instead of raising SIGPIPE. Local, so the
+    # caller's disposition returns with the sub.
+    local $SIG{PIPE} = 'IGNORE';
 
     my $sel = IO::Select->new($server);
     $sel->add(\*STDIN) if $interactive;

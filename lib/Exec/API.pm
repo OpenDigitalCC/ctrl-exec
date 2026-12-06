@@ -200,6 +200,11 @@ sub run (%opts) {
     my $max_children = $config->{api_max_children} // 64;
     my $live = 0;
 
+    # A peer that closes mid-handshake or before the reply must not kill the
+    # listener (T-157): the write fails with EPIPE instead of raising SIGPIPE.
+    # The auth hook gets the default back before exec (Exec::Auth).
+    $SIG{PIPE} = 'IGNORE';
+
     # Reap children as they finish.
     $SIG{CHLD} = sub {
         while (waitpid(-1, WNOHANG) > 0) { $live-- }
