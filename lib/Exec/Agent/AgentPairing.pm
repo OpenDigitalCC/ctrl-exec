@@ -1197,6 +1197,18 @@ sub _run_or_die (@args) {
     return Exec::Cmd::run_or_die(@args);
 }
 
+# The reason in `openssl verify` output, on one line: the "error N at M depth
+# lookup: <reason>" text, else the last non-empty line.
+sub _verify_reason ($out) {
+    $out //= '';
+    my @lines = grep { length } map { s/^\s+|\s+$//gr } split /\n/, $out;
+    return '' unless @lines;
+    my ($err) = grep { /^error \d+ at \d+ depth lookup:\s*\S/ } @lines;
+    my $line = defined $err ? $err =~ s/^error \d+ at \d+ depth lookup:\s*//r : $lines[-1];
+    $line =~ s/\s+/ /g;
+    return length $line > 200 ? substr($line, 0, 200) : $line;
+}
+
 # Validate a candidate (renewed) cert before adopting it: it must verify against
 # the agent's CA and its public key must match the agent's existing private key
 # (renewal preserves the key). The cert is public material, so this is a
@@ -1241,8 +1253,14 @@ sub validate_cert (%o) {
     # to a bad cert. Either way this fails closed (no adoption).
     my $vout = `openssl verify -CAfile \Q$ca_file\E \Q$cpath\E 2>&1`;
     return (0, "openssl not available") if ($? >> 8) == 127;
-    return (0, "renewed cert does not verify against the agent CA")
-        unless $? == 0;
+    if ($? != 0) {
+        # openssl's own message, one line: "certificate is not yet valid" says
+        # the clocks disagree, "unable to get local issuer certificate" the CA
+        # (T-150).
+        my $why = _verify_reason($vout);
+        return (0, "renewed cert does not verify against the agent CA"
+                 . (length $why ? ": $why" : ''));
+    }
 
     # 2. Public key of the cert must equal the public key of the agent's key.
     my $cpub = `openssl x509 -in \Q$cpath\E -noout -pubkey 2>/dev/null`;

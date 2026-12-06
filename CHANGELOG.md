@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.25 — a renewed certificate is accepted by an agent whose clock is behind
+
+Upgrading from 0.14.24: nothing to do. Certificates already issued keep their dates; the next issue and renewal start one hour in the past. A dispatcher older than 0.14.25 renewing an agent whose clock is behind still fails, so upgrade the dispatcher.
+
+- **Fixed** an agent whose clock was a second or more behind the dispatcher's refused a renewed certificate (`renewed cert does not verify against the agent CA`: the certificate was not yet valid), and the dispatcher logged `renew-complete` and showed the refused certificate's expiry in `list-agents` as if the renewal had worked. Every certificate the dispatcher issues (agent pairing, agent renewal, its own) now starts one hour before issuance and ends `cert_days` after it, so an agent's clock may lag by up to an hour. The agent's refusal reason now carries openssl's own message (`...: certificate is not yet valid`). The dispatcher reads the agent's refusal: it logs `ACTION=renew` with the agent's reason, counts it in `maintain`'s `RENEW_FAILED`, and records no expiry for the agent. The certificates are signed with `openssl ca -startdate`, which every OpenSSL version has (`x509 -req -not_before` is 3.4 and later). (T-150)
+
 ## 0.14.24 — a repeated profile section is reported
 
 Upgrading from 0.14.23: nothing to do. The agent and the executor start, reload and resolve every profile exactly as before.

@@ -32,7 +32,9 @@ sub rig {
     return \%r;
 }
 
-# Days of validity of a PEM certificate, from its own notBefore/notAfter.
+# Days of validity of a PEM certificate, from its own notBefore/notAfter. A
+# certificate starts one hour before issuance (T-150), so that hour is not
+# part of the lifetime.
 sub validity_days {
     my ($pem) = @_;
     my $f = File::Temp->new(SUFFIX => '.pem');
@@ -41,7 +43,7 @@ sub validity_days {
     my @l = `openssl x509 -in $f -noout -startdate -enddate`;
     my ($s) = $l[0] =~ /notBefore=(.+)/;
     my ($e) = $l[1] =~ /notAfter=(.+)/;
-    return (Exec::CertInfo::expiry_epoch($e) - Exec::CertInfo::expiry_epoch($s)) / 86400;
+    return (Exec::CertInfo::expiry_epoch($e) - Exec::CertInfo::expiry_epoch($s) - $Exec::CA::BACKDATE_SECONDS) / 86400;
 }
 
 sub paired_days {

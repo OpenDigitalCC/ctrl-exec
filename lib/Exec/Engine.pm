@@ -1622,6 +1622,19 @@ sub _renew_one (%opts) {
     if (defined(my $iderr = _identity_error($ua))) { die "renew refused: $iderr\n" }
     die "renew-complete failed: " . $resp2->status_line unless $resp2->is_success;
 
+    # The agent answers HTTP 200 whether or not it staged the certificate; a
+    # refusal (it does not verify, wrong key, cannot write) is in the body as
+    # {"status":"error","error":...}. Treat that as a failed renewal: nothing
+    # is recorded as the agent's expiry, and the caller logs and counts it
+    # (T-150). A body that is not JSON, or has no status, is an older or
+    # unknown agent's success reply and is accepted as before.
+    my $reply = _json_hash($resp2->content);
+    if (ref $reply eq 'HASH' && ($reply->{status} // '') eq 'error') {
+        my $why = $reply->{error} // 'no reason given';
+        $why =~ s/\s+/ /g;
+        die "agent refused the renewed certificate: $why\n";
+    }
+
     # Extract new expiry and update registry by the canonical name (not the
     # resolved connect address, which under lookup_by=ip would create a stray
     # IP-keyed record).

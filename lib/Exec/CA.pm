@@ -123,6 +123,55 @@ sub _leaf_extfile ($role) {
     return $tmp;
 }
 
+# How far before issuance every leaf certificate's notBefore is set (T-150).
+# An agent whose clock is behind the dispatcher's would otherwise refuse a
+# fresh certificate as "not yet valid" (a renewal delivered to it a second
+# before its notBefore was refused for exactly that). notAfter stays
+# issuance + days.
+our $BACKDATE_SECONDS = 3600;
+
+# Sign a CSR as a leaf certificate with the CA, notBefore backdated by
+# $BACKDATE_SECONDS and notAfter = now + days. `openssl x509 -req` has no
+# notBefore option before OpenSSL 3.4, and the dispatcher also runs on 1.1.1
+# and 3.0 hosts, so this uses `openssl ca -startdate`, which every version
+# has. `ca` needs a configuration, an index and a serial file: all three are
+# made in a throwaway directory, so nothing in the CA directory is touched.
+# -days counts from now (not from -startdate), as it did with `x509 -req`.
+sub _sign_leaf (%o) {
+    my $dir = tempdir('ca-sign-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+    _write_file("$dir/index.txt", '', 0600);
+    _write_file("$dir/serial", uc(random_serial()) . "\n", 0600);
+    _write_file("$dir/openssl.cnf", <<"CNF", 0600);
+[ ca ]
+default_ca = CA_default
+[ CA_default ]
+database         = $dir/index.txt
+serial           = $dir/serial
+new_certs_dir    = $dir
+default_md       = sha256
+unique_subject   = no
+policy           = policy_any
+[ policy_any ]
+commonName       = optional
+CNF
+
+    my $ext   = _leaf_extfile($o{role});
+    my @t     = gmtime(time - $BACKDATE_SECONDS);
+    my $start = sprintf('%02d%02d%02d%02d%02d%02dZ',
+        $t[5] % 100, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+    _run_or_die(
+        'openssl', 'ca', '-batch', '-notext', '-preserveDN',
+        '-config',    "$dir/openssl.cnf",
+        '-in',        $o{csr_path},
+        '-cert',      $o{ca_cert},
+        '-keyfile',   $o{ca_key},
+        '-out',       $o{out_path},
+        '-startdate', $start,
+        '-days',      $o{days},
+        '-extfile',   $ext->filename,
+    );
+}
+
 # Generate the ctrl-exec's own key and cert, signed by the CA.
 # Safe to call after setup-ca. Dies if dispatcher cert already exists
 # unless force => 1.
@@ -177,16 +226,9 @@ sub generate_dispatcher_cert (%opts) {
         '-subj', '/CN=ctrl-exec-dispatcher',
     );
 
-    my $ext = _leaf_extfile('dispatcher');
-    _run_or_die(
-        'openssl', 'x509', '-req',
-        '-in',           $disp_csr,
-        '-CA',           $ca_cert,
-        '-CAkey',        $ca_key,
-        '-set_serial',   '0x' . random_serial(),
-        '-out',          $disp_crt,
-        '-days',         $days,
-        '-extfile',      $ext->filename,
+    _sign_leaf(
+        csr_path => $disp_csr, out_path => $disp_crt, days => $days,
+        ca_cert  => $ca_cert,  ca_key   => $ca_key,   role => 'dispatcher',
     );
 
     unlink $disp_csr;
@@ -248,16 +290,9 @@ sub sign_csr (%opts) {
 
     # Every certificate signed from a CSR is an agent certificate (pairing
     # approval, renewal): the role is fixed here, whatever the CSR asks for.
-    my $ext = _leaf_extfile('agent');
-    _run_or_die(
-        'openssl', 'x509', '-req',
-        '-in',        $csr_path,
-        '-CA',        $ca_cert,
-        '-CAkey',     $ca_key,
-        '-set_serial', '0x' . random_serial(),
-        '-out',       $cert_path,
-        '-days',      $days,
-        '-extfile',   $ext->filename,
+    _sign_leaf(
+        csr_path => $csr_path, out_path => $cert_path, days => $days,
+        ca_cert  => $ca_cert,  ca_key   => $ca_key,    role => 'agent',
     );
 
     my $cert_pem = slurp($cert_path);

@@ -1390,7 +1390,9 @@ Key settings:
   (`ACTION=cert-days-invalid`) and 365 is used. The CA certificate has its own
   lifetime. Existing certificates keep the lifetime they were issued with. An
   agent certificate is renewed by `maintain` once less than half of `cert_days`
-  remains.
+  remains. Every certificate the dispatcher issues starts one hour in the past
+  (its end is `cert_days` from issuance), so an agent's clock may lag the
+  dispatcher's by up to an hour and still accept a fresh certificate.
 
 `cert_renewal_days`
 : Begin renewal this many days before the dispatcher cert expires. Default: 90.
