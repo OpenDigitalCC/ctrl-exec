@@ -255,6 +255,12 @@ sub submit_pairing_request (%opts) {
     require JSON;
     require Exec::TLS;
 
+    # tls_require_pq on a host without ML-KEM: refuse before connecting, so the
+    # pairing never falls back to a classical key exchange (T-153).
+    if (defined(my $pq = Exec::TLS::require_pq_problem())) {
+        return { ok => 0, error => $pq };
+    }
+
     my $nonce = _gen_nonce();
 
     my %ssl_opts = (

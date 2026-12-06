@@ -125,4 +125,19 @@ is Exec::TLS::kex_label({ group => 'X25519', pq => 0 }), 'X25519 (classical)', '
 is Exec::TLS::kex_label(undef), 'unknown', 'label unknown';
 is_deeply Exec::TLS::negotiated(bless {}, 'NotASocket'), { group => 'unknown', pq => 0 }, 'unreadable degrades to unknown';
 
+# The pairing client refuses before connecting when the flag cannot be met:
+# no classical fallback. Port 9 on loopback; nothing listens and nothing is
+# reached, because the refusal comes first.
+{
+    require Exec::Agent::AgentPairing;
+    local $Exec::TLS::GROUP_PROBE = $without;
+    Exec::TLS::require_pq(1);
+    my $r = Exec::Agent::AgentPairing::submit_pairing_request(
+        q{ctrl-exec} => q{127.0.0.1}, port => 9,
+        hostname => q{t-host}, csr_pem => q{x}, timeout => 2);
+    ok !$r->{ok}, q{pairing with tls_require_pq and no ML-KEM is refused};
+    like $r->{error} // q{}, qr/tls_require_pq is on/, q{... naming the setting, not a connect error};
+    Exec::TLS::require_pq(0);
+}
+
 done_testing;
