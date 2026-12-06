@@ -28,6 +28,7 @@ use Exec::Agent::Config    qw();
 use Exec::CertInfo         qw();
 use Exec::Registry         qw();
 use Exec::APIClient        qw();
+use Exec::TLS              qw();
 
 use constant EXPIRY_PROBLEM_DAYS => 30;
 
@@ -135,6 +136,7 @@ sub checks (%o) {
             . ' service user only, by design, so the ctrl-exec group cannot read it; with api_socket set, ced run|ping use the API by themselves');
     }
     push @f, _cert_checks($config);
+    push @f, Exec::TLS::findings($config);
     push @f, _auth_checks($config, $path);
     push @f, _api_checks($config, $path);
     push @f, _registry_checks($config);

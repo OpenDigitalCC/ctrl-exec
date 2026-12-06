@@ -142,6 +142,7 @@ sub run_pairing_mode (%opts) {
 
     # Pairing port: TLS server cert only, no client cert required
     require Exec::TLS;
+    Exec::TLS::assert_pq_startable();   # tls_require_pq without ML-KEM (T-153)
     my $server = IO::Socket::SSL->new(
         (defined $bind && length $bind ? (LocalAddr => $bind) : ()),
         LocalPort       => $port,

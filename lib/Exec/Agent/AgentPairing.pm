@@ -253,10 +253,12 @@ sub submit_pairing_request (%opts) {
 
     require IO::Socket::SSL;
     require JSON;
+    require Exec::TLS;
 
     my $nonce = _gen_nonce();
 
     my %ssl_opts = (
+        Exec::TLS::hardening(),
         PeerHost        => $dispatcher_host,
         PeerPort        => $port,
         Timeout         => $timeout,

@@ -23,6 +23,7 @@ use feature      qw(signatures);
 no warnings      qw(experimental::signatures);
 use JSON         qw();
 use Exec::Log    qw();
+use Exec::TLS    qw();
 
 # Exit status of a doctor run: 0 nothing to fix (notes may remain), 1 one or
 # more problems remain, 2 doctor could not run (usage).
@@ -87,10 +88,12 @@ sub log_findings ($program, $findings) {
 #     findings => [ { severity, check, what, fix, fixed }, ... ] }
 # ok is true when no problem remains. A fixed finding counts as fixed, not as
 # a problem or note.
-sub to_json ($program, $findings) {
+sub to_json ($program, $findings, $tls = undef) {
     my $n = _counts($findings);
     return JSON->new->canonical->encode({
         program  => $program,
+        ($tls ? (tls => { %$tls, pq_capable => ($tls->{pq_capable} ? JSON::true : JSON::false),
+                                  require_pq => ($tls->{require_pq} ? JSON::true : JSON::false) }) : ()),
         ok       => ($n->{problem} ? JSON::false : JSON::true),
         problems => $n->{problem},
         notes    => $n->{note},
@@ -132,6 +135,7 @@ sub to_text ($program, $findings, %o) {
     push @parts, $n->{problem} ? _plural($n->{problem}, 'problem') : 'no problems';
     push @parts, _plural($n->{note}, 'note') if $n->{note};
     push @parts, "$n->{fixed} fixed" if $n->{fixed};
+    $out .= "tls      $o{tls}\n" if defined $o{tls} && !$o{brief};
     my $sum = "$program doctor: " . join(', ', @parts);
     if (!$n->{problem} && $n->{note} && $o{brief}) {
         $sum .= " (see them with: $program doctor)";
@@ -146,7 +150,14 @@ sub to_text ($program, $findings, %o) {
 # status. Opts: json, brief.
 sub report ($program, $findings, %o) {
     log_findings($program, $findings);
-    print $o{json} ? to_json($program, $findings) : to_text($program, $findings, brief => $o{brief});
+    print $o{json} ? to_json($program, $findings, $o{tls})
+                    : to_text($program, $findings, brief => $o{brief},
+                              # The text form stays one line on a clean host: the tls
+                              # line is shown when it matters (the flag is on, or the host
+                              # has no ML-KEM); --json always carries it, and self-check
+                              # always prints it.
+                              ($o{tls} && ($o{tls}{require_pq} || !$o{tls}{pq_capable})
+                                  ? (tls => Exec::TLS::status_text($o{tls})) : ()));
     return exit_status($findings);
 }
 

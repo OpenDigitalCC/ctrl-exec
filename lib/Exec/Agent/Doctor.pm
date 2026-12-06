@@ -32,6 +32,7 @@ use Exec::Doctor              qw();
 use Exec::Agent::Config       qw();
 use Exec::Agent::AgentPairing qw();
 use Exec::CertInfo            qw();
+use Exec::TLS                 qw();
 use Cwd                       qw();
 
 # Days before expiry at which a certificate no dispatcher can renew becomes a
@@ -114,6 +115,7 @@ sub checks (%o) {
     push @f, _script_path_checks($config, $conf_path);
     push @f, _executor_checks($config, $conf_path);
     push @f, _cert_and_trust_checks($config, %o);
+    push @f, Exec::TLS::findings($config);
     return \@f;
 }
 

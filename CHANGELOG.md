@@ -5,6 +5,14 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.26 — post-quantum key exchange is explicit, visible and enforceable
+
+Upgrading from 0.14.25: nothing to do. With OpenSSL 3.5 or later on both ends the connection now uses the hybrid group X25519MLKEM768, as it did before by OpenSSL's default; an end with an older OpenSSL stays classical. `tls_require_pq` is off by default.
+
+- **Changed** `Exec::TLS::hardening` sets the key-exchange group list explicitly (X25519MLKEM768 first, then the other ML-KEM hybrids, then X25519, P-256 and P-384) instead of leaving it to OpenSSL's defaults, on every listener and client: the agent server, the dispatcher's client, the pairing listener and client, and the API listener. Support is probed once per process; an OpenSSL without ML-KEM (3.4 and older) gets the classical list and starts as before. (T-153)
+- **Added** the negotiated key-exchange group is visible: `ced ping` has a `KEX` column (`X25519MLKEM768 (pq)` or `X25519 (classical)`), the ping and run results gain `kex` and `kex_pq` (additive), the agent and dispatcher `ping` and `run` log lines carry `KEX=`, `ctrl-exec-agent self-check` and `self-ping`, and `ctrl-exec-agent doctor` and `ctrl-exec-dispatcher doctor` say whether this host's OpenSSL has ML-KEM and whether `tls_require_pq` is on (a `tls` object in `doctor --json`; a note when the host has no ML-KEM). (T-153)
+- **Added** `tls_require_pq` in `agent.conf` and `ctrl-exec.conf` (default off): that end offers and accepts only post-quantum hybrid groups and TLS 1.3, so a peer below OpenSSL 3.5 or on TLS 1.2 cannot connect. With the flag on and no ML-KEM in this host's OpenSSL the daemon refuses to start with an error naming the setting and the OpenSSL version, and `doctor` reports a problem. A value other than yes or no is a configuration error. Documented in REFERENCE and SECURITY (Post-quantum key exchange): the baseline is OpenSSL 3.5 or later on both ends, and the certificates are still RSA/ECDSA (T-154). (T-153)
+
 ## 0.14.25 — a renewed certificate is accepted by an agent whose clock is behind
 
 Upgrading from 0.14.24: nothing to do. Certificates already issued keep their dates; the next issue and renewal start one hour in the past. A dispatcher older than 0.14.25 renewing an agent whose clock is behind still fails, so upgrade the dispatcher.

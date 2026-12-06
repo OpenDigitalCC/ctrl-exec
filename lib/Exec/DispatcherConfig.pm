@@ -301,6 +301,9 @@ sub load_config ($path) {
     for my $k (qw(cert key ca)) {
         die "Missing '$k' in $path\n" unless $config{$k};
     }
+    # tls_require_pq (T-153): a malformed value is an error, not 'off'.
+    require Exec::TLS;
+    eval { Exec::TLS::configure(\%config); 1 } or die(($@ =~ s/\s+\z//r) . " in $path\n");
     return \%config;
 }
 

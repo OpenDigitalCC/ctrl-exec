@@ -406,6 +406,12 @@ sub _validate_config ($config, $path) {
     croak "port must be numeric in '$path'"
         unless $config->{port} =~ /^\d+$/;
 
+    # tls_require_pq (T-153): yes or no; a malformed value is an error, not 'off'.
+    # The daemon applies it (Exec::TLS::configure) when it starts.
+    require Exec::TLS;
+    eval { Exec::TLS::parse_flag($config->{tls_require_pq}); 1 }
+        or croak(($@ =~ s/\s+\z//r) . " in '$path'");
+
     # Parse script_dirs from colon-separated string into arrayref
     if (defined $config->{script_dirs} && length $config->{script_dirs}) {
         $config->{script_dirs} = [
@@ -1357,7 +1363,7 @@ sub bind_problem ($v) {
 # Settings the running process has already acted on and cannot change without a
 # restart: the listener is bound to 'port' (on 'bind') and holds the TLS identity loaded from
 # 'cert', 'key' and 'ca'. A reload keeps the running value of these and says so.
-use constant RESTART_ONLY_KEYS => qw(port bind cert key ca);
+use constant RESTART_ONLY_KEYS => qw(port bind cert key ca tls_require_pq);
 
 # Plan a reload of agent.conf and scripts.conf (SIGHUP, or either file changed
 # on disk, T-059). Nothing is applied here: the caller swaps the result in only

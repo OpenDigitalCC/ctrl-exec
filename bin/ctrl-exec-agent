@@ -441,8 +441,10 @@ sub mode_doctor ($opts) {
         start_command => _start_command(),
     );
     Exec::Doctor::apply_fixes($findings) if $opts->{fix};
+    my $cfg = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
     exit Exec::Doctor::report('ctrl-exec-agent', $findings,
-                              json => $opts->{json}, brief => $opts->{brief});
+                              json => $opts->{json}, brief => $opts->{brief},
+                              tls  => Exec::TLS::status($cfg));
 }
 
 sub mode_serve ($opts) {
@@ -708,6 +710,15 @@ MSG
 
     require IO::Socket::SSL;
     require Exec::TLS;
+
+    Exec::TLS::configure($config);
+
+    # tls_require_pq with an OpenSSL that has no ML-KEM: refuse to start rather
+    # than run without it (T-153).
+    if (defined(my $pq = Exec::TLS::require_pq_problem())) {
+        Exec::Log::log_action('ERR', { ACTION => 'start', REASON => $pq });
+        die "Cannot start server: $pq\n";
+    }
 
     # The peer certificate that failed verification in the current handshake,
     # recorded by the verify callback below so that a tls-failure can say why
@@ -1046,6 +1057,8 @@ WARN
     # config leniently: a missing or incomplete config must not block pairing.
     my $agent_port = do {
         my $cfg = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
+        # The pairing connection follows tls_require_pq too (T-153).
+        if ($cfg) { require Exec::TLS; Exec::TLS::configure($cfg) }
         ($cfg && $cfg->{port}) ? $cfg->{port} : 7443;
     };
 
@@ -1355,6 +1368,11 @@ sub mode_self_check {
     my $config = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
     if ($@) { print "Config error: $@\n"; exit 1; }
     print "  Config OK (port $config->{port})\n";
+    require Exec::TLS;
+    print "  TLS: " . Exec::TLS::status_text(Exec::TLS::status($config)) . "\n";
+    if (defined(my $pq = do { Exec::TLS::configure($config); Exec::TLS::require_pq_problem() })) {
+        print "  TLS: PROBLEM - $pq The agent will not start.\n";
+    }
     print "  WARNING: " . Exec::Agent::Config::profile_repeat_text($_)
         . "; the later value wins. Merge the sections into one.\n"
         for @{ Exec::Agent::Config::profile_repeats($config) };
@@ -1515,6 +1533,7 @@ sub mode_self_ping {
     print "Connecting to 127.0.0.1:$port...\n";
     require IO::Socket::SSL;   # lazy-loaded so the CLI modes stay light; JSON is
                                # already imported at the top.
+    require Exec::TLS;
 
     my $conn = IO::Socket::SSL->new(
         PeerHost           => '127.0.0.1',
@@ -1525,6 +1544,7 @@ sub mode_self_ping {
         SSL_verify_mode    => IO::Socket::SSL::SSL_VERIFY_PEER(),
         SSL_verifycn_scheme => 'none',   # loopback: skip hostname check, CA trust is sufficient
         Timeout            => 5,
+        Exec::TLS::hardening(),
     );
 
     unless ($conn) {
@@ -1539,6 +1559,7 @@ sub mode_self_ping {
 
     print "  Port $port: listening\n";
     print "  mTLS handshake: OK\n";
+    print "  Key exchange: " . Exec::TLS::kex_label(Exec::TLS::negotiated($conn)) . "\n";
 
     # Send a ping request
     my $reqid = Exec::Random::hex_bytes(4);

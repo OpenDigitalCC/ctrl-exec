@@ -164,7 +164,7 @@ sub start {
     if ($pid == 0) {
         open STDERR, '>>', $self->{log} or die;
         open STDOUT, '>>', $self->{log} or die;
-        exec $^X, "-I$Bin/../lib", "-I$Bin/lib", '-MNoSyslog', '-MTrustSeam', "$Bin/../bin/ctrl-exec-agent",
+        exec $^X, "-I$Bin/../lib", "-I$Bin/lib", '-MNoSyslog', '-MTrustSeam', @{ $self->{preload} // [] }, "$Bin/../bin/ctrl-exec-agent",
             '--config', $self->{conf}, '--allowlist', $self->{allow}, 'serve'
             or die "exec: $!";
     }

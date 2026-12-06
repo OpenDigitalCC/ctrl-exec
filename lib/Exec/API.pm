@@ -287,6 +287,7 @@ sub _make_server ($port, $bind) {
 sub _make_tls_context ($tls) {
     require IO::Socket::SSL;
     require Exec::TLS;
+    Exec::TLS::assert_pq_startable();   # tls_require_pq without ML-KEM (T-153)
     my $ctx = IO::Socket::SSL::SSL_Context->new(
         SSL_server      => 1,
         SSL_cert_file   => $tls->{cert},

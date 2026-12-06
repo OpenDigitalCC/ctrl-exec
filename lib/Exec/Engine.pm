@@ -9,6 +9,7 @@ use Carp  qw(croak);
 use IO::Select;
 use Exec::CertInfo qw();
 use Exec::Random   qw();
+use Exec::TLS      qw();
 
 use Exec::Log qw();
 use Exec::DispatcherConfig qw();
@@ -830,6 +831,7 @@ sub _dispatch_one (%opts) {
         my $result = $decoded // { status => 'error', error => 'invalid JSON response' };
         $result->{rtt}    = $rtt;
         $result->{reqid} //= $reqid;
+        my $kex = _kex($result, $resp);
         # An agent that refuses the run (e.g. an output=confidential script,
         # T-053) answers with an error and no status: that is not an
         # acceptance, and the run store and CLI already read it as 'error'.
@@ -837,6 +839,7 @@ sub _dispatch_one (%opts) {
             ACTION => 'run-async',
             SCRIPT => $opts{script},
             TARGET => "$host:$port",
+            KEX    => $kex,
             STATUS => $result->{status} // 'error',
             RTT    => $rtt,
             REQID  => $reqid,
@@ -853,11 +856,13 @@ sub _dispatch_one (%opts) {
         if $decoded && defined $decoded->{host} && length $decoded->{host};
     $result->{rtt}     = $rtt;
     $result->{reqid} //= $reqid;
+    my $kex = _kex($result, $resp);
 
     Exec::Log::log_action('INFO', {
         ACTION => 'run',
         SCRIPT => $opts{script},
         TARGET => "$host:$port",
+        KEX    => $kex,
         EXIT   => $result->{exit},
         RTT    => $rtt,
         REQID  => $reqid,
@@ -983,6 +988,16 @@ sub _stop_one (%opts) {
              (defined $decoded->{error} ? (error => $decoded->{error}) : ()) };
 }
 
+# The key-exchange group this connection negotiated (T-153), from the response
+# (Exec::TLS::install_lwp_group_header). Sets the additive result fields kex
+# (the group, 'unknown' when it cannot be read) and kex_pq, and returns the group.
+sub _kex ($result, $resp) {
+    my $k = Exec::TLS::response_kex($resp);
+    $result->{kex}    = $k->{group};
+    $result->{kex_pq} = $k->{pq} ? JSON::true : JSON::false;
+    return $k->{group};
+}
+
 sub _ping_one (%opts) {
     my $host   = $opts{host};
     my $port   = $opts{port};
@@ -1024,11 +1039,13 @@ sub _ping_one (%opts) {
     $result->{reported_hostname} = $decoded->{host}
         if $decoded && defined $decoded->{host} && length $decoded->{host};
     $result->{rtt}  = $rtt;
+    my $kex = _kex($result, $resp);
 
     Exec::Log::log_action('INFO', {
         ACTION => 'ping',
         TARGET => "$host:$port",
         RESULT => 'ok',
+        KEX    => $kex,
         RTT    => $rtt,
         REQID  => $reqid,
     });
@@ -1262,6 +1279,8 @@ sub _build_ua ($config, $name = undef) {
     # Exec::TLS::hardening adds the shared cipher/version policy. The CA
     # options are set on every call (both of them), so a pinned CA from an
     # earlier call in this process never carries over.
+    Exec::TLS::install_lwp_group_header();   # Client-SSL-Group on responses (T-153)
+    Exec::TLS::assert_pq_startable();   # tls_require_pq without ML-KEM (T-153)
     IO::Socket::SSL::set_defaults(
         SSL_cert_file    => $config->{cert},
         SSL_key_file     => $config->{key},

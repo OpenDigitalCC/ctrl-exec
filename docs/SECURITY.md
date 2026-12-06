@@ -1384,6 +1384,11 @@ TLS version and cipher restriction
   the agent operational server, the dispatcher client, the pairing listener,
   and the API server (when TLS is enabled) - so it cannot drift between them.
 
+Key-exchange groups
+: The same `Exec::TLS::hardening` sets the key-exchange group list: X25519MLKEM768
+  first, then the other ML-KEM hybrids, then X25519, P-256 and P-384. See
+  [Post-quantum key exchange](#post-quantum-key-exchange).
+
 Request body size limit
 : The agent and the API limit incoming request bodies to 1 MiB plus
   `max_input_bytes` (default 1 MiB, so 2 MiB). Any request declaring a
@@ -1423,6 +1428,45 @@ Argument validation scope
   is the control. The hook sees only what the agent passes it, so the `input`
   proposed in R-010 would not be constrained.
 
+
+## Post-quantum key exchange
+
+A connection recorded today can be decrypted later by a quantum computer when its
+key exchange is classical (X25519, P-256). ctrl-exec therefore offers the hybrid
+group X25519MLKEM768 (X25519 plus ML-KEM-768, FIPS 203) first on every TLS
+connection: the dispatcher's client, the agent's server, the pairing listener and
+the API listener. The exchange stays secure if either half holds, so classical
+security is kept if ML-KEM were broken. This protects the recorded traffic (run
+arguments and output, input, pairing material); it does not change the
+certificates.
+
+Baseline
+: OpenSSL 3.5 or later on both ends. An end with an older OpenSSL (for example
+  Debian 12, or OpenWrt 24.10) has no ML-KEM: it is detected once at start, the
+  group list falls back to the classical groups, nothing fails to start, and the
+  connection is classical.
+
+Seeing it
+: `ced ping` shows the negotiated group in its `KEX` column and in `--json`
+  (`kex`, `kex_pq`); the agent and dispatcher log lines for `ping` and `run`
+  carry `KEX=`; `ctrl-exec-agent self-check`, `ctrl-exec-agent doctor` and
+  `ctrl-exec-dispatcher doctor` say whether this host's OpenSSL has ML-KEM and
+  whether `tls_require_pq` is on (`doctor --json` has a `tls` object). The group
+  is read with `SSL_ctrl(SSL_CTRL_GET_NEGOTIATED_GROUP)` through Net::SSLeay's
+  `ctrl`; where it cannot be read the value is `unknown`.
+
+`tls_require_pq = yes` (`agent.conf`, `ctrl-exec.conf`; default off)
+: That end offers and accepts only the post-quantum hybrid groups and TLS 1.3, so a
+  peer below the baseline cannot connect: a classical-only or TLS 1.2 peer is
+  refused in the handshake. If this host's OpenSSL lacks ML-KEM the daemon refuses
+  to start with an error naming the setting and the OpenSSL version, rather than
+  run without the guarantee, and `doctor` reports a problem. Turn it on once every
+  peer has OpenSSL 3.5 or later; the dispatcher's flag governs what it offers to
+  agents and the agent's flag what it accepts, so set both for a fleet.
+
+Certificates
+: The certificates and signatures are still RSA/ECDSA. Post-quantum signatures are
+  a separate piece of work (T-154); this section covers the key exchange only.
 
 ## API Deployment Guidance
 

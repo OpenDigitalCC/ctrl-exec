@@ -8,6 +8,7 @@ use FindBin qw($Bin);
 use lib "$Bin/../lib";
 
 use Exec::Log     qw();
+use Exec::TLS     qw();
 use Exec::Input   qw();
 use Exec::Engine  qw();
 use Exec::Auth    qw();
@@ -911,8 +912,10 @@ sub mode_doctor ($opts, @args) {
     }
     my $findings = Exec::Doctor::Dispatcher::checks(config => $CONFIG_PATH);
     Exec::Doctor::apply_fixes($findings) if $opts->{fix};
+    my $cfg = eval { Exec::DispatcherConfig::load_config($CONFIG_PATH // Exec::DispatcherConfig::conf_path()) };
     exit Exec::Doctor::report('ctrl-exec-dispatcher', $findings,
-                              json => $opts->{json}, brief => $opts->{brief});
+                              json => $opts->{json}, brief => $opts->{brief},
+                              tls  => Exec::TLS::status($cfg));
 }
 
 sub mode_list_agents ($opts) {
@@ -1615,18 +1618,20 @@ sub _host_failed ($h) {
 }
 
 sub _format_ping_results ($results) {
-    printf "%-30s  %-8s  %-8s  %-28s  %s\n",
-        'HOST', 'STATUS', 'RTT', 'CERT EXPIRY', 'VERSION';
-    printf "%s\n", '-' x 85;
+    printf "%-30s  %-8s  %-8s  %-28s  %-10s  %s\n",
+        'HOST', 'STATUS', 'RTT', 'CERT EXPIRY', 'VERSION', 'KEX';
+    printf "%s\n", '-' x 115;
     for my $r (@$results) {
         my $host = $r->{host} // '?';
         $host .= " ($r->{reported_hostname})" if defined $r->{reported_hostname};
-        printf "%-30s  %-8s  %-8s  %-28s  %s\n",
+        printf "%-30s  %-8s  %-8s  %-28s  %-10s  %s\n",
             $host,
             $r->{status}  // 'error',
             $r->{rtt}     // '?',
             $r->{expiry}  // '?',
-            $r->{version} // '?';
+            $r->{version} // '?',
+            Exec::TLS::kex_label(defined $r->{kex}
+                ? { group => $r->{kex}, pq => $r->{kex_pq} } : undef);
     }
 }
 

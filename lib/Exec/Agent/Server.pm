@@ -19,6 +19,7 @@ use Time::HiRes               qw();
 use Errno                     qw(EINTR EAGAIN EWOULDBLOCK ECONNABORTED EBADF EINVAL ENOTSOCK);
 
 use Exec::Agent::Config       qw();
+use Exec::TLS                 qw();
 use Exec::Agent::Runner       qw();
 use Exec::Agent::AsyncRunner  qw();
 use Exec::Agent::Schema       qw();
@@ -549,6 +550,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
             PEER       => $peer,
             DISPATCHER => $dispatcher,
             REQID      => $reqid,
+            KEX        => Exec::TLS::kex_name($conn),
             (defined $caller_name ? (CALLER => $caller_name) : ()),
         });
         _send_raw($conn, 202, encode_json({
@@ -640,6 +642,7 @@ sub handle_run ($conn, $body, $peer, $allowlist, $config, $trusted, $peer_serial
         PEER       => $peer,
         DISPATCHER => $dispatcher,
         REQID      => $reqid,
+        KEX        => Exec::TLS::kex_name($conn),
         (defined $caller_name ? (CALLER => $caller_name) : ()),
     });
 
@@ -737,6 +740,7 @@ sub handle_ping ($conn, $body, $peer, $config, $trusted, $peer_serial, $version)
         PEER       => $peer,
         DISPATCHER => $dispatcher,
         REQID      => $reqid,
+        KEX        => Exec::TLS::kex_name($conn),
     });
 
     # Report whether a renewed cert is already staged (awaiting the next restart

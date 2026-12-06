@@ -382,7 +382,12 @@ ced ping web-01 --json
 ```
 
 Output columns: host, status (ok/error), round-trip time, cert expiry,
-agent version.
+agent version, and `KEX`, the key-exchange group the connection negotiated:
+`X25519MLKEM768 (pq)` (post-quantum hybrid), `X25519 (classical)`, or
+`unknown` where no connection was made. In `--json` each result gains `kex`
+(the group name, or `unknown`) and `kex_pq` (true for a post-quantum hybrid).
+A `run` result carries the same two fields, and the dispatcher's `ping` and
+`run` log lines carry `KEX=`. See [Post-quantum key exchange](SECURITY.md#post-quantum-key-exchange).
 
 For a user who cannot read `dispatcher.key`, `ping` goes through the API socket
 when `api_socket` is set (see `run`); it does not renew certificates.
@@ -1391,6 +1396,20 @@ Key settings:
   auth_deny_generic = 1
   ```
 
+`tls_require_pq`
+: When enabled (`1`/`yes`/`true`/`on`; default off), the dispatcher offers only
+  post-quantum hybrid key-exchange groups (X25519MLKEM768 and the other ML-KEM
+  hybrids) and TLS 1.3 on every connection it makes to an agent and on its
+  pairing listener and API listener, so an agent whose OpenSSL is older than 3.5
+  (or that offers TLS 1.2 only) cannot connect. If this host's OpenSSL lacks
+  ML-KEM the dispatcher services refuse to start, naming the setting and the
+  OpenSSL version, and `doctor` reports it as a problem. Any value other than
+  yes or no is an error. Read at start.
+
+  ```
+  tls_require_pq = yes
+  ```
+
 ### Cert rotation settings
 
 `cert_days`
@@ -1671,6 +1690,22 @@ Key settings:
 
   Invalid entries are logged as `ACTION=config-warn` at load time and
   silently skipped.
+
+`tls_require_pq`
+: When enabled (`1`/`yes`/`true`/`on`; default off), the agent accepts only
+  post-quantum hybrid key-exchange groups (X25519MLKEM768 and the other ML-KEM
+  hybrids) and TLS 1.3, so a dispatcher whose OpenSSL is older than 3.5 (or that
+  offers only classical groups or TLS 1.2) cannot connect; its pairing
+  connection follows the setting too. If this host's OpenSSL lacks ML-KEM the
+  agent refuses to start, naming the setting and the OpenSSL version, and
+  `doctor` reports it as a problem. Any value other than yes or no is an error.
+  Restart-only: a reload keeps the running value and says so. The agent's log
+  lines for `ping` and `run` carry `KEX=<group>`. See
+  [Post-quantum key exchange](SECURITY.md#post-quantum-key-exchange).
+
+  ```
+  tls_require_pq = yes
+  ```
 
 ### Rate limiting settings
 
@@ -2834,6 +2869,9 @@ Checks performed:
 - The `PATH` scripts get (`Script PATH:`): `script_path`, or the default
   when it is unset or invalid (with the reason)
 - Pairing certificates are present and not expired
+- `TLS:` this host's OpenSSL version, whether it has post-quantum key exchange
+  (ML-KEM, OpenSSL 3.5 or later) and whether `tls_require_pq` is on; with the
+  flag on and no ML-KEM it says the agent will not start
 - The trusted dispatchers (`Dispatchers:` line); `NONE trusted` when the agent
   would refuse every caller
 - If `script_dirs` is configured, all scripts in `scripts.conf` fall under

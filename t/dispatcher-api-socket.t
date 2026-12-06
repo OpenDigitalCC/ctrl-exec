@@ -189,9 +189,9 @@ subtest 'run: username and token reach the API\'s hook' => sub {
 
 subtest 'ping: output equals the direct path' => sub {
     my ($out, $err, $rc) = ced('ping', 'agent-01');
-    is $out, sprintf("%-30s  %-8s  %-8s  %-28s  %s\n%s\n%-30s  %-8s  %-8s  %-28s  %s\n",
-        'HOST', 'STATUS', 'RTT', 'CERT EXPIRY', 'VERSION', '-' x 85,
-        'agent-01', 'ok', '3ms', 'Jan 15 12:00:00 2030 GMT', '0.14.2'), 'the table';
+    is $out, sprintf("%-30s  %-8s  %-8s  %-28s  %-10s  %s\n%s\n%-30s  %-8s  %-8s  %-28s  %-10s  %s\n",
+        'HOST', 'STATUS', 'RTT', 'CERT EXPIRY', 'VERSION', 'KEX', '-' x 115,
+        'agent-01', 'ok', '3ms', 'Jan 15 12:00:00 2030 GMT', '0.14.2', 'unknown'), 'the table';
     is $rc, 0, 'exit 0';
     ok !-e "$r/cli-hook.called", 'ced did not call its own hook';
     my ($jout) = ced('--json', 'ping', 'agent-01');
