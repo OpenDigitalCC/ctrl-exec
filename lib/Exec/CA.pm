@@ -12,6 +12,7 @@ use Exec::Cmd      qw();
 use Exec::Random   qw(hex_bytes);
 use Exec::CertInfo qw();
 use Exec::DispatcherConfig qw();
+use Exec::CertAlg  qw();
 
 # The smallest RSA key the dispatcher signs a certificate for (T-162): pairing and
 # renewal refuse a CSR below it. Keys ctrl-exec generates are 4096 bits.
@@ -46,6 +47,10 @@ sub cert_days ($config = undef) {
 # One-time CA setup - generates ca.key and ca.crt
 # Dies if CA already exists unless force => 1
 #
+# algorithm => 'ml-dsa' (T-154) makes the ML-DSA-65 CA instead, in
+# ca-mldsa.key and ca-mldsa.crt beside the RSA one (Exec::CertAlg::ca_files);
+# its default subject is "ctrl-exec CA [<id> ]ML-DSA <8 hex>". bits is RSA only.
+#
 # Without an explicit cn the subject is "ctrl-exec CA [<id> ]<8 hex>": the
 # dispatcher id when given (opts id) and a random suffix. Every CA made with
 # the defaults before 0.14 is called "ctrl-exec CA"; an agent that trusts
@@ -55,7 +60,8 @@ sub cert_days ($config = undef) {
 sub generate_ca (%opts) {
     my $days  = $opts{days}  // 3650;
     my $bits  = $opts{bits}  // 4096;
-    my $cn    = $opts{cn}    // default_ca_cn($opts{id});
+    my $alg   = $opts{algorithm} // Exec::CertAlg::RSA;
+    my $cn    = $opts{cn}    // default_ca_cn($opts{id}, $alg);
     my $force = $opts{force} // 0;
     my $ca_dir = $opts{ca_dir} // _default_ca_dir();
 
@@ -65,8 +71,7 @@ sub generate_ca (%opts) {
     croak "Invalid CN: must contain only word characters, spaces, hyphens, and dots"
         unless $cn =~ /^[\w\s\-\.]+$/;
 
-    my $ca_key  = "$ca_dir/ca.key";
-    my $ca_cert = "$ca_dir/ca.crt";
+    my ($ca_key, $ca_cert) = Exec::CertAlg::ca_files($ca_dir, $alg);
 
     if (-f $ca_key && !$force) {
         croak "CA already exists at '$ca_key'. Use force => 1 to overwrite.";
@@ -74,7 +79,7 @@ sub generate_ca (%opts) {
 
     make_path($ca_dir) unless -d $ca_dir;
 
-    _genrsa($ca_key, $bits);
+    _genkey($ca_key, $alg, $bits);
 
     _run_or_die(
         'openssl', 'req', '-new', '-x509',
@@ -88,17 +93,19 @@ sub generate_ca (%opts) {
     # ca.serial is no longer the source of issued serials (every certificate
     # gets a random one, see random_serial). The file is still created: the
     # pairing path takes its flock on it to serialise signing, and existing
-    # CA directories carry one.
-    _write_serial("$ca_dir/ca.serial", '01');
+    # CA directories carry one. The ML-DSA CA shares the RSA CA's.
+    _write_serial("$ca_dir/ca.serial", '01')
+        if $alg eq Exec::CertAlg::RSA || !-e "$ca_dir/ca.serial";
 
     return { ca_key => $ca_key, ca_cert => $ca_cert };
 }
 
 # The default CA subject CN: "ctrl-exec CA", the dispatcher id when it is a
 # usable token, and 8 random hex digits, so no two dispatcher CAs share a name.
-sub default_ca_cn ($id = undef) {
+sub default_ca_cn ($id = undef, $alg = Exec::CertAlg::RSA) {
     my $cn = 'ctrl-exec CA';
     $cn .= " $id" if defined $id && $id =~ /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/;
+    $cn .= ' ML-DSA' if $alg eq Exec::CertAlg::MLDSA;
     return "$cn " . hex_bytes(4);
 }
 
@@ -178,10 +185,12 @@ CNF
 
 # Generate the ctrl-exec's own key and cert, signed by the CA.
 # Safe to call after setup-ca. Dies if dispatcher cert already exists
-# unless force => 1.
+# unless force => 1. algorithm => 'ml-dsa' (T-154): an ML-DSA-65 key and a
+# certificate from the ML-DSA CA.
 sub generate_dispatcher_cert (%opts) {
     my $days   = $opts{days}   // $DEFAULT_CERT_DAYS;
     my $bits   = $opts{bits}   // 4096;
+    my $alg    = $opts{algorithm} // Exec::CertAlg::RSA;
     my $ca_dir = $opts{ca_dir} // _default_ca_dir();
     my $force  = $opts{force}  // 0;
 
@@ -197,8 +206,7 @@ sub generate_dispatcher_cert (%opts) {
     my $disp_crt = $opts{cert} or croak "cert path required";
     my $disp_key = $opts{key}  or croak "key path required";
 
-    my $ca_key   = "$ca_dir/ca.key";
-    my $ca_cert  = "$ca_dir/ca.crt";
+    my ($ca_key, $ca_cert) = Exec::CertAlg::ca_files($ca_dir, $alg);
 
     croak "CA key not found at '$ca_key' - run setup-ca first" unless -f $ca_key;
 
@@ -209,7 +217,7 @@ sub generate_dispatcher_cert (%opts) {
     # The CSR is a throwaway intermediate; a temp file leaves nothing behind.
     my (undef, $disp_csr) = tempfile('disp-XXXXXX', SUFFIX => '.csr', TMPDIR => 1, UNLINK => 1);
 
-    _genrsa($disp_key, $bits);
+    _genkey($disp_key, $alg, $bits);
 
     # Hand the private key to the service user the API runs as, so the unprivileged
     # API server can read it. Still mode 0600 from _genrsa - only this user and
@@ -252,12 +260,15 @@ sub sign_csr (%opts) {
     # one signed cert cannot mint a cert naming a different identity. Undef at
     # pairing time, where the operator visually confirms the identity instead.
     my $expected_cn = $opts{expected_cn};
+    # The algorithm to issue (T-154): the CA of that algorithm signs, and only a
+    # CSR whose key is of that algorithm is signed. 'rsa' (the default) is the
+    # behaviour before 0.14.28, except that an ML-DSA key is refused.
+    my $alg = $opts{algorithm} // Exec::CertAlg::RSA;
 
     croak "days must be a positive integer"
         unless defined $days && $days =~ /^\d+$/ && $days > 0;
 
-    my $ca_key   = "$ca_dir/ca.key";
-    my $ca_cert  = "$ca_dir/ca.crt";
+    my ($ca_key, $ca_cert) = Exec::CertAlg::ca_files($ca_dir, $alg);
 
     croak "CA key not found at '$ca_key'"   unless -f $ca_key;
     croak "CA cert not found at '$ca_cert'" unless -f $ca_cert;
@@ -286,7 +297,7 @@ sub sign_csr (%opts) {
     # is the request's hostname (the agent makes both from one name), and the
     # dispatcher records the signed certificate's CN as the identity it requires
     # that agent to present from then on (T-109, Exec::Engine).
-    _validate_csr($csr_path, $expected_cn);
+    _validate_csr($csr_path, $expected_cn, $alg);
 
     my $cert_tmp  = File::Temp->new(SUFFIX => '.crt', DIR => $ca_dir, UNLINK => 1);
     my $cert_path = $cert_tmp->filename;
@@ -308,10 +319,11 @@ sub sign_csr (%opts) {
     return $cert_pem;
 }
 
-# Read CA cert PEM - for distribution to agents during pairing
+# Read CA cert PEM - for distribution to agents during pairing. algorithm =>
+# 'ml-dsa' reads the ML-DSA CA's (T-154).
 sub read_ca_cert (%opts) {
     my $ca_dir = $opts{ca_dir} // _default_ca_dir();
-    return slurp("$ca_dir/ca.crt");
+    return slurp((Exec::CertAlg::ca_files($ca_dir, $opts{algorithm} // Exec::CertAlg::RSA))[1]);
 }
 
 # A fresh random certificate serial, as lowercase hex in the canonical form
@@ -341,9 +353,53 @@ sub _genrsa ($path, $bits) {
     chmod 0600, $path;   # belt-and-braces in case a prior umask was looser
 }
 
+# Generate a private key of $alg at $path: RSA of $bits bits, or ML-DSA-65
+# (T-154), under the same tight umask as _genrsa.
+sub _genkey ($path, $alg, $bits) {
+    return _genrsa($path, $bits) if $alg eq Exec::CertAlg::RSA;
+    croak "unknown certificate algorithm '$alg'" unless $alg eq Exec::CertAlg::MLDSA;
+    my $old_umask = umask 0077;
+    my $ok = eval {
+        _run_or_die('openssl', 'genpkey', '-algorithm', Exec::CertAlg::MLDSA_NAME, '-out', $path); 1
+    };
+    umask $old_umask;
+    die $@ unless $ok;
+    chmod 0600, $path;
+}
+
+# The message for a CSR whose key is RSA when this dispatcher issues ML-DSA, or
+# the reverse (T-154). The pairing listener sends it to the agent.
+sub algorithm_refusal ($have, $want) {
+    return "the agent's key is " . Exec::CertAlg::label($have)
+         . " but this dispatcher issues ML-DSA certificates (cert_algorithm = ml-dsa):"
+         . ' the agent needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later'
+        if $want eq Exec::CertAlg::MLDSA;
+    return "the agent's key is " . Exec::CertAlg::label($have)
+         . " but this dispatcher issues RSA certificates (cert_algorithm = rsa)";
+}
+
+# The algorithm of a CSR's key, from `openssl req -text`: 'rsa', 'ml-dsa'
+# (ML-DSA-65) or the name openssl prints.
+sub _csr_text_algorithm ($text) {
+    my ($name) = $text =~ /Public Key Algorithm:\s*(\S+)/;
+    return 'unknown' unless defined $name;
+    return Exec::CertAlg::RSA   if $name eq 'rsaEncryption';
+    return Exec::CertAlg::MLDSA if $name eq Exec::CertAlg::MLDSA_NAME;
+    return $name;
+}
+
+# The algorithm of the key of a CSR in PEM form ('unknown' when unreadable).
+sub csr_algorithm ($csr_pem) {
+    my $tmp = File::Temp->new(SUFFIX => '.csr', TMPDIR => 1, UNLINK => 1);
+    print $tmp $csr_pem;
+    close $tmp;
+    my $text = eval { _run_or_capture('openssl', 'req', '-in', $tmp->filename, '-noout', '-text') };
+    return defined $text ? _csr_text_algorithm($text) : 'unknown';
+}
+
 # Validate a CSR (at $csr_path) before signing. Dies (croaks) on any failure,
 # which the caller surfaces as a signing refusal.
-sub _validate_csr ($csr_path, $expected_cn = undef) {
+sub _validate_csr ($csr_path, $expected_cn = undef, $alg = Exec::CertAlg::RSA) {
 
     # Self-consistency: the CSR signature must verify against its own public
     # key, proving the requester holds the corresponding private key. A bad
@@ -351,6 +407,13 @@ sub _validate_csr ($csr_path, $expected_cn = undef) {
     _run_or_die('openssl', 'req', '-verify', '-noout', '-in', $csr_path);
 
     my $text = _run_or_capture('openssl', 'req', '-in', $csr_path, '-noout', '-text');
+
+    # The key's algorithm must be the one being issued (T-154): an RSA CA would
+    # sign an ML-DSA key and the reverse, so this is checked here.
+    my $have = _csr_text_algorithm($text);
+    if ($alg eq Exec::CertAlg::MLDSA || $have eq Exec::CertAlg::MLDSA) {
+        croak algorithm_refusal($have, $alg) unless $have eq $alg;
+    }
 
     my ($bits) = $text =~ /Public-Key:\s*\((\d+)\s*bit\)/;
     # RSA agent keys: at least MIN_RSA_BITS (T-162; ctrl-exec makes 4096, so a
@@ -361,7 +424,7 @@ sub _validate_csr ($csr_path, $expected_cn = undef) {
             unless defined $bits && $bits >= MIN_RSA_BITS;
     }
     croak "CSR public key too small (need >= 2048 bits)"
-        unless defined $bits && $bits >= 2048;
+        unless $have eq Exec::CertAlg::MLDSA || (defined $bits && $bits >= 2048);
 
     # Reject weak digests. Algorithm strings run the digest into the rest of the
     # name (e.g. "sha1WithRSAEncryption", "ecdsa-with-SHA1"), so match the digest

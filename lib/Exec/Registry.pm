@@ -54,6 +54,12 @@ my $DEFAULT_PORT = 7443;
 #       (edit-agent --agent-cn), 'registry-name' (an older record whose agent
 #       presented its registry name) or 'first-use' (deprecated, see
 #       Exec::Engine::$IDENTITY_FIRST_USE)
+#
+# Optional certificate algorithm (T-154):
+#   cert_algorithm => 'rsa' | 'ml-dsa'   the algorithm of this dispatcher's
+#       CA and certificate this agent trusts and is verified against (see
+#       cert_algorithm below); a record without it is rsa
+#   mldsa          => 0|1   the agent reported it can take ML-DSA certificates
 sub register_agent (%opts) {
     my $hostname = $opts{hostname} or croak "hostname required";
     valid_agent_name($hostname)
@@ -94,8 +100,51 @@ sub register_agent (%opts) {
         $record->{agent_cn}        = $opts{agent_cn};
         $record->{agent_cn_source} = $opts{agent_cn_source} // 'pairing';
     }
+    if (defined $opts{cert_algorithm}) {
+        croak "invalid cert_algorithm '$opts{cert_algorithm}'"
+            unless $opts{cert_algorithm} =~ /\A(?:rsa|ml-dsa)\z/;
+        $record->{cert_algorithm} = $opts{cert_algorithm};
+    }
+    $record->{mldsa} = $opts{mldsa} ? 1 : 0 if defined $opts{mldsa};
 
     write_atomic("$dir/$hostname.json", encode_json($record));
+}
+
+# The certificate algorithm of a registry record (T-154): 'ml-dsa' when it says
+# so, else 'rsa' (every record written before 0.14.28). It names this
+# dispatcher's CA and certificate the agent trusts: the dispatcher presents the
+# certificate of that algorithm to the agent and, unless the record pins
+# another CA, accepts the agent's certificate only from the CA of that
+# algorithm.
+sub cert_algorithm ($record) {
+    return (ref $record eq 'HASH' && ($record->{cert_algorithm} // '') eq 'ml-dsa')
+        ? 'ml-dsa' : 'rsa';
+}
+
+# Record that agent $hostname now presents a certificate of $algorithm (T-154):
+# set cert_algorithm, and forget a staged key change. Under the registry lock.
+# Returns 1 when the record changed, 0 when not (or not registered).
+sub set_cert_algorithm (%opts) {
+    my $hostname = $opts{hostname} or croak "hostname required";
+    my $alg      = $opts{algorithm} // '';
+    croak "invalid cert_algorithm '$alg'" unless $alg =~ /\A(?:rsa|ml-dsa)\z/;
+    my $dir      = $opts{registry_dir} // $REGISTRY_DIR;
+    my $path     = "$dir/$hostname.json";
+    return 0 unless -f $path;
+    return _locked($dir, sub {
+        my $record = eval { decode_json(slurp($path)) } or return 0;
+        my $changed = 0;
+        if (cert_algorithm($record) ne $alg || !defined $record->{cert_algorithm}) {
+            $record->{cert_algorithm} = $alg;
+            $changed = 1;
+        }
+        if (exists $record->{cert_algorithm_staged}) {
+            delete $record->{cert_algorithm_staged};
+            $changed = 1;
+        }
+        write_atomic($path, encode_json($record)) if $changed;
+        return $changed;
+    });
 }
 
 # Record the identity (certificate CN) of an agent whose record has none, under
@@ -244,6 +293,12 @@ sub update_expiry (%opts) {
 #   clear_staged => 1  forget the staged expiry (the agent adopted or lost it)
 #   key_bits => $n     the RSA key size of the served certificate (T-162), stored
 #                      as cert_key_bits for the dispatcher doctor
+#   staged_algorithm => 'rsa'|'ml-dsa'   a key-change renewal of that algorithm
+#                      was delivered (T-154), stored as cert_algorithm_staged;
+#                      clear_staged forgets it too
+#   mldsa    => 0|1    the agent's ML-DSA capability, as its ping reported it
+#   version  => $str   the agent's version, as its ping reported it, stored as
+#                      agent_version
 sub update_cert_state (%opts) {
     my $hostname = $opts{hostname} or croak "hostname required";
     my $dir      = $opts{registry_dir} // $REGISTRY_DIR;
@@ -270,6 +325,25 @@ sub update_cert_state (%opts) {
         }
         if ($opts{clear_staged} && exists $record->{staged_expiry}) {
             delete $record->{staged_expiry};
+            $changed = 1;
+        }
+        if ($opts{clear_staged} && exists $record->{cert_algorithm_staged}) {
+            delete $record->{cert_algorithm_staged};
+            $changed = 1;
+        }
+        if (defined $opts{staged_algorithm} && $opts{staged_algorithm} =~ /\A(?:rsa|ml-dsa)\z/
+                && ($record->{cert_algorithm_staged} // '') ne $opts{staged_algorithm}) {
+            $record->{cert_algorithm_staged} = $opts{staged_algorithm};
+            $changed = 1;
+        }
+        if (defined $opts{mldsa} && ($record->{mldsa} // '') ne ($opts{mldsa} ? 1 : 0)) {
+            $record->{mldsa} = $opts{mldsa} ? 1 : 0;
+            $changed = 1;
+        }
+        if (defined $opts{version} && !ref $opts{version} && length $opts{version}
+                && $opts{version} =~ /\A[\w.+~-]{1,64}\z/
+                && ($record->{agent_version} // '') ne $opts{version}) {
+            $record->{agent_version} = $opts{version};
             $changed = 1;
         }
         write_atomic($path, encode_json($record)) if $changed;
