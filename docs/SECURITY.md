@@ -1511,9 +1511,39 @@ RSA weakened
   - Protect the CA key. See [CA Key Protection](#ca-key-protection) and, if in doubt, [CA Compromise Recovery](SECURITY-OPERATIONS.md#ca-compromise-recovery).
   - Watch the agents' logs for runs from unexpected peers or at unexpected times.
 
-### Not covered yet
+### Post-quantum certificates (opt-in)
 
-Certificates and signatures are RSA. Post-quantum certificates (ML-DSA, FIPS 204) are planned. They will be issued beside RSA, per agent, once an agent's platform supports them, with a setting that requires them across a fleet. They need OpenSSL 3.5 on every end, and OpenWrt 24.10 does not have it yet. Until then, authentication rests on RSA-4096 and on the network controls above.
+By default certificates and signatures are RSA-4096. With `cert_algorithm = ml-dsa` in `ctrl-exec.conf` (0.14.28) the dispatcher issues ML-DSA-65 certificates (FIPS 204) instead, from a second CA of its own, and authenticates itself to agents with an ML-DSA-65 certificate of its own.
+
+What it protects
+: Identity. Someone able to break RSA, by a quantum computer or otherwise, could derive the RSA CA's key from its certificate and issue themselves a dispatcher certificate (see *RSA weakened* above). An agent on ML-DSA trusts only the ML-DSA CA: its CA bundle holds no RSA CA, so an RSA certificate, however it was made, cannot authenticate to it. The dispatcher, in turn, accepts an agent on ML-DSA only with a certificate from the ML-DSA CA: an RSA certificate for that agent's name is refused even though the dispatcher's own RSA CA signed it. Confidentiality is the business of the key exchange: set `tls_require_pq` as well (*Post-quantum key exchange* above). With both on every end, the fleet is post-quantum end to end.
+
+What it needs
+: OpenSSL 3.5 or later and ctrl-exec 0.14.28 or later on the dispatcher and on every agent that moves. An agent reports whether it can take an ML-DSA certificate (`mldsa` in its ping) and the dispatcher records it. An agent that cannot is never moved: its renewal is refused, it keeps its RSA certificate until that expires, and it is listed as a blocker. OpenWrt 25.12 has OpenSSL 3.5; OpenWrt 24.10 and Debian 12 do not.
+
+How an agent moves
+: Per agent, at its next renewal. The `maintain` pass that pings an RSA agent able to take ML-DSA renews it at once, whatever its expiry, and the renewal is a key change: the agent makes a new ML-DSA-65 key, the ML-DSA CA signs its CSR, and the agent stages the new key, certificate and CA bundle (the dispatcher's RSA CA replaced by its ML-DSA CA) together with the serial of the dispatcher's ML-DSA certificate. Nothing live changes until the agent restarts (`ctrl-exec-agent-renew.timer`, hourly, or the OpenWrt cron line), when it adopts the set as one. The dispatcher marks the agent `ml-dsa` in its registry only when the agent first presents its ML-DSA certificate on a completed connection, never at signing. Until then it reaches the agent with whichever certificate the agent serves. An agent that crashes or restarts without adopting keeps serving its old RSA set, which stays valid; a start interrupted part way through the adoption completes it at the next start.
+
+Who may change an agent's key
+: Only the dispatcher whose CA issued the agent's current certificate, and only if it is in the agent's trusted-dispatcher map, and only if no other dispatcher is: a second dispatcher that paired by keeping the certificate verifies the agent against the CA of that certificate and would lose it. Such an agent refuses the key change with the reason; remove or re-pair the other dispatcher first. A renewal that is not a key change is unchanged.
+
+Pairing
+: With `cert_algorithm = ml-dsa` the pairing listener holds both dispatcher certificates. An agent of 0.14.28 or later with OpenSSL 3.5 sees the ML-DSA certificate, makes an ML-DSA-65 key and is issued an ML-DSA certificate; an agent older than 0.14.28, or with an OpenSSL older than 3.5 (which is shown the RSA certificate), sends an RSA CSR and is refused with the reason. `ced ca-fingerprint` and the pairing banner print the ML-DSA CA's fingerprint, the one a capable agent pins with `--dispatcher-fingerprint`.
+
+### Turning on post-quantum certificates
+
+1. Check the blockers. `ctrl-exec-dispatcher maintain --json` lists in `mldsa_blockers` every agent not on ML-DSA, with its algorithm, its capability (`mldsa`) and its version; `ced list-agents --json` has the same fields. Each agent with `mldsa` false needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later: upgrade it, or accept that it stays on RSA and blocks a full ML-DSA fleet. An agent whose capability is not known yet (no ping since 0.14.28) is known after the next `ced ping` or `maintain`.
+2. Set `cert_algorithm = ml-dsa` in `/etc/ctrl-exec-dispatcher/ctrl-exec.conf`.
+3. Run `sudo ctrl-exec-dispatcher maintain`. The first command run as root with the setting creates the ML-DSA CA (`ca-mldsa.key`, `ca-mldsa.crt` beside `ca.key`) and the ML-DSA dispatcher certificate (`dispatcher-mldsa.crt` and `.key` beside `dispatcher.crt`), then renews every capable agent with a key change. Restart `ctrl-exec-api` and any pairing listener: they refuse to start until the files exist, and read the setting at start. `maintain` prints an `ML-DSA blocker:` line for each agent not on ML-DSA yet and a `Renewal error:` line for each one refused.
+4. Let the agents adopt. Each restarts within the hour (or restart it), and the next `maintain` or `ced ping` that reaches it marks it `ml-dsa`.
+5. Confirm. `ced list-agents` shows `cert=ml-dsa` on every agent, `ced ping` shows `cert ML-DSA`, `maintain` prints `every agent is on ML-DSA`, and `ctrl-exec-dispatcher doctor` lists no `mldsa-blocker`.
+6. With `tls_require_pq = yes` on the dispatcher and on every agent as well, every connection is post-quantum in its key exchange and in its authentication.
+
+The ML-DSA dispatcher certificate is made with `cert_days` and is not rotated automatically: `ctrl-exec-dispatcher doctor` reports it (`mldsa-dispatcher-cert-expiry`) once it is within `cert_renewal_days` of its end. See *ML-DSA dispatcher certificate expiring* in TROUBLESHOOTING.md for how to replace it.
+
+### Rolling back to RSA
+
+The same path in reverse: set `cert_algorithm = rsa` (or remove the line) and run `sudo ctrl-exec-dispatcher maintain`. Every agent on ML-DSA is renewed with a key change back to an RSA key, an RSA certificate and the RSA CA, adopted at its next restart and marked `rsa` when it first presents it. The ML-DSA files stay where they are, so a later switch back reuses them. Until an agent has adopted the change it is still on ML-DSA and the dispatcher still reaches it with its ML-DSA certificate.
 
 ## API Deployment Guidance
 

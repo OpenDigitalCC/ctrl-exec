@@ -389,6 +389,14 @@ agent version, and `KEX`, the key-exchange group the connection negotiated:
 A `run` result carries the same two fields, and the dispatcher's `ping` and
 `run` log lines carry `KEX=`. See [Post-quantum key exchange](SECURITY.md#post-quantum-key-exchange).
 
+An agent reached with ML-DSA certificates shows `cert ML-DSA` after the `KEX`
+column. In `--json` each result gains `cert_algorithm` (`rsa` or `ml-dsa`, the
+certificates the connection used) and `mldsa` (true when the agent can take
+an ML-DSA certificate), both additive; the agent's `/ping` and
+`/capabilities` replies carry `mldsa` and `cert_algorithm` (that of the
+certificate it serves). The capability and the agent's version are recorded
+in the registry (`mldsa`, `agent_version`).
+
 For a user who cannot read `dispatcher.key`, `ping` goes through the API socket
 when `api_socket` is set (see `run`); it does not renew certificates.
 
@@ -856,9 +864,29 @@ With `--json`, returns an array of objects with fields:
   entry's name) or `first-use` (one whose agent presented another name,
   trusted on first use - deprecated, removed in 0.15.0; `doctor` lists these).
 
+`cert_algorithm`
+: `rsa` or `ml-dsa`: the certificates the dispatcher reaches the agent with
+  and the CA it accepts the agent's certificate from (0.14.28). Absent means
+  `rsa`. Set at pairing, and changed only when the agent first presents a
+  certificate of the other algorithm after a key change.
+
+`cert_algorithm_staged`
+: The algorithm of a key change delivered to the agent and not yet adopted;
+  removed when the agent is marked, or when it reports nothing staged.
+
+`mldsa`
+: 1 when the agent's last ping said it can take an ML-DSA certificate
+  (OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later), 0 when it said
+  it cannot; absent until a ping from a 0.14.28 dispatcher reaches it.
+
+`agent_version`
+: The agent's version, as its last ping reported it.
+
 In the text listing, a suffix `agent_cn=<cn>` shows a certificate name other
 than the entry's name (with `(first use)` when recorded that way), and
-`agent_cn=unrecorded` an entry not yet recorded.
+`agent_cn=unrecorded` an entry not yet recorded. `cert=ml-dsa` marks an agent on
+ML-DSA, and `staged=<expiry> ml-dsa (not yet adopted)` a key change it has not
+adopted.
 
 ---
 
@@ -1103,7 +1131,18 @@ header: Field | Meaning
 `cert_expiring` | One `{agent, expiry}` per agent whose served certificate ends before the next maintenance run and has no renewal staged
 `retired` | Agents the previous serial was removed from (0 when no retirement was due, or no agent had taken the new serial)
 `purged` | Async run records removed
+`cert_algorithm` | The `cert_algorithm` in force: `rsa` or `ml-dsa`
+`mldsa_blockers` | One `{agent, cert_algorithm, mldsa, version, reason}` per agent not on ML-DSA, whatever the setting, so a fleet can be checked before it is switched: `mldsa` is true, false or null (not known yet). An agent pinned to another dispatcher's CA is listed too (that dispatcher renews it)
 ```
+
+With `cert_algorithm = ml-dsa` the text output ends with
+`Certificate algorithm: ml-dsa; N agent(s) not on ML-DSA yet` and one line per
+agent, for example
+`ML-DSA blocker: agent2: certificate rsa, ML-DSA capable no, version 0.14.20 - cannot take an ML-DSA certificate: needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later`,
+or `Certificate algorithm: ml-dsa; every agent is on ML-DSA`. A renewal refused
+because the agent cannot take ML-DSA is a renewal error like any other
+(`renew_failed`, `RENEW_FAILED`, `Renewal error:`). The `ACTION=maintain` log line
+carries `CERT_ALGORITHM` and `MLDSA_BLOCKERS`.
 
 The four original fields (`ok`, `agents`, `pinged`, `failed`) keep their names
 and meaning, except that `ok` is now also 0 for a non-fatal rotation error. The
@@ -1414,6 +1453,30 @@ Key settings:
 
   ```
   tls_require_pq = yes
+  ```
+
+`cert_algorithm`
+: The algorithm of every certificate the dispatcher issues and of the one it
+  authenticates to agents with: `rsa` (default) or `ml-dsa` (ML-DSA-65, FIPS
+  204). Any other value is an error naming the file. With `ml-dsa`:
+  the first `ctrl-exec-dispatcher` command run as root (`maintain`) creates
+  `ca-mldsa.key` and `ca-mldsa.crt` beside the CA and `<cert>-mldsa.crt` and
+  `<key>-mldsa.key` beside `cert` and `key` (for example
+  `dispatcher-mldsa.crt`), with the modes and owners of their RSA
+  counterparts, and never replaces them; `ctrl-exec-api` and the pairing
+  listener refuse to start until they exist. Pairing issues ML-DSA
+  certificates and refuses an RSA CSR; `maintain` moves each agent that can take
+  ML-DSA at its next renewal (a key change, staged and adopted at the agent's
+  restart) and refuses the renewal of one that cannot. Each agent is reached
+  with the certificate of its recorded algorithm and accepted only from the CA
+  of that algorithm. Setting `rsa` again moves agents back the same way. On a
+  host whose OpenSSL has no ML-DSA (older than 3.5) `ml-dsa` makes every
+  command that connects to an agent, the API and pairing refuse to start, and
+  `doctor` reports a problem. Read at start. See
+  [Post-quantum certificates](SECURITY.md#post-quantum-certificates-opt-in).
+
+  ```
+  cert_algorithm = ml-dsa
   ```
 
 ### Cert rotation settings

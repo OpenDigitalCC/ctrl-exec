@@ -315,6 +315,70 @@ Fix: re-pair the agent with a new key: on the agent
 `sudo ctrl-exec-agent request-pairing --dispatcher <dispatcher> --rekey`, then
 `sudo ctrl-exec-dispatcher approve <reqid>`.
 
+### Post-quantum certificates (`cert_algorithm = ml-dsa`)
+
+The messages below come from `cert_algorithm` (0.14.28). See
+[Post-quantum certificates](SECURITY.md#post-quantum-certificates-opt-in).
+
+`cert_algorithm must be rsa or ml-dsa, not '<value>' in <file>`
+: The value is neither. Fix: set `cert_algorithm = rsa` or `cert_algorithm = ml-dsa`.
+
+`cert_algorithm = ml-dsa but this host's OpenSSL <version> cannot make or check ML-DSA certificates; it needs OpenSSL 3.5 or later. Set cert_algorithm = rsa, or upgrade OpenSSL.`
+: The dispatcher's OpenSSL has no ML-DSA. Every command that connects to an agent, the API and pairing refuse to run. Fix: as the message says.
+
+`cert_algorithm = ml-dsa needs files that do not exist yet: <files>. They are created by the first ctrl-exec-dispatcher command run as root with the setting: sudo ctrl-exec-dispatcher maintain`
+: From `ctrl-exec-api` (exit 78), from a command run without root, or from `pairing-mode` (`Cannot start pairing with cert_algorithm = ml-dsa: <file> does not exist (sudo ctrl-exec-dispatcher maintain creates it)`). Fix: run `sudo ctrl-exec-dispatcher maintain`, then start the API again.
+
+`the ML-DSA CA certificate <file> exists without its key <file>; restore the key from a backup, or move both aside to make a new ML-DSA CA` (and the same for the key without the certificate, and for the ML-DSA dispatcher certificate and key)
+: Half a pair is never completed, because a new CA would not be the one agents trust. Fix: restore the missing file. Moving both aside makes a new ML-DSA CA, which the agents already on ML-DSA do not trust: roll them back to RSA first (*Rolling back to RSA* in SECURITY.md).
+
+`renewal refused: agent '<name>' cannot take an ML-DSA certificate (cert_algorithm = ml-dsa): it needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later; it reports version <version> and no ML-DSA capability`
+: A `Renewal error:` in `maintain`, `renew_error` in `ced ping --json`. The agent keeps its RSA certificate until it expires; before then it must be able to move, or the setting must go back to `rsa`. Fix: upgrade the agent's OpenSSL to 3.5 or later and ctrl-exec-agent to 0.14.28 or later; the next `maintain` moves it.
+
+`renew refused: the agent did not make a new key for the change to ML-DSA-65 (ctrl-exec-agent older than 0.14.28?)`
+: The agent answered the renewal with a CSR for its existing key. Fix: upgrade the agent.
+
+`agent refused the renewal: key change refused: this agent is also paired with dispatcher(s) <ids>, which verify it by the CA of its current certificate; a new key would cut them off. Remove them (ctrl-exec-agent remove-dispatcher) or pair them again after the change`
+: Another dispatcher paired with this agent by keeping its certificate. Fix: on the agent, `sudo ctrl-exec-agent remove-dispatcher <id>` for each listed, let `maintain` move it, then pair the other dispatcher again (`request-pairing --dispatcher <host>`), which keeps the new certificate.
+
+`agent refused the renewal: key change refused: only the dispatcher whose CA issued this agent's certificate may change its key`
+: This dispatcher did not issue the agent's certificate. The dispatcher that did must move it (or the agent can be paired here with `request-pairing --rekey`).
+
+`agent refused the renewal: key change refused: the caller is not a trusted dispatcher of this agent`
+: The agent does not have this dispatcher's certificate in its trusted-dispatcher map (a missed rotation). Fix: `ctrl-exec-dispatcher doctor` names the rotation problem; pair the agent again if it is stale.
+
+`agent refused the renewal: key change refused: this agent cannot make ML-DSA keys (it needs OpenSSL 3.5 or later)`
+: The agent's OpenSSL lost ML-DSA after it reported it (a downgrade). Fix: upgrade it.
+
+`pairing refused: the agent's key is RSA but this dispatcher issues ML-DSA certificates (cert_algorithm = ml-dsa): the agent needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later`
+: From `request-pairing` (or from `approve`, when the setting changed after the request was queued; the waiting agent is told the same). Fix: upgrade the agent, or pair it while the dispatcher is on `rsa`.
+
+`pairing refused: the agent's key is ML-DSA-65 but this dispatcher issues RSA certificates (cert_algorithm = rsa)`
+: Only from a client other than `ctrl-exec-agent`, which makes an ML-DSA key only when the dispatcher presents an ML-DSA certificate. Fix: send an RSA CSR.
+
+`this dispatcher requires ML-DSA (cert_algorithm = ml-dsa) and this agent cannot check an ML-DSA certificate: it needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later`
+: A keep-certificate pairing (`request-pairing` to a second dispatcher) from an agent that could not authenticate the dispatcher's ML-DSA certificate afterwards. Fix: upgrade the agent.
+
+`this agent's certificate is an RSA one this dispatcher issued; it moves to ML-DSA at its next renewal (ctrl-exec-dispatcher maintain), or pair it again with --rekey`
+: The agent re-paired with the dispatcher that issued its RSA certificate. Fix: nothing to pair; run `sudo ctrl-exec-dispatcher maintain`.
+
+`--dispatcher-fingerprint` mismatch after the switch
+: A capable agent sees the ML-DSA certificate, so it must pin the ML-DSA CA. Fix: take the fingerprint `ctrl-exec-dispatcher ca-fingerprint` prints now.
+
+### ML-DSA dispatcher certificate expiring
+
+`ctrl-exec-dispatcher doctor` reports `mldsa-dispatcher-cert-expiry`: the ML-DSA
+dispatcher certificate (`dispatcher-mldsa.crt`) ends within `cert_renewal_days`.
+It is made once, with `cert_days`, and is not rotated automatically. Agents on
+ML-DSA trust it by its serial, so a new one is refused by them until they are
+told its serial. Replace it while it is still valid:
+
+1. Set `cert_algorithm = rsa` and run `sudo ctrl-exec-dispatcher maintain`; wait until
+   every agent has adopted RSA (`ced list-agents` shows no `cert=ml-dsa`).
+2. Move `dispatcher-mldsa.crt` and `dispatcher-mldsa.key` aside (keep the ML-DSA CA).
+3. Set `cert_algorithm = ml-dsa` and run `sudo ctrl-exec-dispatcher maintain`: a new
+   ML-DSA dispatcher certificate is made and the agents move again.
+
 ### "handshake failure" from an API client after 0.14.27
 
 From 0.14.27 the dispatcher's API listener offers the key-exchange groups X25519 and
