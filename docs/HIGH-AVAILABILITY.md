@@ -96,6 +96,14 @@ persistent connections that must be preserved across restarts.
   overlap expiry, and per-agent serial tracking status. Written by
   `rotate-cert` and the internal check loop.
 
+`/var/lib/ctrl-exec/rotation-mldsa.json`
+: The same state for the ML-DSA dispatcher certificate, when `cert_algorithm =
+  ml-dsa` is or was set (0.14.28). The ML-DSA CA and dispatcher certificate
+  (`ca-mldsa.key`, `ca-mldsa.crt`, `dispatcher-mldsa.key`, `dispatcher-mldsa.crt`)
+  live beside the RSA ones in `/etc/ctrl-exec-dispatcher/`. Every instance
+  must hold the same ML-DSA files: an instance that created its own would
+  issue from a different CA, and migrated agents would refuse it.
+
 The paths that must be shared or replicated for active/passive or
 active/active operation of one dispatcher are (several distinct dispatchers
 share nothing; see *Several Dispatchers, Each With Its Own CA*):
@@ -103,6 +111,7 @@ share nothing; see *Several Dispatchers, Each With Its Own CA*):
 - `/etc/ctrl-exec-dispatcher/` — all CA and cert material
 - `/var/lib/ctrl-exec/agents/` — agent registry
 - `/var/lib/ctrl-exec/rotation.json` — rotation state
+- `/var/lib/ctrl-exec/rotation-mldsa.json` — ML-DSA rotation state (0.14.28)
 
 Lock files and run results are instance-local concerns.
 
@@ -139,6 +148,7 @@ to the standby on a schedule or after each significant write:
 rsync -az --delete /etc/ctrl-exec-dispatcher/ standby:/etc/ctrl-exec-dispatcher/
 rsync -az --delete /var/lib/ctrl-exec/agents/ standby:/var/lib/ctrl-exec/agents/
 rsync -az --delete /var/lib/ctrl-exec/rotation.json standby:/var/lib/ctrl-exec/rotation.json
+rsync -az /var/lib/ctrl-exec/rotation-mldsa.json standby:/var/lib/ctrl-exec/rotation-mldsa.json
 ```
 
 RPO is the rsync interval. For low-frequency pairing environments (agents

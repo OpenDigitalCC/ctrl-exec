@@ -360,6 +360,8 @@ rotate
 broadcast_serial            (called separately by the CLI mode)
 ```
 
+With `cert_algorithm = ml-dsa` (0.14.28) the same steps run a second time for the ML-DSA dispatcher certificate, with their state in `/var/lib/ctrl-exec/rotation-mldsa.json` (`Exec::Rotation::algorithms`).
+
 Rotation state (`/var/lib/ctrl-exec/rotation.json`):
 
 ```json

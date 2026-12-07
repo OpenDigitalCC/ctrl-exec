@@ -147,7 +147,18 @@ our $BACKDATE_SECONDS = 3600;
 # and 3.0 hosts, so this uses `openssl ca -startdate`, which every version
 # has. `ca` needs a configuration, an index and a serial file: all three are
 # made in a throwaway directory, so nothing in the CA directory is touched.
-# -days counts from now (not from -startdate), as it did with `x509 -req`.
+# Both dates come from one reading of the clock: notBefore = now - backdate,
+# notAfter = now + days (-enddate). -days would count from openssl's own clock,
+# which under load can be a second later, so a certificate was sometimes one
+# second longer than asked.
+# UTCTime (YYMMDDHHMMSSZ) for openssl ca -startdate / -enddate. Valid to 2049,
+# past any certificate this issues.
+sub _asn1_time ($epoch) {
+    my @t = gmtime $epoch;
+    return sprintf('%02d%02d%02d%02d%02d%02dZ',
+        $t[5] % 100, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+}
+
 sub _sign_leaf (%o) {
     my $dir = tempdir('ca-sign-XXXXXX', TMPDIR => 1, CLEANUP => 1);
     _write_file("$dir/index.txt", '', 0600);
@@ -167,9 +178,9 @@ commonName       = optional
 CNF
 
     my $ext   = _leaf_extfile($o{role});
-    my @t     = gmtime(time - $BACKDATE_SECONDS);
-    my $start = sprintf('%02d%02d%02d%02d%02d%02dZ',
-        $t[5] % 100, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+    my $now   = time;
+    my $start = _asn1_time($now - $BACKDATE_SECONDS);
+    my $end   = _asn1_time($now + $o{days} * 86400);
     _run_or_die(
         'openssl', 'ca', '-batch', '-notext', '-preserveDN',
         '-config',    "$dir/openssl.cnf",
@@ -178,7 +189,7 @@ CNF
         '-keyfile',   $o{ca_key},
         '-out',       $o{out_path},
         '-startdate', $start,
-        '-days',      $o{days},
+        '-enddate',   $end,
         '-extfile',   $ext->filename,
     );
 }
