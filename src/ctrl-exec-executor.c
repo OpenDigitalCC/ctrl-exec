@@ -196,6 +196,12 @@ static profile_t *intern_profile(config_t *c, const char *name) {
 /* ---- agent.conf parsing ----------------------------------------------- */
 /* Returns 0 on success, -1 on a fatal config error (message on stderr). */
 
+/* The keys of a [profile NAME] section: Exec::Agent::Config::PROFILE_KEYS. */
+static int is_profile_key(const char *k) {
+    return strcmp(k, "run_as") == 0 || strcmp(k, "caps") == 0 ||
+           strcmp(k, "writable") == 0 || strcmp(k, "no_new_privileges") == 0;
+}
+
 static int set_profile_field(profile_t *p, const char *k, const char *v,
                              const char *path) {
     if (strcmp(k, "run_as") == 0) {
@@ -259,7 +265,8 @@ static int set_profile_field(profile_t *p, const char *k, const char *v,
                   strcasecmp(v, "yes") == 0 || strcasecmp(v, "true") == 0 ||
                   strcasecmp(v, "on") == 0) ? 1 : 0;
     }
-    /* unknown profile keys are ignored, as in the Perl parser */
+    /* No other key reaches here: parse_agent_conf and parse_profiles_file refuse
+     * a key that is not a profile key before calling (T-161), as the Perl parser. */
     return 0;
 }
 
@@ -434,8 +441,7 @@ static int parse_profiles_file(const char *path, config_t *c, int src) {
             fprintf(stderr, "Malformed config line in '%s': %s\n", path, line);
             rc = -1; break;
         }
-        if (!cur || !(strcmp(k, "run_as") == 0 || strcmp(k, "caps") == 0 ||
-                      strcmp(k, "writable") == 0 || strcmp(k, "no_new_privileges") == 0)) {
+        if (!cur || !is_profile_key(k)) {
             fprintf(stderr, "'%s': '%s' is not allowed here; profiles.d holds profiles only\n", path, k);
             rc = -1; break;
         }
@@ -456,6 +462,7 @@ static int parse_agent_conf(const char *path, config_t *c) {
     ssize_t len;
     int section_profile = 0;
     int toplevel = 1;          /* before the first [section] header */
+    unsigned long lineno = 0;  /* for the messages */
     profile_t *cur = NULL;
     int rc = 0;
     /* script_ownership: the last value wins and is validated after the loop,
@@ -470,6 +477,7 @@ static int parse_agent_conf(const char *path, config_t *c) {
     snprintf(c->path_env, sizeof(c->path_env), "%s%s", PATH_ENV_PREFIX, DEFAULT_PATH);
 
     while ((len = getline(&line, &cap, f)) != -1) {
+        lineno++;
         if (len && line[len - 1] == '\n') line[--len] = '\0';
         if ((size_t)len != strlen(line)) {          /* NUL byte: Perl rejects too */
             fprintf(stderr, "Malformed config line in '%s': contains a NUL byte\n", path);
@@ -499,6 +507,12 @@ static int parse_agent_conf(const char *path, config_t *c) {
                     rc = -1; break;
                 }
             } else {
+                /* [tags] is the only other section (T-161: any other is an error) */
+                if (strcasecmp(sect, "tags") != 0) {
+                    fprintf(stderr, "'%s' line %lu: unknown section [%s]; agent.conf may hold [tags], [profile NAME]\n",
+                            path, lineno, sect);
+                    rc = -1; break;
+                }
                 section_profile = 0;
                 cur = NULL;
             }
@@ -512,6 +526,11 @@ static int parse_agent_conf(const char *path, config_t *c) {
         }
 
         if (section_profile && cur) {
+            if (!is_profile_key(k)) {
+                fprintf(stderr, "'%s' line %lu: '%s' is not a [profile %s] key (allowed: caps, no_new_privileges, run_as, writable); a top-level setting goes above the first [section]\n",
+                        path, lineno, k, cur->name);
+                rc = -1; break;
+            }
             if (set_profile_field(cur, k, v, path) != 0) { rc = -1; break; }
         } else if (toplevel) {
             if (strcmp(k, "profiles") == 0 || strcmp(k, "tags") == 0) {

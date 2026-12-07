@@ -52,4 +52,37 @@ subtest 'undefined profile -> that script is skipped, not a configuration error'
     like $out, qr/not been paired/, 'start-up goes on to the next check';
 };
 
+# T-161: a key that is not a profile key, and an unknown section, stop the agent
+# the way every agent.conf error does: exit 78, the file and line printed.
+subtest "T-161: a top-level key after a [profile] header -> exit 78 naming the line" => sub {
+    my ($code, $out) = run_serve($base . "[profile main]\nrun_as = nobody\ntls_require_pq = yes\n",
+                                  "s = /srv/x.sh profile=main\n");
+    is $code, 78, "exits EX_CONFIG (78)";
+    like $out, qr/configuration error/i, "framed as a configuration error";
+    like $out, qr{\Q$dir\E/agent\.conf' line 7: 'tls_require_pq' is a top-level setting, not a \[profile main\] key: move it above the first \[section\]},
+        "names file, line, key, section and the fix";
+};
+
+subtest "T-161: an unknown section -> exit 78 naming the line" => sub {
+    my ($code, $out) = run_serve($base . "[profile main]\nrun_as = nobody\n[extras]\nfoo = bar\n",
+                                  "s = /srv/x.sh profile=main\n");
+    is $code, 78, "exits EX_CONFIG (78)";
+    like $out, qr/line 7: unknown section \[extras\]; agent\.conf may hold \[tags\], \[profile NAME\]/, "names the line and the sections";
+};
+
+# self-check and doctor print the same message (not only an exit status), so the
+# line is found before the agent is restarted on the new version.
+subtest "T-161: self-check and doctor name the line" => sub {
+    my $ac = "$dir/agent.conf";
+    open my $f, ">", $ac or die $!;
+    print $f $base . "[profile main]\nrun_as = nobody\ntls_require_pq = yes\n"; close $f;
+    open my $g, ">", "$dir/scripts.conf" or die $!; close $g;
+    my $sc = `$^X -Ilib $bin self-check --config $ac --allowlist $dir/scripts.conf 2>&1`;
+    isnt $? >> 8, 0, "self-check fails";
+    like $sc, qr/line 7: 'tls_require_pq' is a top-level setting/, "self-check prints the line";
+    my $dr = `$^X -Ilib $bin doctor --config $ac --allowlist $dir/scripts.conf 2>&1`;
+    isnt $? >> 8, 0, "doctor reports a problem";
+    like $dr, qr/line 7: 'tls_require_pq' is a top-level setting/, "doctor prints the line";
+};
+
 done_testing;

@@ -190,7 +190,7 @@ END
     ok !exists $c->{env}, 'tag key not promoted to top-level config';
 };
 
-subtest 'load_config: unknown section keys are silently ignored' => sub {
+subtest 'load_config: an unknown section is a config error (T-161)' => sub {
     my $path = write_temp(<<'END');
 port = 7443
 cert = /etc/ctrl-exec-agent/agent.crt
@@ -201,8 +201,10 @@ ca   = /etc/ctrl-exec-agent/ca.crt
 foo = bar
 END
     my $c = eval { Exec::Agent::Config::load_config($path) };
-    ok !$@,               'no error for unknown section';
-    ok !exists $c->{foo}, 'unknown section key not in config';
+    ok !$c, 'refused';
+    ok Exec::Agent::Config::is_conf_error($@), 'a ConfError, as every agent.conf refusal in a directory';
+    like "$@", qr/\Q'$path' line 6: unknown section [unknown]; agent.conf may hold [tags], [profile NAME]/,
+        'names file, line, section and what is allowed';
 };
 
 subtest 'load_config: empty [tags] section returns empty hashref' => sub {
@@ -385,5 +387,87 @@ END
     eval { Exec::Agent::Config::load_config($path) };
     like $@, qr/not executable/, 'dies for missing hook file';
 };
+
+# ---- T-161: nothing in agent.conf is dropped without a word ----------------
+
+my $REQ = "port = 7443\ncert = /x\nkey = /y\nca = /z\n";
+
+sub refused {
+    my ($body) = @_;
+    my $path = write_temp($body);
+    my $c = eval { Exec::Agent::Config::load_config($path) };
+    return ($path, $c, $@);
+}
+
+subtest 'T-161: a top-level key after a [profile] header is refused, naming where it goes' => sub {
+    for my $key (qw(tls_require_pq bind script_dirs allowed_ips rate_limit_volume auth_hook port)) {
+        my ($path, $c, $err) = refused($REQ . "\n[profile main]\nrun_as = nobody\n$key = yes\n");
+        ok !$c, "$key: refused";
+        ok Exec::Agent::Config::is_conf_error($err), "$key: a ConfError (exit 78 at start)";
+        is "$err", "'$path' line 8: '$key' is a top-level setting, not a [profile main] key:"
+            . " move it above the first [section]\n", "$key: file, line, key, section and the fix";
+    }
+};
+
+subtest 'T-161: an unknown key in a [profile] is refused, naming the allowed keys' => sub {
+    my ($path, $c, $err) = refused($REQ . "[profile web]\nfuture_key = 1\nrun_as = nobody\n");
+    ok !$c, 'refused';
+    ok Exec::Agent::Config::is_conf_error($err), 'a ConfError';
+    is "$err", "'$path' line 6: 'future_key' is not a [profile web] key"
+        . " (allowed: caps, no_new_privileges, run_as, writable)\n", 'file, line, key, section, allowed keys';
+    # tls_min_version is not read by the agent: an unlisted name is "not a profile key", not "top-level".
+    ($path, $c, $err) = refused($REQ . "[profile web]\ntls_min_version = 1.3\n");
+    like "$err", qr/'tls_min_version' is not a \[profile web\] key \(allowed:/, 'a name the agent never reads';
+    # The key name is read as the parser reads it: a hyphen, a different case.
+    ($path, $c, $err) = refused($REQ . "[profile web]\nRun_As = nobody\n");
+    like "$err", qr/line 6: 'Run_As' is not a \[profile web\] key/, 'keys are case-sensitive, as before';
+};
+
+subtest 'T-161: an unknown section is refused, whatever it holds' => sub {
+    for my $hdr ('[unknown]', '[ Other ]', '[tag]', '[globals]') {
+        my ($path, $c, $err) = refused($REQ . "[profile p]\nrun_as = nobody\n$hdr\n");
+        ok !$c, "$hdr: refused";
+        ok Exec::Agent::Config::is_conf_error($err), "$hdr: a ConfError";
+        my ($name) = $hdr =~ /(\w+)/;
+        is "$err", "'$path' line 7: unknown section [" . lc($name) . "]; agent.conf may hold [tags], [profile NAME]"
+            . " (a top-level setting goes above the first [section])\n", "$hdr: file, line, section, what is allowed";
+    }
+};
+
+subtest 'T-161: valid files still load' => sub {
+    my $path = write_temp($REQ . "tls_require_pq = yes\ncolour = blue\n[tags]\nenv = prod\nport = 1\n"
+        . "[TAGS]\nrole = web\n[profile default]\nrun_as = nobody\ncaps = CAP_KILL\nwritable = /var/x\nno_new_privileges = no\n"
+        . "[profile  second]\nrun_as = root\n");
+    my $c = eval { Exec::Agent::Config::load_config($path) };
+    ok $c, 'loads' or diag $@;
+    is $c->{tls_require_pq}, 'yes', 'top-level key above the sections read';
+    is_deeply $c->{tags}, { env => 'prod', port => 1, role => 'web' }, 'any key in [tags] is a tag';
+    is $c->{profiles}{default}{run_as}, 'nobody', 'profile read';
+    is_deeply $c->{profiles}{default}{caps}, ['CAP_KILL'], 'caps read';
+    ok exists $c->{profiles}{second}, 'second profile read';
+    # The refusals above do not touch an unrecognised top-level key (forward compatibility).
+    is $c->{colour}, 'blue', 'an unknown top-level key is kept, as before';
+};
+
+subtest 'T-161: profiles.d beside a valid agent.conf still loads' => sub {
+    my $d = File::Temp::tempdir(CLEANUP => 1);
+    local @Exec::Agent::Config::TRUSTED_OWNERS = (0, $>);
+    local $Exec::Agent::Config::TRUSTED_TOP    = $d;
+    chmod 0755, $d;
+    mkdir "$d/profiles.d"; chmod 0755, "$d/profiles.d";
+    open my $a, '>', "$d/agent.conf" or die; print $a $REQ . "[tags]\nenv = x\n[profile main]\nrun_as = nobody\n"; close $a;
+    open my $p, '>', "$d/profiles.d/extra.conf" or die; print $p "[profile extra]\nrun_as = nobody\ncaps = CAP_KILL\n"; close $p;
+    chmod 0644, "$d/agent.conf", "$d/profiles.d/extra.conf";
+    my $c = eval { Exec::Agent::Config::load_config("$d/agent.conf") };
+    ok $c, 'loads' or diag $@;
+    ok exists $c->{profiles}{main} && exists $c->{profiles}{extra}, 'both profiles present';
+};
+
+subtest 'T-161: AGENT_CONF_KEYS never lists a profile key, and every profile key is a PROFILE_KEYS key' => sub {
+    my @both = grep { Exec::Agent::Config::PROFILE_KEYS->{$_} } keys %{ Exec::Agent::Config::AGENT_CONF_KEYS() };
+    is_deeply \@both, [], 'no overlap';
+    is join(',', sort keys %{ Exec::Agent::Config::PROFILE_KEYS() }), 'caps,no_new_privileges,run_as,writable', 'the four profile keys';
+};
+
 
 done_testing;

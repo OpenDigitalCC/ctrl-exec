@@ -896,7 +896,9 @@ Functions:
   hashref (no restriction). Validates `auth_hook` if present: the path must
   exist and be executable, otherwise dies. If absent or empty, the `auth_hook`
   key is not present in the returned hashref. Parses `[tags]` section into
-  `$config->{tags}` hashref; other sections are silently ignored.
+  `$config->{tags}` hashref. A `[profile NAME]` key that is not a profile key, and any
+  section other than `[tags]` and `[profile NAME]`, die with an `Exec::Agent::ConfError`
+  naming the file and line (T-161); the executor refuses the same files.
 
 `load_allowlist($path, $script_dirs)`
 : Parses `scripts.conf`. Returns hashref of `{ name => /absolute/path }`.

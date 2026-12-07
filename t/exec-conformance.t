@@ -470,10 +470,47 @@ push @fixtures, (
         names   => [qw(s)],
     },
     {
-        label   => 'agent: unknown keys (top level, profile, other sections) ignored',
+        label   => 'agent: an unknown top-level key, and keys in [tags], are accepted',
         expect  => { s => 'OK path=/opt/s.sh|profile=p|run_as=nobody' },
         agent   => $REQUIRED . "colour = blue\n[tags]\nrole = web\nscript_dirs = /nowhere\n"
-                 . "[other]\nrun_as = root\n[profile p]\nfuture_key = 1\nrun_as = nobody\n",
+                 . "[profile p]\nrun_as = nobody\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    # T-161: a key that is not a profile key, after a [profile] header, and a
+    # section other than [tags] and [profile NAME], are refused by both parsers.
+    {
+        label   => 'config error: a top-level key after a [profile] header (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[profile p]\nrun_as = nobody\ntls_require_pq = yes\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'config error: an unknown key in a [profile] (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[profile p]\nfuture_key = 1\nrun_as = nobody\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'config error: an unknown section (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[profile p]\nrun_as = nobody\n[other]\nrun_as = root\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'config error: an unknown section with no keys (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[profile p]\nrun_as = nobody\n[Globals]\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'agent: [Tags] in any case, and a key in a profile of any listed name, still accepted',
+        expect  => { s => 'OK path=/opt/s.sh|profile=p|run_as=nobody' },
+        agent   => $REQUIRED . "[TAGS]\nrole = web\n[profile p]\nrun_as = nobody\nno_new_privileges = yes\n",
         scripts => "s = /opt/s.sh profile=p\n",
         names   => [qw(s)],
     },
@@ -810,7 +847,7 @@ my @SP_CASES = (
     ['last value wins (bad, good)',  "script_path = bin\nscript_path = /bin\n",  '/bin'],
     ['last value wins (good, bad)',  "script_path = /bin\nscript_path = bin\n",  $SP_DEFAULT],
     ['in [tags] is a tag',           "[tags]\nscript_path = /evil\n",            $SP_DEFAULT],
-    ['in a profile is ignored',      "[profile x]\nscript_path = /evil\n",       $SP_DEFAULT],
+    ['in a profile is refused (T-161)', "[profile x]\nscript_path = /evil\n",       undef],
     ['4090 bytes (the bound)',       "script_path = /" . ('a' x 4089) . "\n",    '/' . ('a' x 4089)],
     ['4091 bytes',                   "script_path = /" . ('a' x 4090) . "\n",    $SP_DEFAULT],
     ['100000 bytes',                 "script_path = /" . ('a' x 100000) . "\n",  $SP_DEFAULT],

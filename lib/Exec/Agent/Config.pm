@@ -170,6 +170,30 @@ sub _log_ascii_spaces ($path, $lines) {
     });
 }
 
+# The keys of a [profile NAME] section, in agent.conf and in a profiles.d file.
+# Any other key there is a config error (T-161): a key that is silently dropped
+# can turn a setting off without a word.
+use constant PROFILE_KEYS => { map { $_ => 1 } qw(run_as caps writable no_new_privileges) };
+
+# The sections agent.conf may hold: [tags] and [profile NAME]. Any other section
+# header is a config error (T-161). Nothing in the code or the docs uses another.
+use constant SECTIONS => { map { $_ => 1 } qw(tags profile) };
+
+# The top-level agent.conf keys the agent reads (everything above the first
+# [section]): used only to tell an operator, who put one of them after a
+# [profile] header, where it belongs. KEEP IN SYNC with the code that reads them;
+# t/agent-conf-keys.t fails when a key the agent code reads, or the example
+# file shows, is missing here. An unlisted top-level key is still accepted (it is
+# ignored, as before): the list changes only the wording of an error.
+use constant AGENT_CONF_KEYS => { map { $_ => 1 } qw(
+    port bind cert key ca trusted_dispatchers_path revoked_serials cert_staging_path
+    tls_require_pq
+    script_dirs script_ownership script_path executor_socket
+    allowed_ips rate_limit_disable rate_limit_volume rate_limit_probe
+    auth_hook auth_hook_timeout max_children stdin_timeout
+    max_input_bytes input_dir async_runs_dir
+) };
+
 # Load and validate agent.conf
 # Returns hashref of config values or dies with error
 sub load_config ($path = undef) {
@@ -213,6 +237,11 @@ sub load_config ($path = undef) {
                     if keys %{ $config{profiles} } > MAX_PROFILES;
             }
             else {
+                _conf_error("'$path' line $.: unknown section [$sect]; agent.conf may hold"
+                    . " " . join(', ', map { $_ eq 'profile' ? '[profile NAME]' : "[$_]" }
+                                       sort { $b cmp $a } keys %{+SECTIONS})
+                    . " (a top-level setting goes above the first [section])")
+                    unless SECTIONS->{$sect};
                 $section     = $sect;
                 $cur_profile = undef;
             }
@@ -225,6 +254,15 @@ sub load_config ($path = undef) {
                 $config{tags}{$k} = $v;
             }
             elsif ($section eq 'profile') {
+                # A key that is not a profile key is refused, never dropped
+                # (T-161): HPS put tls_require_pq at the end of a file that
+                # ended in a profile, and it did nothing.
+                _conf_error("'$path' line $.: '$k' is a top-level setting, not a"
+                    . " [profile $cur_profile] key: move it above the first [section]")
+                    if !PROFILE_KEYS->{$k} && AGENT_CONF_KEYS->{$k};
+                _conf_error("'$path' line $.: '$k' is not a [profile $cur_profile] key"
+                    . " (allowed: " . join(', ', sort keys %{+PROFILE_KEYS}) . ")")
+                    unless PROFILE_KEYS->{$k};
                 # Raw value; normalised in _validate_config.
                 $config{profiles}{$cur_profile}{$k} = $v;
                 $sections{$cur_profile}[-1]{keys}{$k} = [ $v, $. ];
@@ -237,7 +275,6 @@ sub load_config ($path = undef) {
                     if $k eq 'profiles' || $k eq 'tags';
                 $config{$k} = $v;
             }
-            # silently ignore keys in unrecognised sections
         }
         else {
             croak "Malformed config line in '$path': $line";
@@ -321,11 +358,6 @@ sub log_profile_repeats ($config) {
         });
     }
 }
-
-# The profile keys a profiles.d file may set (the keys of a [profile] section
-# in agent.conf). Anything else in such a file is a config error: the directory
-# holds profiles and nothing else.
-use constant PROFILE_KEYS => { map { $_ => 1 } qw(run_as caps writable no_new_privileges) };
 
 # Add the profiles of profiles.d/*.conf (beside agent.conf) to the config being
 # loaded, after the main file, in byte order of file name (T-137). %$defined

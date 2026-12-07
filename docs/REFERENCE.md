@@ -1215,6 +1215,12 @@ bad usage.
 Configuration file for the dispatcher and ctrl-exec-api processes.
 Default path: `/etc/ctrl-exec-dispatcher/ctrl-exec.conf`.
 
+The file is flat: `key = value` lines starting in the first column, and whole-line
+comments (`#`); it has no sections, and the position of a key does not matter. From
+0.14.27 a line in any other shape (indented, a `[section]` header, no `=`) is refused
+with the file and line, where earlier versions dropped it without a word. A key with an
+empty value is read as unset.
+
 Key settings:
 
 `cert`, `key`, `ca`
@@ -1458,6 +1464,19 @@ Key settings:
 
 Configuration file for the `ctrl-exec-agent` process.
 Default path: `/etc/ctrl-exec-agent/agent.conf`.
+
+Top-level settings go above the first `[section]`. Every key after a `[profile NAME]`
+header belongs to that profile, so a top-level setting written at the end of a file
+that ends in a profile (`tls_require_pq`, `bind`, `allowed_ips`, ...) is not
+read as one. From 0.14.27 the agent refuses to start on it, naming the line
+(`'/etc/ctrl-exec-agent/agent.conf' line 278: 'tls_require_pq' is a top-level setting, not a
+[profile main] key: move it above the first [section]`), and on any other key a profile
+does not have (`run_as`, `caps`, `writable` and `no_new_privileges` are the profile keys).
+The only sections are `[tags]` and `[profile NAME]`; any other section header is
+refused the same way. Earlier versions dropped such lines without a word.
+`tools/check-agent-conf-placement.sh [PATH]` lists them with line numbers (exit 1) on a host
+that still runs an older version; `ctrl-exec-agent self-check` and `doctor` name the
+line on 0.14.27.
 
 Key settings:
 

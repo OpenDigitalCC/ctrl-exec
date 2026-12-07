@@ -235,6 +235,38 @@ undefined profile, a malformed value - so you can fix the named file and start
 again.
 
 
+### "is a top-level setting, not a [profile NAME] key" (and "unknown section")
+
+From 0.14.27 the agent will not start when `agent.conf` has a key in the wrong
+place, and it says where:
+
+```
+'/etc/ctrl-exec-agent/agent.conf' line 278: 'tls_require_pq' is a top-level setting, not a [profile main] key: move it above the first [section]
+'/etc/ctrl-exec-agent/agent.conf' line 12: 'future_key' is not a [profile web] key (allowed: caps, no_new_privileges, run_as, writable)
+'/etc/ctrl-exec-agent/agent.conf' line 40: unknown section [extras]; agent.conf may hold [tags], [profile NAME] (a top-level setting goes above the first [section])
+```
+
+Every line after a `[profile NAME]` header belongs to that profile until the next
+header, so a setting appended to the end of a file that ends in a profile is read
+as a profile key. Older versions dropped it without a word: the setting was off
+(for `tls_require_pq`, a classical-only handshake was accepted). The agent now
+exits 78, as for any configuration error, and `ctrl-exec-agent self-check` and
+`ctrl-exec-agent doctor` print the same message.
+
+Fix: move the named line above the first `[section]` of the file (the top-level
+settings come first, then `[tags]`, then the `[profile NAME]` blocks), or delete it
+if it was never meant to be there. For an unknown section, remove the header and its
+lines or correct its name. Then `sudo ctrl-exec-agent self-check`.
+
+To find such lines before upgrading, copy `tools/check-agent-conf-placement.sh` from
+the 0.14.27 sources to the host and run `sh check-agent-conf-placement.sh` (or give it
+the path of the file). It only reads, and prints each line with its number and exits 1,
+or prints `agent.conf: no misplaced keys` and exits 0. It runs on OpenWrt.
+
+The dispatcher's `ctrl-exec.conf` has no sections; a line in it that is indented, a
+`[section]` header, or has no `=` is refused the same way, with the file and line.
+
+
 ### Validate before you start
 
 After editing `agent.conf` or `scripts.conf`, check the configuration before

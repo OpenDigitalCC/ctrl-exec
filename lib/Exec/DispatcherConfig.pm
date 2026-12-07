@@ -291,11 +291,25 @@ sub installer_migrate () {
 sub load_config ($path) {
     open my $fh, '<', $path
         or die "Cannot open config '$path': $!\n";
+    # ctrl-exec.conf is flat: 'key = value' lines from the first column, and
+    # whole-line comments. A line that is none of these used to be dropped
+    # without a word, so a setting written in a shape the loader did not read
+    # (indented, in a [section], without '=') was simply off (T-161). Each is
+    # now an error naming the file and line. A key with an empty value is still
+    # read as unset.
     my %config;
     while (my $line = <$fh>) {
         chomp $line;
-        next if $line =~ /^\s*[#\s]/;
-        $config{$1} = $2 if $line =~ /^\s*(\w+)\s*=\s*(.+?)\s*$/;
+        next if $line =~ /^\s*#/ || $line =~ /^\s*$/;
+        die "'$path' line $.: ctrl-exec.conf has no [sections]; each setting is a"
+            . " 'key = value' line\n" if $line =~ /^\s*\[/;
+        die "'$path' line $.: an indented line is not read (earlier versions dropped it"
+            . " silently); remove the indent, or start the line with # to comment it out\n"
+            if $line =~ /^\s/;
+        if ($line =~ /^(\w+)\s*=\s*(.+?)\s*$/) { $config{$1} = $2 }
+        elsif ($line !~ /^\w+\s*=\s*$/) {
+            die "'$path' line $.: malformed line (expected 'key = value'): $line\n";
+        }
     }
     close $fh;
     for my $k (qw(cert key ca)) {

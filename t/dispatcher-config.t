@@ -51,4 +51,32 @@ subtest 'load_config: dies when the file cannot be opened' => sub {
     like $@, qr/Cannot open config/, 'unreadable config dies';
 };
 
+# T-161: a line the loader does not read is an error, not a setting that is off.
+subtest "load_config: a line in a shape the loader does not read is refused" => sub {
+    my $req = "cert = /c\nkey = /k\nca = /a\n";
+    for my $t ([ "  tls_require_pq = yes\n", 4, qr/an indented line is not read/, "indented" ],
+               [ "\ttls_require_pq = yes\n", 4, qr/an indented line is not read/, "tab-indented" ],
+               [ "[section]\n",              4, qr/has no \[sections\]/,           "a section header" ],
+               [ "tls_require_pq yes\n",     4, qr/malformed line \(expected 'key = value'\): tls_require_pq yes/, "no equals sign" ],
+               [ "tls-require-pq = yes\n",   4, qr/malformed line/,                   "a key with a hyphen" ]) {
+        my ($text, $line, $re, $what) = @$t;
+        my $path = write_conf($req . $text);
+        my $c = eval { Exec::DispatcherConfig::load_config($path) };
+        ok !$c, "$what: refused";
+        like $@, qr/^\Q'$path' line $line: \E/, "$what: names file and line";
+        like $@, $re, "$what: says why";
+    }
+    # What was read before is still read.
+    my $path = write_conf("# c\n\n   \n  # indented comment\n$req" . "empty =\ntls_require_pq = yes\r\nport_x=5\n");
+    my $c = eval { Exec::DispatcherConfig::load_config($path) };
+    ok $c, "comments, blank lines, an indented comment, an empty value and CRLF still load" or diag $@;
+    is $c->{tls_require_pq}, "yes", "CRLF value trimmed";
+    ok !exists $c->{empty}, "an empty value is unset, as before";
+    is $c->{port_x}, 5, "no spaces around = is fine";
+    # The shipped example loads.
+    my $ex = "$Bin/../etc/ctrl-exec.conf.example";
+    my $e = eval { Exec::DispatcherConfig::load_config($ex) };
+    ok $e || $@ =~ /Missing/, "the shipped example has no refused line" or diag $@;
+};
+
 done_testing;
