@@ -140,10 +140,10 @@ sub handle_connection ($conn, $peer, $allowlist, $config, $revoked, $trusted, $p
         handle_rotate_serial($conn, $body, $peer, $config, $trusted, $peer_serial, $peer_issuers);
     }
     elsif ($method eq 'POST' && $path eq '/renew') {
-        handle_renew($conn, $body, $peer, $config);
+        handle_renew($conn, $body, $peer, $config, $trusted, $peer_serial, $peer_issuers);
     }
     elsif ($method eq 'POST' && $path eq '/renew-complete') {
-        handle_renew_complete($conn, $body, $peer, $config);
+        handle_renew_complete($conn, $body, $peer, $config, $trusted, $peer_serial, $peer_issuers);
     }
     else {
         _send_raw($conn, 404, encode_json({ error => 'not found' }));
@@ -754,9 +754,22 @@ sub handle_ping ($conn, $body, $peer, $config, $trusted, $peer_serial, $version)
         host    => fqdn(),
         version => $version,
         expiry  => $status->{expiry} // 'unknown',
-        staged  => (-f $staged_path ? JSON::true : JSON::false),
+        staged  => ((-f $staged_path || Exec::Agent::AgentPairing::key_change_staged($config))
+                       ? JSON::true : JSON::false),
+        cert_algorithm_fields($config),
         reqid   => $reqid,
     });
+}
+
+# What /ping and /capabilities say about certificates (T-154): mldsa, whether
+# this agent can take an ML-DSA certificate (detected once at start), and
+# cert_algorithm, the algorithm of the certificate it serves.
+sub cert_algorithm_fields ($config) {
+    require Exec::CertAlg;
+    return (
+        mldsa          => (Exec::CertAlg::mldsa_supported() ? JSON::true : JSON::false),
+        cert_algorithm => Exec::CertAlg::path_algorithm($config && $config->{cert}),
+    );
 }
 
 # The CN for a renewal CSR: the CN of the agent's current certificate, which is
@@ -772,13 +785,43 @@ sub renewal_cn ($config) {
 # the trusted-dispatcher map check: during a dispatcher cert rotation the caller
 # may present a new serial not yet in the map. mTLS with a CA-signed cert still
 # applies (enforced at the TLS layer). See docs/SECURITY.md, Cert Rotation.
-sub handle_renew ($conn, $body, $peer, $config) {
+#
+# Key change (T-154): a body with cert_algorithm other than that of the
+# agent's certificate asks for a new key of that algorithm. That is not
+# exempt: the caller must pass AgentPairing::key_change_refusal (a trusted
+# dispatcher, the one whose CA issued this agent's certificate, the only one
+# this agent trusts). The new key is kept pending until /renew-complete.
+sub handle_renew ($conn, $body, $peer, $config, $trusted = undef, $peer_serial = undef, $peer_issuers = undef) {
     my $data  = eval { decode_json($body) } // {};
     my $reqid = $data->{reqid} // '';
 
     my $key = $config->{key};
     unless (defined $key && -f $key) {
         _send_json($conn, { status => 'error', error => 'agent key not available' });
+        return;
+    }
+
+    require Exec::CertAlg;
+    my $want = $data->{cert_algorithm};
+    if (defined $want && !ref $want && $want ne Exec::CertAlg::path_algorithm($config->{cert})) {
+        my ($why) = Exec::Agent::AgentPairing::key_change_refusal(config => $config, alg => $want,
+            peer_serial => $peer_serial, trusted => $trusted, peer_issuers => $peer_issuers);
+        my $r = defined $why ? undef : eval {
+            Exec::Agent::AgentPairing::begin_key_change(config => $config, alg => $want,
+                cn => renewal_cn($config));
+        };
+        $why //= 'could not make the new key: ' . ($@ || 'no CSR') unless $r && $r->{csr_pem};
+        if (defined $why) {
+            (my $e = $why) =~ s/\s+\z//;
+            Exec::Log::log_action('ERR', { ACTION => 'renew', PEER => $peer, REQID => $reqid,
+                KEY_CHANGE => $want, ERROR => $e });
+            _send_json($conn, { status => 'error', error => $e });
+            return;
+        }
+        Exec::Log::log_action('INFO', { ACTION => 'renew', PEER => $peer, REQID => $reqid,
+            STATUS => 'csr-generated', KEY_CHANGE => $want });
+        _send_json($conn, { status => 'ok', csr => $r->{csr_pem}, reqid => $reqid,
+            key_change => JSON::true, cert_algorithm => $want });
         return;
     }
 
@@ -809,13 +852,38 @@ sub handle_renew ($conn, $body, $peer, $config) {
 # server adopts it on that restart. The existing cert stays valid in the meantime
 # (renewal runs well before expiry). Exempt from the trusted-map check; mTLS
 # still applies.
-sub handle_renew_complete ($conn, $body, $peer, $config) {
+sub handle_renew_complete ($conn, $body, $peer, $config, $trusted = undef, $peer_serial = undef, $peer_issuers = undef) {
     my $data  = eval { decode_json($body) } // {};
     my $reqid = $data->{reqid} // '';
     my $cert  = $data->{cert};
 
     unless (defined $cert && length $cert) {
         _send_json($conn, { status => 'error', error => 'cert required' });
+        return;
+    }
+
+    # A certificate for the pending key of a key change (T-154): staged with
+    # its key and the new CA bundle, after the same caller checks as /renew.
+    if (!ref $cert && Exec::Agent::AgentPairing::is_key_change_cert(config => $config, cert_pem => $cert)) {
+        my $alg = $data->{cert_algorithm} // '';
+        my ($why, $id) = Exec::Agent::AgentPairing::key_change_refusal(config => $config,
+            alg => $alg, peer_serial => $peer_serial, trusted => $trusted,
+            peer_issuers => $peer_issuers);
+        my $r = defined $why ? { ok => 0, error => $why }
+              : Exec::Agent::AgentPairing::stage_key_change(config => $config, cert_pem => $cert,
+                    ca_pem => $data->{ca}, alg => $alg, dispatcher_serial => $data->{dispatcher_serial},
+                    dispatcher_id => $id, peer_issuers => $peer_issuers);
+        if ($r->{ok}) {
+            Exec::Log::log_action('INFO', { ACTION => 'renew-complete', PEER => $peer, REQID => $reqid,
+                STATUS => 'key-change-staged', KEY_CHANGE => $alg });
+            _send_json($conn, { status => 'ok', reqid => $reqid, staged => JSON::true,
+                key_change => JSON::true });
+        }
+        else {
+            Exec::Log::log_action('ERR', { ACTION => 'renew-complete', PEER => $peer, REQID => $reqid,
+                KEY_CHANGE => $alg, ERROR => $r->{error} });
+            _send_json($conn, { status => 'error', error => $r->{error} });
+        }
         return;
     }
 
@@ -887,6 +955,7 @@ sub handle_capabilities ($conn, $peer, $allowlist, $config, $trusted, $peer_seri
         version => $version,
         scripts => \@scripts,
         tags    => $config->{tags} // {},
+        cert_algorithm_fields($config),
     });
 }
 

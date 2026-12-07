@@ -9,6 +9,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use Carp qw(croak);
 use Exec::CertInfo qw();
+use Exec::CertAlg  qw();
 use Exec::Cmd      qw();
 use Exec::Digest   qw();
 use Exec::Http     qw();
@@ -20,20 +21,31 @@ use POSIX qw();
 
 # Generate a private key and CSR using openssl
 # Returns hashref: { key_pem => '...', csr_pem => '...' }
-# or dies on failure
+# or dies on failure. algorithm => 'ml-dsa' (T-154) makes an ML-DSA-65 key
+# instead of RSA (bits is RSA only).
 sub generate_key_and_csr (%opts) {
     my $hostname  = $opts{hostname}  or croak "hostname required";
     my $bits      = $opts{bits}      // 4096;
+    my $alg       = $opts{algorithm} // Exec::CertAlg::RSA;
 
     my $tmpdir = tempdir(CLEANUP => 1);
     my $key_file = "$tmpdir/agent.key";
     my $csr_file = "$tmpdir/agent.csr";
 
-    _run_or_die(
-        'openssl', 'genrsa',
-        '-out', $key_file,
-        $bits
-    );
+    if ($alg eq Exec::CertAlg::MLDSA) {
+        _run_or_die('openssl', 'genpkey', '-algorithm', Exec::CertAlg::MLDSA_NAME,
+            '-out', $key_file);
+    }
+    elsif ($alg eq Exec::CertAlg::RSA) {
+        _run_or_die(
+            'openssl', 'genrsa',
+            '-out', $key_file,
+            $bits
+        );
+    }
+    else {
+        croak "unknown certificate algorithm '$alg'";
+    }
 
     _run_or_die(
         'openssl', 'req',
@@ -250,6 +262,13 @@ sub submit_pairing_request (%opts) {
     my $agent_ca        = $opts{agent_ca};
     croak "agent_cert and agent_ca go together"
         if (defined $agent_cert) != (defined $agent_ca);
+    # T-154: whether this agent can take an ML-DSA certificate (sent with the
+    # request), and, for a new key, a coderef making the key and CSR of an
+    # algorithm: called with 'ml-dsa' when the listener presented an ML-DSA
+    # certificate (a dispatcher with cert_algorithm = ml-dsa) and this agent is
+    # capable; the CSR passed as csr_pem is the RSA one, used otherwise.
+    my $mldsa           = $opts{mldsa} ? 1 : 0;
+    my $make_csr        = $opts{make_csr};
 
     require IO::Socket::SSL;
     require JSON;
@@ -296,6 +315,23 @@ sub submit_pairing_request (%opts) {
         }
     }
 
+    # The algorithm the dispatcher issues, as the certificate its listener
+    # presented says (T-154): a listener with cert_algorithm = ml-dsa presents
+    # its ML-DSA certificate to an agent whose OpenSSL can check it. Decided
+    # after the handshake (and the verified-pairing check), before anything is
+    # sent. A listener that is not the dispatcher can only make the request
+    # fail: the dispatcher refuses a CSR of the other algorithm.
+    my ($cert_alg, $key_pem) = (Exec::CertAlg::RSA, undef);
+    my $served_alg = eval { Exec::CertAlg::x509_algorithm($sock->peer_certificate) } // 'unknown';
+    if ($served_alg eq Exec::CertAlg::MLDSA && $mldsa && !defined $agent_cert && $make_csr) {
+        my $pair = eval { $make_csr->(Exec::CertAlg::MLDSA) };
+        unless ($pair && $pair->{csr_pem}) {
+            $sock->close(SSL_no_shutdown => 1);
+            return { ok => 0, error => "cannot make an ML-DSA key and CSR: " . ($@ || 'no CSR') };
+        }
+        ($cert_alg, $csr_pem, $key_pem) = (Exec::CertAlg::MLDSA, $pair->{csr_pem}, $pair->{key_pem});
+    }
+
     my $code = eval {
         Exec::Digest::pairing_code_for($PAIRING_CODE_VERSION,
             Exec::Digest::pairing_input($csr_pem, $agent_cert, $agent_ca), $dispatcher_fpr)
@@ -306,6 +342,10 @@ sub submit_pairing_request (%opts) {
         csr      => $csr_pem,
         nonce    => $nonce,
         code_version => $PAIRING_CODE_VERSION,
+        # T-154: this agent's ML-DSA capability, and the algorithm of its CSR
+        # (an older dispatcher ignores both).
+        mldsa          => ($mldsa ? JSON::true() : JSON::false()),
+        cert_algorithm => $cert_alg,
     );
     @request{qw(agent_cert agent_ca)} = ($agent_cert, $agent_ca) if defined $agent_cert;
     $request{lookup_by} = $lookup_by  if defined $lookup_by;
@@ -380,6 +420,8 @@ sub submit_pairing_request (%opts) {
         dispatcher_fpr => $dispatcher_fpr,
         dispatcher_confirms_v2 => (($data->{code_version} // '') eq '2' ? 1 : 0),
         cert_mode      => (defined $agent_cert ? 'keep' : 'new'),
+        cert_algorithm => $cert_alg,
+        (defined $key_pem ? (key_pem => $key_pem) : ()),
     };
 }
 
@@ -1329,6 +1371,213 @@ sub promote_staged_cert (%o) {
     chown $st[4], $st[5], $cert_path if @st;
     unlink $staged_path;
     return { ok => 1, promoted => 1 };
+}
+
+# --- key change (T-154) ------------------------------------------------------
+#
+# A renewal that changes the certificate algorithm (RSA <-> ML-DSA-65) is a key
+# change: the agent makes a new key, and its new certificate comes from the
+# dispatcher's CA of the other algorithm, which replaces that dispatcher's CA in
+# the bundle. Key, certificate and bundle (and the trusted-map entry for the
+# dispatcher's certificate of that algorithm) are staged together in one file
+# and adopted together at the next start (promote_key_change); until then the
+# live set is untouched and in use.
+#
+# Files, in the agent-writable state directory (the directory of
+# cert_staging_path, /var/lib/ctrl-exec-agent by default), mode 0600:
+#   agent.key.keychange      the new key, between /renew and /renew-complete
+#   agent.keychange.staged   the staged set (JSON), until adopted
+
+sub key_change_paths ($config) {
+    my $dir = dirname($config->{cert_staging_path} // '/var/lib/ctrl-exec-agent/agent.crt.staged');
+    return (pending => "$dir/agent.key.keychange", staged => "$dir/agent.keychange.staged");
+}
+
+# Whether a key change of this agent is staged and not yet adopted.
+sub key_change_staged ($config) {
+    my %p = key_change_paths($config);
+    return -f $p{staged} ? 1 : 0;
+}
+
+# The checks a key change requested by the dispatcher on this connection must
+# pass (both /renew and /renew-complete), else the reason it is refused:
+#   - the caller is a dispatcher in the trusted map (the renewal endpoints'
+#     exemption from the map check does not extend to a key change, which
+#     rewrites the CA bundle);
+#   - the caller's certificate was issued by the CA that issued this agent's
+#     certificate: only the dispatcher that issued it changes its key;
+#   - no other dispatcher is trusted: the others verify this agent by the CA of
+#     its current certificate (keep-certificate pairing) and a new key would cut
+#     them off;
+#   - for ml-dsa, this host can make and check ML-DSA certificates.
+# %o: config, alg, peer_serial, trusted (the issuer view), peer_issuers.
+# Returns (undef, $dispatcher_id) when allowed, ($reason) when not.
+sub key_change_refusal (%o) {
+    my $config = $o{config};
+    my $alg    = $o{alg} // '';
+    return ("unknown certificate algorithm '$alg'")
+        unless $alg eq Exec::CertAlg::RSA || $alg eq Exec::CertAlg::MLDSA;
+    my $id = dispatcher_trusted($o{peer_serial}, $o{trusted});
+    return ('key change refused: the caller is not a trusted dispatcher of this agent') unless defined $id;
+    my %own = map { $_ => 1 } agent_cert_issuers(cert_path => $config->{cert}, ca_path => $config->{ca});
+    return ("key change refused: only the dispatcher whose CA issued this agent's certificate may change its key")
+        unless grep { $own{$_} } @{ $o{peer_issuers} // [] };
+    require Exec::Agent::Config;
+    my $map = load_trusted_dispatchers(path => Exec::Agent::Config::trusted_dispatchers_path($config),
+                                       ca_path => $config->{ca});
+    my %others = map { $_ => 1 } grep { $_ ne $id } values %$map;
+    return ('key change refused: this agent is also paired with dispatcher(s) '
+          . join(', ', sort keys %others) . ', which verify it by the CA of its current certificate;'
+          . ' a new key would cut them off. Remove them (ctrl-exec-agent remove-dispatcher) or pair'
+          . ' them again after the change')
+        if %others;
+    return ('key change refused: this agent cannot make ML-DSA keys (it needs OpenSSL 3.5 or later)')
+        if $alg eq Exec::CertAlg::MLDSA && !Exec::CertAlg::mldsa_supported();
+    return (undef, $id);
+}
+
+# /renew with a key change: make the new key of $alg (kept as the pending key)
+# and its CSR with CN $cn. Returns { csr_pem } or dies.
+sub begin_key_change (%o) {
+    my %p = key_change_paths($o{config});
+    my $pair = generate_key_and_csr(hostname => $o{cn}, algorithm => $o{alg});
+    _write_file($p{pending}, $pair->{key_pem}, 0600);
+    return { csr_pem => $pair->{csr_pem} };
+}
+
+# Whether $cert_pem was issued for the pending key of a key change.
+sub is_key_change_cert (%o) {
+    my %p = key_change_paths($o{config});
+    return 0 unless -f $p{pending};
+    my $kpub = `openssl pkey -in \Q$p{pending}\E -pubout 2>/dev/null`;
+    my $cpub = Exec::CertInfo::public_key_from_pem($o{cert_pem} // '');
+    return (length($kpub // '') && defined $cpub && $kpub eq $cpub) ? 1 : 0;
+}
+
+# /renew-complete of a key change: validate what the dispatcher delivered and
+# stage the new set. %o: config, cert_pem, ca_pem, alg, dispatcher_serial,
+# dispatcher_id, peer_issuers. Returns { ok => 1 } or { ok => 0, error }.
+sub stage_key_change (%o) {
+    my $config = $o{config};
+    my %p = key_change_paths($config);
+    my $alg = $o{alg};
+    my @ca = pem_certs($o{ca_pem});
+    return { ok => 0, error => 'key change: the delivered CA must be exactly one certificate' }
+        unless @ca == 1;
+    my $ca_pem = Exec::Digest::canonical_cert($ca[0])
+        // return { ok => 0, error => 'key change: the delivered CA is unreadable' };
+    return { ok => 0, error => "key change: the delivered CA is not " . Exec::CertAlg::label($alg) }
+        unless Exec::CertAlg::pem_algorithm($ca_pem) eq $alg;
+    return { ok => 0, error => "key change: the certificate is not " . Exec::CertAlg::label($alg) }
+        unless Exec::CertAlg::pem_algorithm($o{cert_pem}) eq $alg;
+    my $hex = Exec::CertInfo::serial_to_hex($o{dispatcher_serial} // '');
+    return { ok => 0, error => 'key change: no dispatcher certificate serial' } unless length $hex;
+    return { ok => 0, error => 'key change: no key is pending (renew again)' } unless -f $p{pending};
+    my $key_pem = eval { slurp($p{pending}) }
+        // return { ok => 0, error => 'key change: the pending key is unreadable' };
+
+    my $why = _validate_set($key_pem, $o{cert_pem}, $ca_pem);
+    return { ok => 0, error => "key change: $why" } if defined $why;
+
+    # The new bundle: the CA that issued this agent's certificate (the
+    # caller's, as key_change_refusal established) goes, the delivered CA joins.
+    my %drop = map { $_ => 1 } agent_cert_issuers(cert_path => $config->{cert}, ca_path => $config->{ca});
+    my $new_fpr = pem_fingerprint($ca_pem);
+    delete $drop{$new_fpr};
+    my @keep = grep {
+        my $f = pem_fingerprint($_);
+        defined $f && !$drop{$f} && $f ne $new_fpr
+    } pem_certs(Exec::FileUtil::slurp_maybe($config->{ca}));
+    my $bundle = join("\n", @keep, $ca_pem) . "\n";
+
+    my $set = {
+        algorithm => $alg,
+        key       => $key_pem,
+        cert      => $o{cert_pem},
+        ca        => $ca_pem,
+        bundle    => $bundle,
+        drop_cas  => [ sort keys %drop ],
+        trust     => { ca => $new_fpr, serial => $hex, id => $o{dispatcher_id} },
+    };
+    require JSON;
+    eval { _write_file($p{staged}, JSON::encode_json($set), 0600); 1 }
+        or return { ok => 0, error => "could not stage the key change: $@" };
+    unlink $p{pending};
+    return { ok => 1 };
+}
+
+# The key's public key is the certificate's, and the certificate verifies with
+# the CA as the only trust anchor. Returns undef, or the reason.
+sub _validate_set ($key_pem, $cert_pem, $ca_pem) {
+    my ($kfh, $kpath) = tempfile(SUFFIX => '.key', UNLINK => 1);
+    print $kfh $key_pem;
+    close $kfh;
+    chmod 0600, $kpath;
+    my $kpub = `openssl pkey -in \Q$kpath\E -pubout 2>/dev/null`;
+    unlink $kpath;
+    my $cpub = Exec::CertInfo::public_key_from_pem($cert_pem // '');
+    return 'the certificate is not for the new key'
+        unless length($kpub // '') && defined $cpub && $kpub eq $cpub;
+    my $v = Exec::CertInfo::verify_issued_by($cert_pem, $ca_pem);
+    return "the certificate does not verify against the delivered CA ($v)" if defined $v;
+    return;
+}
+
+# Adopt a staged key change (runs as root at agent start, before the server;
+# the bin's promote-cert). The set is checked again; an invalid one is dropped
+# and the live set kept. A valid one is written over the live key, certificate
+# and CA bundle (each atomically, with the live file's mode and owner), then
+# the trusted map gets the dispatcher's entry under the new CA and loses those
+# under the CA that went, and only then is the staged file removed: a start
+# interrupted half way finds it again and completes it (every step can be
+# repeated). %o: config. Returns { ok => 1, promoted => 0|1, algorithm } or
+# { ok => 0, error }.
+sub promote_key_change (%o) {
+    my $config = $o{config};
+    my %p = key_change_paths($config);
+    return { ok => 1, promoted => 0 } unless -f $p{staged};
+    require JSON;
+    my $set = eval { JSON::decode_json(slurp($p{staged})) };
+    my $why = ref $set eq 'HASH' ? undef : 'the staged key change is unreadable';
+    $why //= 'the staged key change is incomplete'
+        unless grep({ defined $set->{$_} && length $set->{$_} } qw(key cert ca bundle)) == 4
+            && ref $set->{trust} eq 'HASH';
+    $why //= _validate_set($set->{key}, $set->{cert}, $set->{ca});
+    $why //= 'the staged CA bundle does not hold the new CA'
+        unless grep { (pem_fingerprint($_) // '') eq ($set->{trust}{ca} // '-') } pem_certs($set->{bundle});
+    if (defined $why) {
+        unlink $p{staged};
+        return { ok => 0, error => "key change dropped: $why" };
+    }
+
+    for ([$config->{key}, $set->{key}, 0640], [$config->{cert}, $set->{cert}, 0640],
+         [$config->{ca}, $set->{bundle}, 0644]) {
+        my ($path, $content, $mode) = @$_;
+        my @st = stat $path;
+        $mode = $st[2] & 07777 if @st;
+        eval { _write_file($path, $content, $mode); 1 }
+            or return { ok => 0, error => "could not install $path: $@" };
+        chown $st[4], $st[5], $path if @st;
+    }
+
+    require Exec::Agent::Config;
+    my $map_path = Exec::Agent::Config::trusted_dispatchers_path($config);
+    my $ok = eval {
+        my $trusted = load_trusted_dispatchers(path => $map_path, ca_path => $config->{ca});
+        my %drop = map { $_ => 1 } @{ $set->{drop_cas} // [] };
+        for my $k (keys %$trusted) {
+            my ($fpr) = $k =~ /\A(\S+) /;
+            delete $trusted->{$k} if defined $fpr && $drop{$fpr};
+        }
+        my $t = $set->{trust};
+        $trusted->{"$t->{ca} $t->{serial}"} = $t->{id}
+            if _valid_fpr($t->{ca}) && valid_dispatcher_id($t->{id});
+        _write_trusted($map_path, $trusted);
+        1;
+    };
+    return { ok => 0, error => "could not update the trusted-dispatcher map: $@" } unless $ok;
+    unlink $p{staged};
+    return { ok => 1, promoted => 1, algorithm => $set->{algorithm} // '' };
 }
 
 # Ensure a directory exists and, when run as root with the service account
