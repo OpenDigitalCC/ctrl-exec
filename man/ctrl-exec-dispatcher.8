@@ -217,6 +217,10 @@ Generate the control-host key and certificate.
 .B rotate-cert
 Rotate the control-host certificate: broadcast the new serial with the current
 certificate, then install the new one.
+With
+.B \-\-algorithm ml\-dsa
+it rotates the ML-DSA control-host certificate instead, and broadcasts its
+serial to the agents on ML-DSA only.
 .TP
 .B maintain
 Run one maintenance pass: ping all agents (renewing certificates that are past

@@ -874,6 +874,13 @@ With `--json`, returns an array of objects with fields:
 : The algorithm of a key change delivered to the agent and not yet adopted;
   removed when the agent is marked, or when it reports nothing staged.
 
+`key_change_error`, `key_change_error_at`
+: Why the last key change to the other algorithm failed, as the agent
+  refused it (for example `key change refused: this agent is also paired with
+  dispatcher(s) ...`) or as the renewal failed, and when (UTC). Removed by a
+  renewal that works and when the agent is marked with the new algorithm.
+  `mldsa_blockers` reports it as the agent's reason (0.14.28).
+
 `mldsa`
 : 1 when the agent's last ping said it can take an ML-DSA certificate
   (OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later), 0 when it said
@@ -1032,7 +1039,18 @@ per-agent results:
 
 ```bash
 ced rotate-cert
+ced rotate-cert --algorithm ml-dsa
 ```
+
+With `--algorithm ml-dsa` it rotates the ML-DSA dispatcher certificate
+(`dispatcher-mldsa.crt`, 0.14.28) by the same steps: the new one is signed by
+the ML-DSA CA, its serial is sent to the agents recorded `ml-dsa` only (with
+the previous ML-DSA certificate), and its state is kept in
+`rotation-mldsa.json`. `maintain` and the pairing listener's check loop rotate
+it on the same `cert_renewal_days` schedule as the RSA certificate, whenever
+`cert_algorithm = ml-dsa` or an agent is recorded `ml-dsa`; each agent's
+`serial_status` follows the rotation of its own algorithm. Without an ML-DSA
+certificate in use, `--algorithm ml-dsa` says there is nothing to rotate.
 
 Before 0.14 the new certificate replaced the old one before the broadcast, so
 the broadcast presented a serial no agent trusted: every agent refused it
@@ -1125,21 +1143,24 @@ header: Field | Meaning
 `failed` | Names of phases that died: `ping`, `rotate`, `broadcast`, `expire`, `retire`, `purge`. Always present. A non-fatal `rotate.error` is not listed here
 `renewed` | Names of agents whose certificate was renewed in this pass
 `renew_failed` | One `{agent, error}` per agent whose renewal failed in this pass
-`rotate` | `{rotated: 0|1}`; `serial` (the new serial) when `rotated` is 1; `error` when the rotation check could not run (no `cert` configured, certificate file missing, expiry unreadable)
+`rotate` | `{rotated: 0|1}`; `serial` (the new serial) when `rotated` is 1; `error` when the rotation check could not run (no `cert` configured, certificate file missing, expiry unreadable). With the ML-DSA dispatcher certificate in use (`cert_algorithm = ml-dsa`, or an agent recorded `ml-dsa`), `mldsa` holds its own `{rotated, serial, error}`; an `error` there fails the run too
 `expired` | Agents marked stale because the overlap window closed without their confirmation
 `cert_expired` | One `{agent, expiry}` per agent whose served certificate has expired (`staged_expiry` too when a renewal is staged on it): a ping failed with a TLS error and the expiry last seen is in the past. The dispatcher cannot connect to such an agent, so it cannot renew it
 `cert_expiring` | One `{agent, expiry}` per agent whose served certificate ends before the next maintenance run and has no renewal staged
 `retired` | Agents the previous serial was removed from (0 when no retirement was due, or no agent had taken the new serial)
 `purged` | Async run records removed
 `cert_algorithm` | The `cert_algorithm` in force: `rsa` or `ml-dsa`
-`mldsa_blockers` | One `{agent, cert_algorithm, mldsa, version, reason}` per agent not on ML-DSA, whatever the setting, so a fleet can be checked before it is switched: `mldsa` is true, false or null (not known yet). An agent pinned to another dispatcher's CA is listed too (that dispatcher renews it)
+`mldsa_blockers` | One `{agent, cert_algorithm, mldsa, version, reason, fix}` per agent not on ML-DSA, whatever the setting, so a fleet can be checked before it is switched: `mldsa` is true, false or null (not known yet). An agent pinned to another dispatcher's CA is listed too (that dispatcher renews it). An agent whose key change failed has that failure as its `reason` (`its key change to ML-DSA failed (<when>): <refusal>`) and the fix the refusal names as its `fix`
 ```
 
 With `cert_algorithm = ml-dsa` the text output ends with
 `Certificate algorithm: ml-dsa; N agent(s) not on ML-DSA yet` and one line per
 agent, for example
 `ML-DSA blocker: agent2: certificate rsa, ML-DSA capable no, version 0.14.20 - cannot take an ML-DSA certificate: needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later`,
-or `Certificate algorithm: ml-dsa; every agent is on ML-DSA`. A renewal refused
+each followed by its `  Fix: ...` line,
+or `Certificate algorithm: ml-dsa; every agent is on ML-DSA`. A rotation of the
+ML-DSA dispatcher certificate prints `ML-DSA certificate rotated: new serial ...`,
+and a failed one `Rotation check (ML-DSA certificate): ...`. A renewal refused
 because the agent cannot take ML-DSA is a renewal error like any other
 (`renew_failed`, `RENEW_FAILED`, `Renewal error:`). The `ACTION=maintain` log line
 carries `CERT_ALGORITHM` and `MLDSA_BLOCKERS`.
@@ -1176,7 +1197,10 @@ ced serial-status --json
 ```
 
 Output columns: hostname, status (current/pending/stale/unknown), last
-confirmed timestamp, serial (truncated).
+confirmed timestamp, serial (truncated). With a rotation of the ML-DSA
+dispatcher certificate on record it also shows its serials and window
+(`ML-DSA current serial:` ..., `mldsa_state` in `--json`); an agent's status is
+that of the rotation of its own algorithm.
 
 Status values:
 

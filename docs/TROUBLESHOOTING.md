@@ -368,16 +368,19 @@ The messages below come from `cert_algorithm` (0.14.28). See
 ### ML-DSA dispatcher certificate expiring
 
 `ctrl-exec-dispatcher doctor` reports `mldsa-dispatcher-cert-expiry`: the ML-DSA
-dispatcher certificate (`dispatcher-mldsa.crt`) ends within `cert_renewal_days`.
-It is made once, with `cert_days`, and is not rotated automatically. Agents on
-ML-DSA trust it by its serial, so a new one is refused by them until they are
-told its serial. Replace it while it is still valid:
+dispatcher certificate (`dispatcher-mldsa.crt`) ends within 30 days (or
+`cert_renewal_days`, if less) and has not been renewed. `maintain` rotates it
+like the RSA one, `cert_renewal_days` before its end (see `rotate-cert` in
+REFERENCE.md), so the rotation is not running or is failing:
 
-1. Set `cert_algorithm = rsa` and run `sudo ctrl-exec-dispatcher maintain`; wait until
-   every agent has adopted RSA (`ced list-agents` shows no `cert=ml-dsa`).
-2. Move `dispatcher-mldsa.crt` and `dispatcher-mldsa.key` aside (keep the ML-DSA CA).
-3. Set `cert_algorithm = ml-dsa` and run `sudo ctrl-exec-dispatcher maintain`: a new
-   ML-DSA dispatcher certificate is made and the agents move again.
+1. Check that `ctrl-exec-maintenance.timer` is active, and look for
+   `ACTION=cert-check-warn ALGORITHM=ml-dsa`, `ACTION=cert-rotation-fail
+   ALGORITHM=ml-dsa` or `ACTION=cert-switch-fail ALGORITHM=ml-dsa` in the log.
+2. Rotate it now: `sudo ctrl-exec-dispatcher rotate-cert --algorithm ml-dsa`. The
+   output names any agent the new serial did not reach; it is retried with the
+   previous certificate until the overlap window closes.
+3. An agent that stays `stale` after the window (`doctor`: `agent-missed-rotation`,
+   "the ML-DSA certificate rotation") must be paired again.
 
 ### "handshake failure" from an API client after 0.14.27
 
