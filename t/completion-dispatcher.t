@@ -57,6 +57,7 @@ is_deeply(complete(words => ['ced', 'edit-agent', 'alpha', '--read-timeout', '30
     'the --read-timeout value is not taken as a host');
 is_deeply(complete(words => ['ced', 'run', '--as']), ['--async'], 'run --async');
 is_deeply(complete(words => ['ced', 'rotate-cert', '--al']), ['--algorithm'], 'rotate-cert --algorithm (T-154)');
+is_deeply(complete(words => ['ced', 'rotate-cert', '--fo']), ['--force'], 'rotate-cert --force (T-164)');
 is_deeply(complete(words => ['ced', 'rotate-cert', '--algorithm', '']), [qw(ml-dsa rsa)], '--algorithm values');
 is_deeply(complete(words => ['ced', 'run', '--ti']), ['--timeout'], 'run --timeout (T-124)');
 is_deeply(complete(words => ['ced', 'run', '--timeout', '30', 'al']), ['alpha'],

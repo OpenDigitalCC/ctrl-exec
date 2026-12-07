@@ -69,6 +69,7 @@ sub main {
         'expect-ip=s'   => \$opts{expect_ip},
         'expect-code=s' => \$opts{expect_code},
         'algorithm=s'   => \$opts{algorithm},
+        'force'         => \$opts{force},
         'version'     => sub { print "ctrl-exec-dispatcher $VERSION\n"; exit 0; },
     ) or die usage();
 
@@ -812,12 +813,14 @@ sub mode_maintain ($opts) {
     my %rotate = (rotated => ($rotate->{rotated} ? 1 : 0));
     $rotate{serial} = $rotate->{serial} if $rotate{rotated} && defined $rotate->{serial};
     $rotate{error}  = $rotate->{error}  if defined $rotate->{error};
+    $rotate{deferred} = $rotate->{deferred} if ref $rotate->{deferred} eq 'HASH';   # T-164
     # The ML-DSA dispatcher certificate's own rotation (T-154), when in use.
     if (ref $rotate->{mldsa} eq 'HASH') {
         my $m = $rotate->{mldsa};
         $rotate{mldsa} = { rotated => ($m->{rotated} ? 1 : 0),
             ($m->{rotated} && defined $m->{serial} ? (serial => $m->{serial}) : ()),
-            (defined $m->{error} ? (error => $m->{error}) : ()) };
+            (defined $m->{error} ? (error => $m->{error}) : ()),
+            (ref $m->{deferred} eq 'HASH' ? (deferred => $m->{deferred}) : ()) };
     }
     my ($expired, $retired, $purged) = map { $out{$_} && !ref $out{$_} ? $out{$_} + 0 : 0 }
         qw(expire retire purge);
@@ -892,6 +895,9 @@ sub mode_maintain ($opts) {
         print "Certificates: " . scalar(@cert_expired) . " expired, " . scalar(@cert_expiring)
             . " expiring before the next run\n" if @cert_expired || @cert_expiring;
         print "Rotation check: $rotate{error}\n" if defined $rotate{error};
+        print Exec::Rotation::deferral_text('rsa', $rotate{deferred}) . "\n" if $rotate{deferred};
+        print Exec::Rotation::deferral_text('ml-dsa', $rotate{mldsa}{deferred}) . "\n"
+            if $rotate{mldsa} && $rotate{mldsa}{deferred};
         print "ML-DSA certificate rotated: new serial $rotate{mldsa}{serial}\n"
             if $rotate{mldsa} && $rotate{mldsa}{rotated};
         print "Rotation check (ML-DSA certificate): $rotate{mldsa}{error}\n"
@@ -1526,10 +1532,33 @@ sub mode_rotate_cert ($opts) {
     print $alg eq 'rsa' ? "Rotating dispatcher certificate...\n"
                         : "Rotating the ML-DSA dispatcher certificate...\n";
 
-    my $result = Exec::Rotation::rotate(config => $config, algorithm => $alg);
+    my $result = Exec::Rotation::rotate(config => $config, algorithm => $alg,
+        force => ($opts->{force} ? 1 : 0));
 
+    if ($result->{refused}) {
+        die "Rotation refused: $result->{error}.\n";
+    }
     unless ($result->{rotated}) {
         die "Rotation failed: " . ($result->{error} // 'unknown error') . "\n";
+    }
+
+    # --force with key changes staged (T-164): they pinned the serial just
+    # replaced; each is delivered again with the new one.
+    my $stale = $opts->{force} ? Exec::Rotation::staged_agents($config, $alg) : [];
+    if (@$stale) {
+        my $res = eval { Exec::Engine::redeliver_key_changes($config, $stale) } // [];
+        my %by = map { ($_->{host} // '') => $_ } @$res;
+        for my $n (@$stale) {
+            my $r = $by{$n} // {};
+            if ($r->{redelivered}) {
+                print "Key change delivered again to $n with the new serial.\n";
+            }
+            else {
+                print "Key change NOT delivered again to $n: "
+                    . ($r->{renew_error} // $r->{error} // 'not reached')
+                    . "; maintain retries it while the previous certificate is kept.\n";
+            }
+        }
     }
 
     # The rotation broadcast the new serial with the current certificate, then
@@ -1989,7 +2018,8 @@ Modes:
                              this agent must present
   list-locks                Show currently held script locks
   rotate-cert                Rotate dispatcher certificate and broadcast new serial
-                             (--algorithm ml-dsa: the ML-DSA certificate)
+                             (--algorithm ml-dsa: the ML-DSA certificate; --force:
+                             even while a key change to it is staged)
   maintain                   One maintenance pass (ping/renew, rotate, expire, purge);
                              exit 1 if any phase failed
   serial-status              Show dispatcher serial and per-agent serial state

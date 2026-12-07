@@ -221,6 +221,10 @@ With
 .B \-\-algorithm ml\-dsa
 it rotates the ML-DSA control-host certificate instead, and broadcasts its
 serial to the agents on ML-DSA only.
+While an agent has a key change to that algorithm staged and not yet adopted,
+the rotation is refused, naming the agents;
+.B \-\-force
+rotates anyway and delivers their key change again with the new serial.
 .TP
 .B maintain
 Run one maintenance pass: ping all agents (renewing certificates that are past

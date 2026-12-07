@@ -78,6 +78,7 @@ my %CONFIG = (cert => "$D/dispatcher.crt", key => "$D/dispatcher.key", ca => "$D
               cert_algorithm => 'ml-dsa', service_user => scalar getpwuid($<));
 Exec::CertAlg::configure(\%CONFIG);
 Exec::CertAlg::ensure_dispatcher_files(\%CONFIG, dispatcher_id => 'd1');
+%Exec::CertAlg::CREATED = ();   # made by the setup's run; the tests below are later runs (T-164)
 my $MCRT = "$D/dispatcher-mldsa.crt";
 my $MKEY = "$D/dispatcher-mldsa.key";
 ok -f $MCRT && -f $MKEY, 'the ML-DSA dispatcher pair exists';

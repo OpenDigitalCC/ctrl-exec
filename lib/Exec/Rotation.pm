@@ -43,7 +43,8 @@ sub algorithms ($config) {
     return @algs unless defined $config->{cert} && defined $config->{key};
     my $set = eval { Exec::CertAlg::parse_setting($config->{cert_algorithm}) } // 'rsa';
     my $agents = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
-    my $in_use = $set eq 'ml-dsa' || grep { Exec::Registry::cert_algorithm($_) eq 'ml-dsa' } @$agents;
+    my $in_use = $set eq 'ml-dsa' || grep { Exec::Registry::cert_algorithm($_) eq 'ml-dsa'
+        || ($_->{cert_algorithm_staged} // '') eq 'ml-dsa' } @$agents;
     my ($crt) = Exec::CertAlg::dispatcher_pair($config, 'ml-dsa');
     push @algs, 'ml-dsa' if $in_use && -f $crt;
     return @algs;
@@ -59,6 +60,45 @@ sub _ctx ($config, $alg) {
 }
 
 sub _alg ($config) { return $config->{_alg} // 'rsa' }
+
+# The agents with a key change to $alg delivered and not yet adopted (T-164).
+# Each pins the serial the change delivered; a rotation of $alg now would
+# replace that serial before the agent adopts it, and the agent, outside the
+# rotation's broadcast (it is still recorded with the other algorithm), would
+# refuse this dispatcher from its adoption on.
+sub staged_agents ($config, $alg = undef) {
+    require Exec::Registry;
+    $alg //= _alg($config);
+    my $agents = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
+    return [ sort map { $_->{hostname} } grep {
+        ($_->{cert_algorithm_staged} // '') eq $alg && Exec::Registry::cert_algorithm($_) ne $alg
+    } @$agents ];
+}
+
+# Why a new rotation of this config's certificate waits (T-164), or undef: the
+# certificate was made in this run, or agents have a key change to its
+# algorithm staged. An interrupted rotation is finished regardless.
+sub _deferral ($config) {
+    my $state = load_state(path => $config->{rotation_file});
+    return if $state && $state->{staged} && _staged_usable($config, $state);
+    my $staged = staged_agents($config);
+    return { reason => 'key-change-staged', agents => $staged } if @$staged;
+    require Exec::CertAlg;
+    if (_alg($config) ne 'rsa' && Exec::CertAlg::created_this_run($config->{cert})) {
+        return { reason => 'created-this-run', agents => [] };
+    }
+    return;
+}
+
+# The text maintain and rotate-cert print for a deferral.
+sub deferral_text ($alg, $d) {
+    my $what = ($alg eq 'rsa' ? 'RSA' : 'ML-DSA') . ' certificate rotation deferred: ';
+    return $what . 'the certificate was made in this run; the next run rotates it'
+        if $d->{reason} eq 'created-this-run';
+    return $what . "a key change to $alg is staged on " . join(', ', @{ $d->{agents} })
+        . ' (not yet adopted); it rotates once they have adopted it (they restart within'
+        . ' the hour; the next maintain or ced ping that reaches them records it)';
+}
 
 # Log fields naming the algorithm of a rotation other than RSA (the RSA lines
 # are as they were).
@@ -138,6 +178,17 @@ sub _check_and_rotate ($config) {
         return { rotated => 0, days_left => $days_left };
     }
 
+    if (my $d = _deferral($config)) {
+        Exec::Log::log_action('NOTICE', {
+            ACTION    => 'rotate-deferred',
+            ALGORITHM => _alg($config),
+            REASON    => $d->{reason},
+            AGENTS    => join(',', @{ $d->{agents} }),
+            DAYS_LEFT => $days_left,
+        });
+        return { rotated => 0, days_left => $days_left, deferred => $d };
+    }
+
     # Within renewal window - rotate
     Exec::Log::log_action('INFO', {
         ACTION    => 'cert-renewal-start',
@@ -154,9 +205,28 @@ sub _check_and_rotate ($config) {
 # Required opts:
 #   config => \%config
 # Optional: algorithm => 'ml-dsa' rotates the ML-DSA dispatcher certificate.
+# Optional: force => 1 rotates even while agents have a key change to the
+# algorithm staged (T-164); their staged changes are delivered again by the
+# caller (Exec::Engine::redeliver_key_changes), or by the next maintain.
+# Without it such a rotation is refused: { rotated => 0, refused => 1,
+# agents => [...], error => $text }.
 sub rotate (%opts) {
     my $config = $opts{config} or croak "config required";
-    return _do_rotation(config => _ctx($config, $opts{algorithm} // 'rsa'));
+    my $ctx = _ctx($config, $opts{algorithm} // 'rsa');
+    unless ($opts{force}) {
+        my $d = _deferral($ctx);
+        if ($d && $d->{reason} eq 'key-change-staged') {
+            my $alg = _alg($ctx);
+            return { rotated => 0, refused => 1, agents => $d->{agents},
+                error => "a key change to $alg is staged on " . join(', ', @{ $d->{agents} })
+                    . ' and not yet adopted: they pin the serial of the current certificate,'
+                    . ' and a rotation now would leave them refusing this dispatcher. Wait until'
+                    . ' they have adopted it (maintain says so), or run rotate-cert'
+                    . ($alg eq 'rsa' ? '' : " --algorithm $alg")
+                    . ' --force, which delivers their key change again with the new serial' };
+        }
+    }
+    return _do_rotation(config => $ctx);
 }
 
 # Return the current rotation state, or undef if no rotation has occurred.
@@ -316,6 +386,24 @@ sub _broadcast ($config, $state) {
         return [];
     }
 
+    # An agent paired (or moved) after the last rotation trusts the served
+    # certificate, not the previous pair kept for the agents still pending from
+    # that rotation. Before the switch the served one is still the current:
+    # such an agent is sent the serial with it (T-164 audit).
+    if ($creds != $config && $state->{staged}) {
+        my @retry = map { $_->{host} } grep {
+            ($_->{exit} // -1) != 0 && ($_->{error} // '') =~ /serial mismatch/
+        } @$results;
+        if (@retry) {
+            my $again = eval {
+                Exec::Engine::rotate_all(hosts => _targets($config, \@retry), serial => $serial,
+                    action => 'add', config => $config);
+            } // [];
+            my %again = map { $_->{host} => $_ } @$again;
+            $results = [ map { $again{ $_->{host} } // $_ } @$results ];
+        }
+    }
+
     my @report;
     my @confirmed;
     my $confirmed_at = _now_iso8601();
@@ -406,6 +494,24 @@ sub _retire_previous_serial ($config) {
         return;
     }
 
+    # A key change delivered with a serial to retire and not yet adopted
+    # (T-164: only after rotate-cert --force, which re-delivers it): the agent
+    # will pin that serial, and the kept pair is what reaches it then.
+    my %old = map { lc($_) => 1 } @old;
+    my $all = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
+    my @holding = grep {
+        ($_->{cert_algorithm_staged} // '') eq _alg($config)
+        && $old{ lc($_->{key_change_serial} // '') }
+    } @$all;
+    if (@holding) {
+        Exec::Log::log_action('NOTICE', {
+            ACTION => 'serial-retire-deferred', _alg_log($config),
+            AGENTS => join(',', sort map { $_->{hostname} } @holding),
+            REASON => 'a staged key change pins the serial to retire',
+        });
+        return;
+    }
+
     my $agents  = _alg_agents($config);
     my @current = grep { ($_->{serial_status} // '') eq 'current' } @$agents;
 
@@ -459,6 +565,9 @@ sub run_check_loop (%opts) {
 
     while (1) {
         sleep $interval;
+        # A certificate made at this process's start is held back from the
+        # rotation of that run only (T-164), not for the life of the listener.
+        %Exec::CertAlg::CREATED = ();
 
         eval { expire_stale_agents(config => $config) };
         Exec::Log::log_action('WARNING', { ACTION => 'expire-stale-error', ERROR => $@ })

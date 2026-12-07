@@ -228,6 +228,11 @@ sub assert_startable () {
 # that cannot write and finds a file missing gets an error naming it.
 # Returns the list of files created (empty when nothing was missing, or when
 # the setting is rsa, or when there is no RSA CA yet: a fresh install).
+# The ML-DSA dispatcher certificates this process made (T-164): one made by a
+# maintain run is not rotated in that run, whatever cert_days is.
+our %CREATED;
+sub created_this_run ($path) { return defined $path && $CREATED{$path} ? 1 : 0 }
+
 sub ensure_dispatcher_files ($config, %o) {
     return () unless setting() eq MLDSA;
     assert_startable();
@@ -281,6 +286,7 @@ sub ensure_dispatcher_files ($config, %o) {
         _copy_mode($config->{key},  $f{key});
         _copy_mode($config->{cert}, $f{cert});
         push @made, $f{cert}, $f{key};
+        $CREATED{$f{cert}} = 1;
     }
     close $lock if $lock;
     for my $p (@made) {

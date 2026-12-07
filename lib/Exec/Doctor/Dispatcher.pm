@@ -358,7 +358,57 @@ sub _rotation_checks ($config) {
     # with ML-DSA in use, the ML-DSA one, each with its own state and agents.
     my @algs = eval { Exec::Rotation::algorithms($config) };
     @algs = ('rsa') unless @algs;
-    return map { _rotation_checks_for($config, $_) } @algs;
+    return (map { _rotation_checks_for($config, $_) } @algs),
+           (map { _rotation_deferred($config, $_) } @algs),
+           _serial_mismatch_checks($config);
+}
+
+# A rotation that is due and waits for a staged key change (T-164).
+sub _rotation_deferred ($config, $alg) {
+    require Exec::CertAlg;
+    my $ctx = $alg eq 'rsa' ? $config : { %$config, _alg => $alg };
+    my $staged = eval { Exec::Rotation::staged_agents($ctx, $alg) } // [];
+    return () unless @$staged;
+    my ($crt) = Exec::CertAlg::dispatcher_pair($config, $alg);
+    my $days = defined $crt && -f $crt ? Exec::Rotation::_cert_days_remaining($crt) : undef;
+    my $renew = $config->{cert_renewal_days} // 90;
+    return () unless defined $days && $renew =~ /\A\d+\z/ && $days <= $renew;
+    my $label = $alg eq 'rsa' ? 'RSA' : 'ML-DSA';
+    return Exec::Doctor::note('rotation-deferred', "The $label dispatcher certificate is due for"
+        . " rotation ($days days left) and waits: a key change to $alg is staged on "
+        . join(', ', @$staged) . ' and not yet adopted, and a rotation now would leave '
+        . (@$staged > 1 ? 'them' : 'it') . ' pinned to a serial this dispatcher no longer presents.',
+        'on each: sudo systemctl start ctrl-exec-agent-renew (it adopts within the hour on its own),'
+        . ' then: sudo ctrl-exec-dispatcher maintain');
+}
+
+# An agent that refused this dispatcher's certificate serial on its last
+# contact (T-164), outside a rotation that still reaches it with the previous
+# certificate (pending within the overlap window, reported above if not).
+sub _serial_mismatch_checks ($config) {
+    require Exec::CertAlg;
+    require Exec::Engine;
+    my $agents = eval { Exec::Registry::list_agents(registry_dir => _registry_dir($config)) } // [];
+    my @f;
+    for my $a (@$agents) {
+        my $when = $a->{serial_mismatch_at} // next;
+        next if ($a->{serial_status} // '') eq 'pending';
+        my $h   = $a->{hostname} // '?';
+        my $alg = $a->{cert_algorithm_staged} // Exec::Registry::cert_algorithm($a);
+        my $pin = $a->{key_change_serial};
+        my $now = eval { Exec::Engine::presented_serial($config, $alg) } // '';
+        push @f, Exec::Doctor::problem('agent-serial-mismatch', "Agent '$h' refuses this"
+            . " dispatcher: forbidden: serial mismatch (since $when). It pins "
+            . (defined $pin ? "dispatcher serial $pin" : 'a dispatcher serial this dispatcher did not'
+               . ' record (a key change delivered by 0.14.28)')
+            . ", and this dispatcher presents $now on " . ($alg eq 'rsa' ? 'RSA' : 'ML-DSA')
+            . ' and no longer has the certificate it pins.',
+            "re-pair it: sudo ctrl-exec-dispatcher pairing-mode; on $h: sudo ctrl-exec-agent"
+            . ' request-pairing --dispatcher ' . Exec::Pairing::dispatcher_address($config)
+            . " --rekey; then: sudo ctrl-exec-dispatcher approve <reqid>; then on $h: sudo systemctl"
+            . ' restart ctrl-exec-agent (so it serves the new certificate)');
+    }
+    return @f;
 }
 
 sub _rotation_checks_for ($config, $alg) {

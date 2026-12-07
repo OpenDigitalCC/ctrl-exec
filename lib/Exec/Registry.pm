@@ -147,6 +147,10 @@ sub set_cert_algorithm (%opts) {
             delete $record->{cert_algorithm_staged};
             $changed = 1;
         }
+        if (exists $record->{key_change_serial}) {
+            delete $record->{key_change_serial};
+            $changed = 1;
+        }
         if (exists $record->{key_change_error}) {
             delete @$record{qw(key_change_error key_change_error_at)};
             $changed = 1;
@@ -305,6 +309,13 @@ sub update_expiry (%opts) {
 #   staged_algorithm => 'rsa'|'ml-dsa'   a key-change renewal of that algorithm
 #                      was delivered (T-154), stored as cert_algorithm_staged;
 #                      clear_staged forgets it too
+#   key_change_serial => $hex   with staged_algorithm: the serial of this
+#                      dispatcher's certificate of that algorithm the key change
+#                      delivered, the one the agent pins when it adopts (T-164);
+#                      clear_staged forgets it too
+#   serial_mismatch => 1 | 0   the agent refused this dispatcher's certificate
+#                      serial (forbidden: serial mismatch) on the last contact,
+#                      stored as serial_mismatch_at; 0 clears it (T-164)
 #   mldsa    => 0|1    the agent's ML-DSA capability, as its ping reported it
 #   version  => $str   the agent's version, as its ping reported it, stored as
 #                      agent_version
@@ -340,10 +351,29 @@ sub update_cert_state (%opts) {
             delete $record->{cert_algorithm_staged};
             $changed = 1;
         }
+        if ($opts{clear_staged} && exists $record->{key_change_serial}) {
+            delete $record->{key_change_serial};
+            $changed = 1;
+        }
         if (defined $opts{staged_algorithm} && $opts{staged_algorithm} =~ /\A(?:rsa|ml-dsa)\z/
                 && ($record->{cert_algorithm_staged} // '') ne $opts{staged_algorithm}) {
             $record->{cert_algorithm_staged} = $opts{staged_algorithm};
             $changed = 1;
+        }
+        if (defined $opts{key_change_serial} && $opts{key_change_serial} =~ /\A[0-9a-fA-F]+\z/
+                && ($record->{key_change_serial} // '') ne lc $opts{key_change_serial}) {
+            $record->{key_change_serial} = lc $opts{key_change_serial};
+            $changed = 1;
+        }
+        if (defined $opts{serial_mismatch}) {
+            if ($opts{serial_mismatch} && !exists $record->{serial_mismatch_at}) {
+                $record->{serial_mismatch_at} = _now_iso8601_utc();
+                $changed = 1;
+            }
+            elsif (!$opts{serial_mismatch} && exists $record->{serial_mismatch_at}) {
+                delete $record->{serial_mismatch_at};
+                $changed = 1;
+            }
         }
         # Why the last key change to cert_algorithm failed (T-154), as the
         # agent or the dispatcher gave it; cleared by a renewal that worked.

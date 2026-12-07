@@ -298,7 +298,33 @@ sub ping_all (%opts) {
         # staged one once nothing is staged), and flag an agent whose served
         # certificate has expired or is about to (T-152).
         _note_cert_state($result, $f->{name}, $config, $f->{target}, $port);
-        if ($renew && !$pinned && ($result->{status} // '') eq 'ok' && $result->{expiry}
+        # A staged key change that pins a serial this dispatcher no longer
+        # presents is delivered again, so the agent replaces its staged set and
+        # adopts the current serial (T-164).
+        require Exec::Registry;
+        my $redeliver = ($renew && !$pinned && ($result->{status} // '') eq 'ok' && $result->{staged})
+            ? stale_key_change($config, scalar eval { Exec::Registry::get_agent(
+                  hostname => $f->{name}, registry_dir => $config->{registry_dir}) })
+            : undef;
+        if (defined $redeliver) {
+            my ($rhost, $rport) = parse_host($f->{target}, $port);
+            Exec::Log::log_action('NOTICE', { ACTION => 'key-change-redeliver', AGENT => $f->{name},
+                ALGORITHM => $redeliver, SERIAL => presented_serial($config, $redeliver),
+                REASON => 'the staged key change pins a serial this dispatcher no longer presents' });
+            my $ok = eval {
+                _renew_one(host => $rhost, port => $rport, name => $f->{name}, config => $config,
+                    reqid => gen_reqid(), algorithm => $redeliver);
+                1;
+            };
+            if ($ok) { $result->{renewed} = 1; $result->{redelivered} = 1 }
+            else {
+                my $err = $@ || 'renewal failed';
+                Exec::Log::log_action('ERR', { ACTION => 'renew', TARGET => "$rhost:$rport", ERROR => $err });
+                ($result->{renew_error} = $err) =~ s/\s+\z//;
+                _note_key_change($config, $f->{name}, $result->{renew_error});
+            }
+        }
+        elsif ($renew && !$pinned && ($result->{status} // '') eq 'ok' && $result->{expiry}
                 && !$result->{staged}) {
             require Exec::CA;
             my $cert_days = Exec::CA::cert_days($config);
@@ -1298,7 +1324,8 @@ sub _build_ua ($config, $name = undef, $host = undef, $port = undef) {
 
     Exec::CertAlg::assert_startable();   # cert_algorithm = ml-dsa without ML-DSA (T-154)
     my $alg = _agent_algorithm($config, $name, $host, $port);
-    my ($cert, $key) = Exec::CertAlg::dispatcher_pair($config, $alg->{use});
+    my ($cert, $key) = $alg->{pair} ? @{ $alg->{pair} }
+                                    : Exec::CertAlg::dispatcher_pair($config, $alg->{use});
 
     my %ca = (SSL_ca_file => Exec::CertAlg::verify_ca($config, $alg->{use}), SSL_ca => undef);
     if (defined(my $pem = _pinned_ca($config, $name))) {
@@ -1391,7 +1418,62 @@ sub _agent_algorithm ($config, $name, $host = undef, $port = undef) {
         my $served = _read_served_cert($host, $port);
         $a{use} = $a{staged} if $served && ($served->{algorithm} // '') eq $a{staged};
     }
+    # T-164: an agent that adopted a key change trusts this dispatcher by the
+    # serial the change delivered. When a forced rotation has replaced that
+    # certificate since, the previous pair is still kept through the overlap
+    # window: present it, so the agent is reached and marked; the rotation's
+    # broadcast then sends it the current serial (set_cert_algorithm leaves its
+    # serial_status unknown).
+    if (defined $a{staged} && $a{use} eq $a{staged}) {
+        require Exec::Registry;
+        my $rec = eval { Exec::Registry::get_agent(hostname => $name,
+            registry_dir => $config->{registry_dir}) } // {};
+        my $sent = lc($rec->{key_change_serial} // '');
+        if (length $sent && $sent ne presented_serial($config, $a{use})) {
+            my ($crt, $key) = Exec::CertAlg::dispatcher_pair($config, $a{use});
+            if (-f "$crt.prev" && -f "$key.prev"
+                    && lc(Exec::CertInfo::serial_from_path("$crt.prev") // '') eq $sent) {
+                $a{pair} = [ "$crt.prev", "$key.prev" ];
+            }
+        }
+    }
     return \%a;
+}
+
+# The serial (lower-case hex) of this dispatcher's certificate of $alg as it
+# presents it now; '' when unreadable (T-164).
+sub presented_serial ($config, $alg) {
+    my ($crt) = Exec::CertAlg::dispatcher_pair($config, $alg);
+    return lc(Exec::CertInfo::serial_from_path($crt) // '');
+}
+
+# The algorithm of a staged key change whose delivered serial is not the one
+# this dispatcher presents for that algorithm now (a forced rotation since the
+# delivery, or a key change delivered by 0.14.28, which recorded no serial), so
+# the agent would pin a serial that is gone: it is delivered again (T-164).
+# Undef when there is none, or it is current.
+sub stale_key_change ($config, $rec) {
+    return unless ref $rec eq 'HASH';
+    my $alg = $rec->{cert_algorithm_staged} // return;
+    return unless $alg =~ /\A(?:rsa|ml-dsa)\z/;
+    require Exec::Registry;
+    return if Exec::Registry::cert_algorithm($rec) eq $alg;
+    my $now = presented_serial($config, $alg);
+    return unless length $now;
+    my $sent = $rec->{key_change_serial};
+    return $alg if !defined $sent || lc $sent ne $now;
+    return;
+}
+
+# Deliver the key change again to the agents named whose staged change pins a
+# serial no longer presented (rotate-cert --force, T-164). Returns ping_all's
+# results for them.
+sub redeliver_key_changes ($config, $names) {
+    require Exec::Registry;
+    return [] unless @$names;
+    my @hosts = map { { name => $_, target => Exec::Registry::resolve_target(
+        hostname => $_, registry_dir => $config->{registry_dir}) } } @$names;
+    return ping_all(hosts => \@hosts, config => $config, renew => 1);
 }
 
 # Record that agent $name presented a certificate of $alg on a completed
@@ -1684,6 +1766,7 @@ sub _note_cert_state ($result, $name, $config, $target = undef, $default_port = 
         return unless defined $epoch;
         eval { Exec::Registry::update_cert_state(hostname => $name,
             served => $served, clear_staged => ($result->{staged} ? 0 : 1),
+            serial_mismatch => 0,
             key_bits => $result->{cert_key_bits},
             mldsa => ($result->{mldsa} ? 1 : 0), version => $result->{version},
             registry_dir => $dir) };
@@ -1698,6 +1781,13 @@ sub _note_cert_state ($result, $name, $config, $target = undef, $default_port = 
         return;
     }
 
+    # The agent refused this dispatcher's serial (T-164): recorded for doctor,
+    # which names the agent and how to recover it.
+    if (($result->{error} // '') =~ /serial mismatch/) {
+        eval { Exec::Registry::update_cert_state(hostname => $name, serial_mismatch => 1,
+            registry_dir => $dir) };
+        return;
+    }
     return unless ($result->{error} // '') =~ /^TLS handshake/;
 
     # The handshake failed, so the ping said nothing about the certificate.
@@ -1881,7 +1971,9 @@ sub _renew_one (%opts) {
     });
 
     my $ua = _build_ua($config, $name, $host, $port);
-    my $target  = target_algorithm($config);
+    # algorithm: a staged key change delivered again (T-164) keeps its own
+    # algorithm, whatever cert_algorithm is now.
+    my $target  = $opts{algorithm} // target_algorithm($config);
     my $current = ($ua->{exec_algorithm} // {})->{use} // Exec::CertAlg::RSA;
     my $key_change = $target ne $current;
 
@@ -1969,8 +2061,11 @@ sub _renew_one (%opts) {
     # The agent has only STAGED this certificate: it serves the old one until its
     # next restart (T-151), so record it as staged. The served expiry is recorded
     # from the next ping that sees it.
+    # A key change records the serial it delivered (T-164): no rotation of that
+    # algorithm starts until the agent has adopted it (Exec::Rotation).
     Exec::Registry::update_cert_state(hostname => $name, staged => $expiry,
-        ($key_change ? (staged_algorithm => $target) : ()),
+        ($key_change ? (staged_algorithm => $target,
+                        key_change_serial => $change{dispatcher_serial}) : ()),
         registry_dir => $config->{registry_dir});
 
     Exec::Log::log_action('INFO', {
@@ -1978,7 +2073,8 @@ sub _renew_one (%opts) {
         TARGET => "$host:$port",
         REQID  => $reqid,
         EXPIRY => $expiry,
-        ($key_change ? (KEY_CHANGE => "$current->$target") : ()),
+        ($key_change ? (KEY_CHANGE => "$current->$target",
+                        DISPATCHER_SERIAL => $change{dispatcher_serial}) : ()),
     });
 }
 

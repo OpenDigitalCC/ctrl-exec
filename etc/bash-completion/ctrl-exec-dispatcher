@@ -101,7 +101,7 @@ _ctrl_exec_dispatcher() {
         edit-agent)   mode_opts="--rename --ip --agent-port --lookup-by --read-timeout --agent-cn" ;;
         list-agents)  mode_opts="--tags" ;;
         doctor)       mode_opts="--fix --brief" ;;
-        rotate-cert)  mode_opts="--algorithm" ;;
+        rotate-cert)  mode_opts="--algorithm --force" ;;
     esac
 
     if [[ $cur == -* ]]; then
