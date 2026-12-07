@@ -5,6 +5,16 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.29 — a rotation no longer strands an agent between a key change and its adoption
+
+**Do not use 0.14.28 with `cert_algorithm = ml-dsa`.** On 0.14.28 a rotation of the dispatcher certificate between the delivery of a key change and the agent's adoption of it (at once when `cert_days` is at or below `cert_renewal_days`, as on a lab dispatcher) left the agent pinned to a serial the dispatcher no longer presents: every request failed with `forbidden: serial mismatch`. Upgrading from 0.14.28: upgrade the dispatcher before turning `cert_algorithm = ml-dsa` on (or back to `rsa`). An agent already stranded by 0.14.28 is reported by `doctor` (`agent-serial-mismatch`); pair it again (`request-pairing --rekey`, approve) and restart it (`sudo systemctl restart ctrl-exec-agent`), as in TROUBLESHOOTING.md.
+
+- **Fixed** a rotation of the dispatcher certificate of an algorithm no longer starts while an agent has a key change to that algorithm staged and not yet adopted: `maintain` and the check loop defer it (`ACTION=rotate-deferred ALGORITHM= REASON=key-change-staged AGENTS=`, a `... certificate rotation deferred:` line, `deferred` in `--json`, a `rotation-deferred` note in `doctor`) and rotate in the first run after the adoption. The registry records the serial each key change delivered (`key_change_serial`). The RSA certificate waits the same way for a key change back to RSA. (T-164)
+- **Fixed** the ML-DSA dispatcher certificate made by a `maintain` run is not rotated in that run. (T-164)
+- **Added** `rotate-cert` refuses while such a key change is staged, naming the agents; `rotate-cert --force` rotates and delivers their key change again with the new serial. A staged key change that pins a serial no longer presented (after `--force`, or left by 0.14.28) is delivered again by the next `maintain` or `ced ping` (`ACTION=key-change-redeliver`); the agent replaces its staged set. An agent that adopted it first is reached with the previous certificate, kept until then (the retire of its serial waits: `ACTION=serial-retire-deferred`), and sent the current serial. (T-164)
+- **Added** `doctor` reports an agent that refuses this dispatcher's serial outside a rotation (`agent-serial-mismatch`, problem), naming the serial it pins and the recovery: pair it again with `--rekey`, approve, restart the agent. The registry records `serial_mismatch_at`. (T-164)
+- **Fixed** a rotation's broadcast is sent with the served certificate to an agent that refused the previous one kept for others still pending (an agent paired after the last rotation), before the new certificate is installed. (T-164)
+
 ## 0.14.28 — post-quantum ML-DSA certificates, opt-in
 
 Upgrading from 0.14.27: nothing to do. `cert_algorithm` is `rsa` by default and nothing changes until it is set. A dispatcher's ping now records each agent's ML-DSA capability and version in the registry (additive fields). To move a fleet to ML-DSA see *Turning on post-quantum certificates* in SECURITY.md: upgrade the agents first (OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28), check `maintain --json`'s `mldsa_blockers`, then set `cert_algorithm = ml-dsa`.

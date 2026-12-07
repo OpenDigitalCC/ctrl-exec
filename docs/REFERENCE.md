@@ -874,6 +874,18 @@ With `--json`, returns an array of objects with fields:
 : The algorithm of a key change delivered to the agent and not yet adopted;
   removed when the agent is marked, or when it reports nothing staged.
 
+`key_change_serial`
+: The serial of this dispatcher's certificate a staged key change delivered,
+  the one the agent pins when it adopts it (0.14.29). Removed with
+  `cert_algorithm_staged`. A rotation of that algorithm waits while it is set;
+  when it is not the serial presented now (or a 0.14.28 key change left none),
+  the next renewal pass delivers the change again.
+
+`serial_mismatch_at`
+: When the agent began refusing this dispatcher's serial (`forbidden: serial
+  mismatch`); removed by a ping that works. `doctor` reports it
+  (`agent-serial-mismatch`) (0.14.29).
+
 `key_change_error`, `key_change_error_at`
 : Why the last key change to the other algorithm failed, as the agent
   refused it (for example `key change refused: this agent is also paired with
@@ -1052,6 +1064,15 @@ it on the same `cert_renewal_days` schedule as the RSA certificate, whenever
 `serial_status` follows the rotation of its own algorithm. Without an ML-DSA
 certificate in use, `--algorithm ml-dsa` says there is nothing to rotate.
 
+While an agent has a key change to the algorithm staged and not yet adopted
+(0.14.29), `rotate-cert` refuses, naming the agents: they pin the serial of the
+current certificate until they adopt the change. `--force` rotates anyway and
+delivers each of them the key change again with the new serial (`Key change
+delivered again to <agent> with the new serial.`, or `NOT delivered again ...`
+with the reason; the next `maintain` retries it). `maintain` and the check loop
+defer a due rotation in that case (`ACTION=rotate-deferred`), and do not rotate
+the ML-DSA certificate in the run that made it.
+
 Before 0.14 the new certificate replaced the old one before the broadcast, so
 the broadcast presented a serial no agent trusted: every agent refused it
 (`serial-broadcast-fail ... serial mismatch`) and then refused the dispatcher.
@@ -1143,7 +1164,7 @@ header: Field | Meaning
 `failed` | Names of phases that died: `ping`, `rotate`, `broadcast`, `expire`, `retire`, `purge`. Always present. A non-fatal `rotate.error` is not listed here
 `renewed` | Names of agents whose certificate was renewed in this pass
 `renew_failed` | One `{agent, error}` per agent whose renewal failed in this pass
-`rotate` | `{rotated: 0|1}`; `serial` (the new serial) when `rotated` is 1; `error` when the rotation check could not run (no `cert` configured, certificate file missing, expiry unreadable). With the ML-DSA dispatcher certificate in use (`cert_algorithm = ml-dsa`, or an agent recorded `ml-dsa`), `mldsa` holds its own `{rotated, serial, error}`; an `error` there fails the run too
+`rotate` | `{rotated: 0|1}`; `serial` (the new serial) when `rotated` is 1; `error` when the rotation check could not run (no `cert` configured, certificate file missing, expiry unreadable). With the ML-DSA dispatcher certificate in use (`cert_algorithm = ml-dsa`, or an agent recorded `ml-dsa`), `mldsa` holds its own `{rotated, serial, error}`; an `error` there fails the run too. `deferred` (in `rotate` or `rotate.mldsa`) is `{reason, agents}` when a due rotation waits (0.14.29): `key-change-staged` with the agents that have a key change to that algorithm staged, or `created-this-run` for an ML-DSA certificate this run made; the text prints `RSA certificate rotation deferred: ...` / `ML-DSA certificate rotation deferred: ...`
 `expired` | Agents marked stale because the overlap window closed without their confirmation
 `cert_expired` | One `{agent, expiry}` per agent whose served certificate has expired (`staged_expiry` too when a renewal is staged on it): a ping failed with a TLS error and the expiry last seen is in the past. The dispatcher cannot connect to such an agent, so it cannot renew it
 `cert_expiring` | One `{agent, expiry}` per agent whose served certificate ends before the next maintenance run and has no renewal staged
@@ -1241,7 +1262,7 @@ Checks (the `check` id in `--json` in brackets):
 | Auth hook | `auth_hook` names a missing or non-executable file, so every request is denied (problem, `auth-hook-missing`, `auth-hook-not-executable`); the hook allows everything - after comments, nothing but `exit 0`, as the shipped example (problem, `auth-hook-allow-all`) |
 | API listener | settings `ctrl-exec-api` refuses (problem, `api-config`, with its reason); `api_socket` absent (note, `api-socket-absent`: the API is not running); the socket wider than 0660, or not in `api_socket_group` (problem, `api-socket-mode`, `api-socket-group`) |
 | Registry | an agent paired keeping a certificate another dispatcher's CA issued (`approve` pinned the CA), expiring within 30 days: this dispatcher never renews it (problem, `agent-cert-pinned-expiry`); any other agent whose certificate has expired (problem, `agent-cert-expired`); an entry whose certificate name (`agent_cn`) is not yet recorded - registered before 0.14.11, recorded at the next connection (note, `agent-identity-unrecorded`); an entry whose `agent_cn` was trusted on first use, deprecated and removed in 0.15.0 - check it is the agent, then confirm it with `edit-agent <name> --agent-cn <cn>` or re-pair (note, `agent-identity-first-use`) |
-| Certificate rotation | a rotation interrupted before its new certificate was installed (problem, `rotation-unfinished`; `maintain` or `rotate-cert` finishes it); an agent that missed a rotation and refuses this dispatcher: `stale` (the overlap window closed), or `pending` with no previous certificate kept to reach it with, as a rotation before 0.14 left it (problem, `agent-missed-rotation`; pair it again). An agent `pending` within the overlap window is retried automatically and not reported |
+| Certificate rotation | a rotation interrupted before its new certificate was installed (problem, `rotation-unfinished`; `maintain` or `rotate-cert` finishes it); an agent that missed a rotation and refuses this dispatcher: `stale` (the overlap window closed), or `pending` with no previous certificate kept to reach it with, as a rotation before 0.14 left it (problem, `agent-missed-rotation`; pair it again). An agent `pending` within the overlap window is retried automatically and not reported. A due rotation waiting for a staged key change (note, `rotation-deferred`, 0.14.29); an agent that refuses this dispatcher's serial outside a rotation, as one that adopted a key change after the certificate it pins was rotated away (problem, `agent-serial-mismatch`, naming the serial it pins; pair it again with `--rekey` and restart it) |
 
 `--fix` also makes the changes that cannot lose data or widen access, and
 lists each as `fixed`: the API socket's mode back to 0660 and its group back to

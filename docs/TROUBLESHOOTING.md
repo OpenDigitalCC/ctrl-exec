@@ -365,6 +365,49 @@ The messages below come from `cert_algorithm` (0.14.28). See
 `--dispatcher-fingerprint` mismatch after the switch
 : A capable agent sees the ML-DSA certificate, so it must pin the ML-DSA CA. Fix: take the fingerprint `ctrl-exec-dispatcher ca-fingerprint` prints now.
 
+### forbidden: serial mismatch after a key change
+
+`ced ping` and `ced run` fail with `forbidden: serial mismatch` for an agent that
+has just adopted a key change (to ML-DSA, or back to RSA), and the agent logs
+`ACTION=serial-reject PEER_SERIAL=...`. `ctrl-exec-dispatcher doctor` reports
+`agent-serial-mismatch`, naming the agent, the serial it pins (when this
+dispatcher recorded it) and the one presented now.
+
+Cause: the dispatcher certificate of the new algorithm was rotated between the
+delivery of the key change and its adoption, and the certificate the agent pins
+is gone. Version 0.14.28 did that whenever the rotation was due in that window
+(at once with `cert_days` at or below `cert_renewal_days`). From 0.14.29 the
+rotation waits for the adoption, and an agent whose staged change pins a serial
+no longer presented is sent the change again; this problem then remains only for
+an agent stranded by 0.14.28, or one that adopted after the previous certificate
+was gone.
+
+Fix: pair the agent again and restart it.
+
+1. On the dispatcher: `sudo ctrl-exec-dispatcher pairing-mode`.
+2. On the agent: `sudo ctrl-exec-agent request-pairing --dispatcher <dispatcher> --rekey`.
+3. On the dispatcher: `sudo ctrl-exec-dispatcher approve <reqid>`.
+4. On the agent: `sudo systemctl restart ctrl-exec-agent`, so it serves the new
+   certificate. A new pairing writes a fresh registry record; with
+   `cert_algorithm = rsa` the agent gets an RSA certificate.
+
+`ced ping` is then ok and `ced run` works.
+
+### Rotation deferred: a key change is staged
+
+`maintain` prints `RSA certificate rotation deferred: ...` or `ML-DSA certificate
+rotation deferred: a key change to ml-dsa is staged on <agents> (not yet
+adopted) ...`, and `doctor` has a `rotation-deferred` note. This is expected:
+the agents named pin the serial of the current certificate until they adopt the
+change. They adopt within the hour (`ctrl-exec-agent-renew.timer`); to hurry it,
+on each: `sudo systemctl start ctrl-exec-agent-renew`, then
+`sudo ctrl-exec-dispatcher maintain`, which records the adoption and rotates.
+An agent that stays off keeps the rotation waiting: if the certificate nears its
+end (`doctor`: `dispatcher-cert-expiry` or `mldsa-dispatcher-cert-expiry`), run
+`sudo ctrl-exec-dispatcher rotate-cert --force` (`--algorithm ml-dsa` for the
+ML-DSA one), which delivers the change again with the new serial when the agent
+is next reached.
+
 ### ML-DSA dispatcher certificate expiring
 
 `ctrl-exec-dispatcher doctor` reports `mldsa-dispatcher-cert-expiry`: the ML-DSA
