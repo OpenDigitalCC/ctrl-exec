@@ -50,6 +50,19 @@ sub main {
         exit 78;
     }
 
+    # cert_algorithm = ml-dsa on a host without ML-DSA, or before its files
+    # exist (T-154): refused like a listener setting, 78.
+    require Exec::CertAlg;
+    if (defined(my $why = Exec::CertAlg::start_problem($config))) {
+        Exec::Log::log_action('ERR', {
+            ACTION => 'api-config',
+            RESULT => 'refused',
+            REASON => $why,
+        });
+        print STDERR "ctrl-exec-api: $why\n";
+        exit 78;
+    }
+
     Exec::API::run(config => $config);
 }
 

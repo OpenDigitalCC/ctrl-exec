@@ -318,6 +318,9 @@ sub load_config ($path) {
     # tls_require_pq (T-153): a malformed value is an error, not 'off'.
     require Exec::TLS;
     eval { Exec::TLS::configure(\%config); 1 } or die(($@ =~ s/\s+\z//r) . " in $path\n");
+    # cert_algorithm (T-154): likewise, rsa or ml-dsa and nothing else.
+    require Exec::CertAlg;
+    eval { Exec::CertAlg::configure(\%config); 1 } or die(($@ =~ s/\s+\z//r) . " in $path\n");
     return \%config;
 }
 

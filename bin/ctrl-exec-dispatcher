@@ -838,8 +838,15 @@ sub mode_maintain ($opts) {
             EXPIRY => $c->{expiry}, MESSAGE => $msg });
     }
 
+    # The agents that keep the fleet from being all ML-DSA (T-154), from what
+    # this run recorded: listed whatever cert_algorithm is, so a fleet can be
+    # checked before the setting is turned on.
+    my $blockers = eval { Exec::Engine::mldsa_blockers($config) } // [];
+    my $target   = eval { Exec::Engine::target_algorithm($config) } // 'rsa';
+
     Exec::Log::log_action('INFO', {
         ACTION => 'maintain', AGENTS => scalar @hosts, PINGED => $pinged,
+        CERT_ALGORITHM => $target, MLDSA_BLOCKERS => scalar @$blockers,
         RENEWED => scalar @renewed, RENEW_FAILED => scalar @renew_failed,
         ROTATED => $rotate{rotated}, EXPIRED => $expired, RETIRED => $retired,
         PURGED => $purged,
@@ -861,6 +868,8 @@ sub mode_maintain ($opts) {
             purged       => $purged,
             cert_expired  => \@cert_expired,
             cert_expiring => \@cert_expiring,
+            cert_algorithm => $target,
+            mldsa_blockers => [ map { _blocker_json($_) } @$blockers ],
         }), "\n";
     }
     else {
@@ -875,6 +884,17 @@ sub mode_maintain ($opts) {
         print "Certificates: " . scalar(@cert_expired) . " expired, " . scalar(@cert_expiring)
             . " expiring before the next run\n" if @cert_expired || @cert_expiring;
         print "Rotation check: $rotate{error}\n" if defined $rotate{error};
+        # The text form names them once ML-DSA is the setting; before that they
+        # are in --json and list-agents (the RSA default is not a fault).
+        if ($target ne 'ml-dsa') { }
+        elsif (@$blockers) {
+            print "Certificate algorithm: $target; " . scalar(@$blockers)
+                . " agent(s) not on ML-DSA yet\n";
+            print "ML-DSA blocker: " . Exec::Engine::mldsa_blocker_line($_) . "\n" for @$blockers;
+        }
+        elsif (@hosts) {
+            print "Certificate algorithm: $target; every agent is on ML-DSA\n";
+        }
         print "Maintenance FAILED in phase(s): " . join(', ', @failed) . "\n" if @failed;
     }
     exit 1 if @failed;
@@ -917,9 +937,12 @@ sub mode_doctor ($opts, @args) {
     my $findings = Exec::Doctor::Dispatcher::checks(config => $CONFIG_PATH);
     Exec::Doctor::apply_fixes($findings) if $opts->{fix};
     my $cfg = eval { Exec::DispatcherConfig::load_config($CONFIG_PATH // Exec::DispatcherConfig::conf_path()) };
+    require Exec::CertAlg;
     exit Exec::Doctor::report('ctrl-exec-dispatcher', $findings,
                               json => $opts->{json}, brief => $opts->{brief},
-                              tls  => Exec::TLS::status($cfg));
+                              tls  => Exec::TLS::status($cfg),
+                              certs => do { my $st = Exec::CertAlg::status($cfg);
+                                  +{ mldsa_capable => $st->{mldsa_capable}, setting => $st->{setting} } });
 }
 
 sub mode_list_agents ($opts) {
@@ -979,13 +1002,30 @@ sub mode_list_agents ($opts) {
     }
 }
 
+# A maintain --json mldsa_blockers entry (T-154): mldsa as a JSON boolean, or
+# null when not known yet.
+sub _blocker_json ($b) {
+    my %e = %$b;
+    $e{mldsa} = defined $b->{mldsa} ? ($b->{mldsa} ? JSON::true() : JSON::false()) : undef;
+    return \%e;
+}
+
 # CERT EXPIRY is the expiry of the certificate the agent serves, as its last
 # successful ping reported it (a registry record written before 0.14.25 holds
 # the expiry the dispatcher last issued instead, until the next ping). A renewed
 # certificate the agent has staged but not adopted is shown beside it (T-152).
+#
+# T-154: an agent on ML-DSA shows cert=ml-dsa; a staged key change shows the
+# algorithm it moves to.
 sub _staged_suffix ($a) {
     my $s = $a->{staged_expiry};
-    return defined $s && length $s ? "  staged=$s (not yet adopted)" : '';
+    my $out = '';
+    $out .= '  cert=ml-dsa' if ($a->{cert_algorithm} // '') eq 'ml-dsa';
+    $out .= defined $s && length $s
+        ? "  staged=$s" . (defined $a->{cert_algorithm_staged} ? " $a->{cert_algorithm_staged}" : '')
+          . ' (not yet adopted)'
+        : '';
+    return $out;
 }
 
 # The list-agents text suffix for an agent's recorded certificate name (T-109):
@@ -1096,6 +1136,7 @@ sub _pairing_serve ($opts, $config, $timeout, $on_ready = undef) {
         timeout       => $timeout,
         dispatcher_id => _resolve_dispatcher_id($config),
         cert_days     => $config->{cert_days},
+        cert_algorithm => $config->{cert_algorithm},
         log_fn        => sub ($f) { Exec::Log::log_action('INFO', $f) },
     );
     1;
@@ -1149,8 +1190,7 @@ sub _pairing_start_background ($opts, $config, $timeout) {
         print "Pairing mode started in the background on " . ($bind ? "$bind " : '') . "port $port (PID $child).\n";
         print "It auto-stops after ${timeout}s; stop sooner with:\n";
         print "    ctrl-exec-dispatcher pairing-mode stop\n";
-        my $ca = Exec::Pairing::ca_fingerprint(
-            ca_dir => Exec::DispatcherConfig::conf_dir(), cert => $config->{cert});
+        my $ca = Exec::Pairing::ca_fingerprint(_ca_fingerprint_opts($config));
         print "$_\n" for Exec::Pairing::verified_pairing_lines($ca, $port, $bind);
         return;
     }
@@ -1348,6 +1388,7 @@ sub mode_approve ($opts, $reqid = undef) {
         dispatcher_id   => _resolve_dispatcher_id($config),
         dispatcher_cert => $config->{cert},
         cert_days       => $config->{cert_days},
+        cert_algorithm  => $config->{cert_algorithm},
         log_fn          => sub ($f) { Exec::Log::log_action('INFO', $f) },
     );
     return 0 if $done->{approved};
@@ -1368,10 +1409,20 @@ sub mode_deny ($opts, $reqid = undef) {
 # Print this dispatcher's CA fingerprint (SHA256:<hex>) on its own, for an agent
 # to pair with 'request-pairing --dispatcher-fingerprint' (verified pairing,
 # T-041). One line on stdout so a script can take it as it stands.
+# The CA an agent pins for verified pairing: with cert_algorithm = ml-dsa the
+# ML-DSA CA, whose certificate the listener presents to a capable agent (T-154).
+sub _ca_fingerprint_opts ($config) {
+    require Exec::CertAlg;
+    my $alg = eval { Exec::CertAlg::parse_setting($config->{cert_algorithm}) } // Exec::CertAlg::RSA;
+    return (ca_dir => Exec::DispatcherConfig::conf_dir(), cert => $config->{cert})
+        unless $alg eq Exec::CertAlg::MLDSA;
+    return (ca_dir => Exec::DispatcherConfig::conf_dir(), algorithm => $alg,
+            cert => Exec::CertAlg::mldsa_path($config->{cert} // ''));
+}
+
 sub mode_ca_fingerprint ($opts, @) {
     my $config = eval { _load_config() } // {};
-    my $ca = Exec::Pairing::ca_fingerprint(
-        ca_dir => Exec::DispatcherConfig::conf_dir(), cert => $config->{cert});
+    my $ca = Exec::Pairing::ca_fingerprint(_ca_fingerprint_opts($config));
     die "Error: $ca->{error}.\n" unless $ca->{ok};
     print Exec::CertInfo::format_sha256_fingerprint($ca->{fpr}), "\n";
 }
@@ -1628,14 +1679,17 @@ sub _format_ping_results ($results) {
     for my $r (@$results) {
         my $host = $r->{host} // '?';
         $host .= " ($r->{reported_hostname})" if defined $r->{reported_hostname};
-        printf "%-30s  %-8s  %-8s  %-28s  %-10s  %s\n",
+        printf "%-30s  %-8s  %-8s  %-28s  %-10s  %s%s\n",
             $host,
             $r->{status}  // 'error',
             $r->{rtt}     // '?',
             $r->{expiry}  // (defined $r->{cert_expiry} ? "$r->{cert_expiry} (expired)" : '?'),
             $r->{version} // '?',
             Exec::TLS::kex_label(defined $r->{kex}
-                ? { group => $r->{kex}, pq => $r->{kex_pq} } : undef);
+                ? { group => $r->{kex}, pq => $r->{kex_pq} } : undef),
+            # T-154: the certificate algorithm, when it is ML-DSA.
+            (($r->{cert_algorithm} // '') eq 'ml-dsa' && ($r->{status} // '') eq 'ok'
+                ? '  cert ML-DSA' : '');
     }
 }
 
@@ -1665,7 +1719,14 @@ sub _lock_error ($lock, $json) {
 
 sub _load_config {
     $CONFIG_PATH //= Exec::DispatcherConfig::conf_path();
-    return Exec::DispatcherConfig::load_config($CONFIG_PATH);
+    my $config = Exec::DispatcherConfig::load_config($CONFIG_PATH);
+    # cert_algorithm = ml-dsa (T-154): the ML-DSA CA and dispatcher certificate
+    # are made here, by the first command run as root with the setting, once the
+    # RSA dispatcher exists (setup-ca, setup-dispatcher). Never replaced.
+    require Exec::CertAlg;
+    Exec::CertAlg::ensure_dispatcher_files($config, dispatcher_id => _resolve_dispatcher_id($config))
+        if defined $config->{cert} && -f $config->{cert};
+    return $config;
 }
 
 ## This dispatcher's stable identity (ctrl-exec.conf 'dispatcher_id', else

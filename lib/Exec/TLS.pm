@@ -257,12 +257,15 @@ sub response_kex ($resp) {
 # The certificate a TLS server presents, read without trusting it (T-155).
 #
 #   my $c = Exec::TLS::read_served_cert($host, $port, timeout => 5);
-#   # { not_after => 'Dec  6 05:10:47 2026 GMT', not_before => ..., serial => 'hex' }
+#   # { not_after => 'Dec  6 05:10:47 2026 GMT', not_before => ..., serial => 'hex',
+#   #   algorithm => 'rsa' | 'ml-dsa' | ... }
 #   # or undef when no certificate could be read
 #
-# Used only to REPORT what an agent serves when the dispatcher's own connection
+# Used to REPORT what an agent serves when the dispatcher's own connection
 # to it failed at the handshake (an expired certificate is refused there, so
-# the ping never sees it). Why this is safe:
+# the ping never sees it), and, while a key change is staged on an agent, to
+# choose which of the dispatcher's certificates to try (T-154; the connection
+# made with them is verified as every other). Why this is safe:
 #   - verification is off, so nothing here decides whether the peer is
 #     trustworthy, and the result is never used as such: the caller reads three
 #     fields to describe the certificate (expiry, serial) and for nothing else;
@@ -348,6 +351,9 @@ sub _describe_pem ($pem) {
             not_after  => $trim->(Net::SSLeay::P_ASN1_TIME_put2string(Net::SSLeay::X509_get_notAfter($x509))),
             not_before => $trim->(Net::SSLeay::P_ASN1_TIME_put2string(Net::SSLeay::X509_get_notBefore($x509))),
             serial     => lc($sn // ''),
+            # The key's algorithm (T-154): which credentials the dispatcher
+            # uses with an agent while a key change is staged on it.
+            algorithm  => do { require Exec::CertAlg; Exec::CertAlg::x509_algorithm($x509) },
         };
     };
     Net::SSLeay::X509_free($x509);

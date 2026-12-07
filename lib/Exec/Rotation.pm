@@ -21,6 +21,16 @@ use Exec::DispatcherConfig qw();
 my $ROTATION_FILE  = '/var/lib/ctrl-exec/rotation.json';
 sub _default_ca_dir () { return Exec::DispatcherConfig::conf_dir() }
 
+# The agents a rotation of the (RSA) dispatcher certificate concerns: those not
+# on ML-DSA (T-154). An agent on ML-DSA trusts this dispatcher by the serial of
+# its ML-DSA certificate, which the RSA rotation does not change, so it is never
+# marked pending, sent the new RSA serial, expired as stale or retired.
+sub _rsa_agents ($config) {
+    require Exec::Registry;
+    return [ grep { Exec::Registry::cert_algorithm($_) ne 'ml-dsa' }
+        @{ Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } ];
+}
+
 # Default configuration values - overridden by ctrl-exec.conf
 my $DEFAULT_RENEWAL_DAYS    = 90;    # renew when this many days remain
 my $DEFAULT_OVERLAP_DAYS    = 30;    # keep old serial trusted this long after rotation
@@ -115,9 +125,7 @@ sub expire_stale_agents (%opts) {
     my $expires = _parse_iso8601($state->{overlap_expires});
     return unless defined $expires && $now > $expires;
 
-    my $agents = Exec::Registry::list_agents(
-        registry_dir => $config->{registry_dir},
-    );
+    my $agents = _rsa_agents($config);
     my @stale = grep { ($_->{serial_status} // '') eq 'pending' } @$agents;
     Exec::Registry::update_serials_bulk(
         [ map { { hostname => $_->{hostname}, status => 'stale' } } @stale ],
@@ -187,9 +195,7 @@ sub _broadcast ($config, $state) {
     # so a rotated serial lands under the same identity it was paired with -
     # trust and attribution carry over without re-pairing.
     my $dispatcher_id = Exec::Pairing::resolve_dispatcher_id($config);
-    my $agents  = Exec::Registry::list_agents(
-        registry_dir => $config->{registry_dir},
-    );
+    my $agents  = _rsa_agents($config);
     my @pending = grep {
         my $s = $_->{serial_status} // 'unknown';
         $s eq 'pending' || $s eq 'unknown'
@@ -311,7 +317,7 @@ sub retire_previous_serial (%opts) {
         return;
     }
 
-    my $agents  = Exec::Registry::list_agents(registry_dir => $config->{registry_dir});
+    my $agents  = _rsa_agents($config);
     my @current = grep { ($_->{serial_status} // '') eq 'current' } @$agents;
 
     if (@current) {
@@ -397,9 +403,7 @@ sub run_check_loop (%opts) {
         else {
             # No rotation needed - retry any pending agents on each check, and
             # finish a staged rotation that was interrupted.
-            my $agents   = Exec::Registry::list_agents(
-                registry_dir => $config->{registry_dir},
-            );
+            my $agents   = _rsa_agents($config);
             my @pending  = grep { ($_->{serial_status} // '') eq 'pending' } @$agents;
             my $state    = load_state(path => $config->{rotation_file});
             if (@pending || ($state && $state->{staged})) {
@@ -459,7 +463,7 @@ sub _do_rotation (%opts) {
     my $pending = grep {
         my $s = $_->{serial_status} // 'unknown';
         $s eq 'pending' || $s eq 'unknown'
-    } @{ Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) };
+    } @{ _rsa_agents($config) };
 
     my $report = broadcast_serial(config => $config);
 
@@ -569,9 +573,7 @@ sub _stage ($config) {
     # declaring an agent (one offline throughout) stale; a stale agent missed
     # the rotation and must be re-paired. All endpoints (/run, /ping, /result,
     # /capabilities) gate on the map, so a confirmed agent never sees a gap.
-    my $agents = Exec::Registry::list_agents(
-        registry_dir => $config->{registry_dir},
-    );
+    my $agents = _rsa_agents($config);
     # One lock acquisition for the whole fleet, not one per agent.
     Exec::Registry::update_serials_bulk(
         [ map { {
@@ -653,7 +655,7 @@ sub _prev_still_needed ($config) {
     return unless length $prev;
     my $expires = _parse_iso8601($state->{overlap_expires} // '');
     return unless defined $expires && time() <= $expires;
-    my $agents = Exec::Registry::list_agents(registry_dir => $config->{registry_dir});
+    my $agents = _rsa_agents($config);
     return unless grep { ($_->{serial_status} // '') eq 'pending' } @$agents;
     my %p = _paths($config);
     return unless -f $p{prev_key} && (_read_cert_serial($p{prev_crt}) // '') eq $prev;

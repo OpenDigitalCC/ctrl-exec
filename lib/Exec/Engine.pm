@@ -10,6 +10,7 @@ use IO::Select;
 use Exec::CertInfo qw();
 use Exec::Random   qw();
 use Exec::TLS      qw();
+use Exec::CertAlg  qw();
 
 use Exec::Log qw();
 use Exec::DispatcherConfig qw();
@@ -301,9 +302,17 @@ sub ping_all (%opts) {
                 && !$result->{staged}) {
             require Exec::CA;
             my $cert_days = Exec::CA::cert_days($config);
-            if (_renewal_due($result->{expiry}, $cert_days)) {
+            # An agent whose certificate algorithm is not cert_algorithm is due
+            # now (T-154): its next renewal is the key change that moves it.
+            my $target = target_algorithm($config);
+            my $moving = ($result->{cert_algorithm} // Exec::CertAlg::RSA) ne $target;
+            if ($moving || _renewal_due($result->{expiry}, $cert_days)) {
                 my ($rhost, $rport) = parse_host($f->{target}, $port);
                 my $renewed = eval {
+                    # With cert_algorithm = ml-dsa an agent that cannot take an
+                    # ML-DSA certificate is not renewed at all (T-154).
+                    die mldsa_refusal($f->{name}, $result) . "\n"
+                        if $target eq Exec::CertAlg::MLDSA && !$result->{mldsa};
                     _renew_one(
                         host   => $rhost,
                         port   => $rport,
@@ -422,7 +431,7 @@ sub audit_all (%opts) {
 sub _audit_one (%opts) {
     my ($host, $port, $config) = @opts{qw(host port config)};
 
-    my $ua   = _build_ua($config, $opts{name});
+    my $ua   = _build_ua($config, $opts{name}, $host, $port);
     my $resp = eval { $ua->get("https://$host:$port/audit") };
 
     if ($@ || !$resp || !$resp->is_success) {
@@ -735,7 +744,7 @@ sub _dispatch_one (%opts) {
 
     require Time::HiRes;
     my $t0 = Time::HiRes::time();
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $opts{name}, $host, $port);
 
     my %body = (
         script   => $opts{script},
@@ -879,7 +888,7 @@ sub _result_one (%opts) {
 
     require Time::HiRes;
     my $t0 = Time::HiRes::time();
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $opts{name}, $host, $port);
 
     my $resp = eval {
         $ua->get("https://$host:$port/result/$reqid");
@@ -943,7 +952,7 @@ sub _stop_one (%opts) {
 
     require Time::HiRes;
     my $t0 = Time::HiRes::time();
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $opts{name}, $host, $port);
 
     my $resp = eval {
         $ua->post(
@@ -1006,7 +1015,7 @@ sub _ping_one (%opts) {
 
     require Time::HiRes;
     my $t0 = Time::HiRes::time();
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $opts{name}, $host, $port);
 
     my $resp = eval {
         $ua->post(
@@ -1039,6 +1048,11 @@ sub _ping_one (%opts) {
     $result->{reported_hostname} = $decoded->{host}
         if $decoded && defined $decoded->{host} && length $decoded->{host};
     $result->{rtt}  = $rtt;
+    # The certificate algorithm this connection used (T-154), and the agent's
+    # ML-DSA capability as it reports it (absent: an agent before 0.14.28, which
+    # cannot take an ML-DSA certificate).
+    $result->{cert_algorithm} = ($ua->{exec_algorithm} // {})->{use} // Exec::CertAlg::RSA;
+    $result->{mldsa} = ($decoded && $decoded->{mldsa}) ? JSON::true : JSON::false;
     # The RSA key size of the certificate the agent presented (T-162), recorded
     # for the dispatcher doctor; absent for a key that is not RSA.
     my $bits = ($ua->{exec_identity} // {})->{key_bits};
@@ -1064,7 +1078,7 @@ sub _capabilities_one (%opts) {
 
     require Time::HiRes;
     my $t0 = Time::HiRes::time();
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $opts{name}, $host, $port);
 
     my $resp = eval {
         $ua->get("https://$host:$port/capabilities");
@@ -1233,7 +1247,7 @@ sub _rotate_one (%opts) {
     my ($host, $port, $config) = @opts{qw(host port config)};
     require Time::HiRes;
     my $t0 = Time::HiRes::time();
-    my $ua = _build_ua($config, $opts{name});
+    my $ua = _build_ua($config, $opts{name}, $host, $port);
 
     my $payload = encode_json({ serial => $opts{serial}, action => $opts{action} });
     my $resp = eval {
@@ -1265,12 +1279,24 @@ sub _rotate_one (%opts) {
 # (T-109, _identity_verdict): its recorded agent_cn, or $name itself when it is
 # not a registry entry. Every connection to an agent is made with a UA from
 # here, so every one is checked; callers read a refusal with _identity_error.
-sub _build_ua ($config, $name = undef) {
+#
+# Per-agent certificate algorithm (T-154): the dispatcher presents the
+# certificate of the algorithm recorded for the agent (_agent_algorithm), and,
+# unless the agent's CA is pinned, accepts the agent's certificate only from
+# the CA of that algorithm: once an agent is ml-dsa, an RSA certificate for its
+# name is refused even though this dispatcher's RSA CA signed it. $host and
+# $port are where the agent is reached; they are used only while a key change
+# is staged on it.
+sub _build_ua ($config, $name = undef, $host = undef, $port = undef) {
     require LWP::UserAgent;
     require IO::Socket::SSL;
     require Exec::TLS;
 
-    my %ca = (SSL_ca_file => $config->{ca}, SSL_ca => undef);
+    Exec::CertAlg::assert_startable();   # cert_algorithm = ml-dsa without ML-DSA (T-154)
+    my $alg = _agent_algorithm($config, $name, $host, $port);
+    my ($cert, $key) = Exec::CertAlg::dispatcher_pair($config, $alg->{use});
+
+    my %ca = (SSL_ca_file => Exec::CertAlg::verify_ca($config, $alg->{use}), SSL_ca => undef);
     if (defined(my $pem = _pinned_ca($config, $name))) {
         my $x509 = _x509_cached($pem)
             // die "the CA pinned for agent '$name' in the registry is unreadable\n";
@@ -1286,8 +1312,8 @@ sub _build_ua ($config, $name = undef) {
     Exec::TLS::install_lwp_group_header();   # Client-SSL-Group on responses (T-153)
     Exec::TLS::assert_pq_startable();   # tls_require_pq without ML-KEM (T-153)
     IO::Socket::SSL::set_defaults(
-        SSL_cert_file    => $config->{cert},
-        SSL_key_file     => $config->{key},
+        SSL_cert_file    => $cert,
+        SSL_key_file     => $key,
         %ca,
         SSL_verify_mode  => 0x01,
         Exec::TLS::hardening(),
@@ -1305,18 +1331,80 @@ sub _build_ua ($config, $name = undef) {
             SSL_verify_mode => 0x01,
             verify_hostname => 0,   # the CN is checked by the callback below
             (defined $identity
-                ? (SSL_verify_callback => sub ($ok, $store, $certname, $err, $cert, $depth) {
+                ? (SSL_verify_callback => sub ($ok, $store, $certname, $err, $leaf, $depth) {
                        return $ok unless $ok && $depth == 0;
-                       $identity->{key_bits} = Exec::CertInfo::rsa_key_bits($cert);
+                       $identity->{key_bits}  = Exec::CertInfo::rsa_key_bits($leaf);
+                       $identity->{algorithm} = Exec::CertAlg::x509_algorithm($leaf);
                        return _identity_verdict($config, $identity,
-                           Exec::CertInfo::x509_cn($cert));
+                           Exec::CertInfo::x509_cn($leaf));
                    })
                 : ()),
         },
         timeout => _read_timeout($config, $name),
     );
-    $ua->{exec_identity} = $identity;
+    $ua->{exec_identity}  = $identity;
+    $ua->{exec_algorithm} = $alg;
+
+    # The agent has adopted a key change (T-154): it was reached with the staged
+    # algorithm's credentials. It is marked as of that algorithm once a
+    # connection with them has completed and the agent answered (a response
+    # header, which LWP reads only after the handshake, the agent's proof of its
+    # key included), never at signing or at the probe: a renewal that is
+    # delivered but not adopted leaves the record as it was.
+    if (defined $identity && $alg->{use} ne $alg->{recorded}) {
+        $ua->add_handler(response_header => sub ($resp, $u, $h) {
+            return if $alg->{marked}++;
+            return unless ($identity->{algorithm} // '') eq $alg->{use};
+            _mark_algorithm($config, $name, $alg->{use}, $alg->{recorded});
+            return;
+        });
+    }
     return $ua;
+}
+
+# The algorithm to use with agent $name (T-154):
+#   { recorded => 'rsa'|'ml-dsa', staged => alg or undef, use => alg }
+# recorded is the registry's (rsa for a record without one, or no record).
+# While a key change of another algorithm is staged on the agent, the
+# certificate it serves decides which one it has: read with the T-155 probe
+# (verification off, nothing sent), used only to choose the credentials. The
+# handshake that follows verifies against that algorithm's CA as always, so a
+# probe answered by someone else can only make the connection fail.
+sub _agent_algorithm ($config, $name, $host = undef, $port = undef) {
+    my %a = (recorded => Exec::CertAlg::RSA, staged => undef);
+    if (defined $name && length $name) {
+        require Exec::Registry;
+        my $rec = Exec::Registry::valid_agent_name($name)
+            ? eval { Exec::Registry::get_agent(hostname => $name,
+                         registry_dir => $config->{registry_dir}) }
+            : undef;
+        $a{recorded} = Exec::Registry::cert_algorithm($rec);
+        my $st = ref $rec eq 'HASH' ? $rec->{cert_algorithm_staged} : undef;
+        $a{staged} = $st if defined $st && $st =~ /\A(?:rsa|ml-dsa)\z/ && $st ne $a{recorded};
+    }
+    $a{use} = $a{recorded};
+    if (defined $a{staged} && defined $host && defined $port) {
+        my $served = _read_served_cert($host, $port);
+        $a{use} = $a{staged} if $served && ($served->{algorithm} // '') eq $a{staged};
+    }
+    return \%a;
+}
+
+# Record that agent $name presented a certificate of $alg on a completed
+# connection (T-154), and log it once.
+sub _mark_algorithm ($config, $name, $alg, $was) {
+    require Exec::Registry;
+    my $changed = eval { Exec::Registry::set_cert_algorithm(hostname => $name,
+        algorithm => $alg, registry_dir => $config->{registry_dir}) };
+    if ($@) {
+        (my $err = $@) =~ s/\s+\z//;
+        Exec::Log::log_action('WARNING', { ACTION => 'cert-algorithm', AGENT => $name,
+            ALGORITHM => $alg, RESULT => 'not-recorded', ERROR => $err });
+        return;
+    }
+    Exec::Log::log_action('NOTICE', { ACTION => 'cert-algorithm', AGENT => $name,
+        ALGORITHM => $alg, PREVIOUS => $was, RESULT => 'adopted' }) if $changed;
+    return;
 }
 
 # The identity state for a connection to agent $name, which the verify
@@ -1592,7 +1680,9 @@ sub _note_cert_state ($result, $name, $config, $target = undef, $default_port = 
         return unless defined $epoch;
         eval { Exec::Registry::update_cert_state(hostname => $name,
             served => $served, clear_staged => ($result->{staged} ? 0 : 1),
-            key_bits => $result->{cert_key_bits}, registry_dir => $dir) };
+            key_bits => $result->{cert_key_bits},
+            mldsa => ($result->{mldsa} ? 1 : 0), version => $result->{version},
+            registry_dir => $dir) };
         $result->{staged_expiry} = $rec->{staged_expiry}
             if $result->{staged} && defined $rec->{staged_expiry};
         # A staged renewal is adopted within the hour; only an agent with nothing
@@ -1660,9 +1750,75 @@ sub _renewal_due ($expiry_str, $cert_days) {
     return $remaining < $half_life ? 1 : 0;
 }
 
+# The certificate algorithm this dispatcher issues (T-154): cert_algorithm of
+# $config, rsa when unset. A malformed value dies (load_config refuses it
+# first).
+sub target_algorithm ($config) {
+    return Exec::CertAlg::parse_setting(ref $config eq 'HASH' ? $config->{cert_algorithm} : undef);
+}
+
+# The refusal of a renewal (or pairing) of an agent that cannot take an ML-DSA
+# certificate while cert_algorithm = ml-dsa (T-154). $r holds what its ping
+# reported (version).
+sub mldsa_refusal ($name, $r = {}) {
+    my $v = (ref $r eq 'HASH' && defined $r->{version} && !ref $r->{version}) ? $r->{version} : 'unknown';
+    return "renewal refused: agent '$name' cannot take an ML-DSA certificate"
+         . " (cert_algorithm = ml-dsa): it needs OpenSSL 3.5 or later and ctrl-exec-agent"
+         . " 0.14.28 or later; it reports version $v and no ML-DSA capability";
+}
+
+# The agents that keep this dispatcher's fleet from being all ML-DSA (T-154),
+# from the registry (what the last ping or maintain recorded):
+#   [ { agent, cert_algorithm, mldsa (0|1|undef), version, reason } ]
+# Empty when every agent is ml-dsa. Listed whatever the setting, so a fleet can
+# be checked before it is turned on.
+sub mldsa_blockers ($config) {
+    require Exec::Registry;
+    my $agents = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
+    my @out;
+    for my $r (sort { ($a->{hostname} // '') cmp ($b->{hostname} // '') } @$agents) {
+        my $name = $r->{hostname} // next;
+        my $alg  = Exec::Registry::cert_algorithm($r);
+        my $pin  = defined $r->{agent_ca} && length $r->{agent_ca};
+        next if $alg eq Exec::CertAlg::MLDSA && !$pin;
+        my $reason = $pin
+            ? 'keeps a certificate another dispatcher issued (pinned CA); that dispatcher renews it'
+            : !defined $r->{mldsa}
+            ? 'capability not known yet (no ping since 0.14.28); run ced ping or maintain'
+            : !$r->{mldsa}
+            ? 'cannot take an ML-DSA certificate: needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later'
+            : defined $r->{cert_algorithm_staged}
+            ? "a key change to $r->{cert_algorithm_staged} is staged; it is adopted when the agent restarts"
+            : 'can take ML-DSA; moves at its next renewal (ced maintain) once cert_algorithm = ml-dsa';
+        push @out, {
+            agent          => $name,
+            cert_algorithm => $alg,
+            mldsa          => (defined $r->{mldsa} ? ($r->{mldsa} ? 1 : 0) : undef),
+            version        => $r->{agent_version},
+            reason         => $reason,
+        };
+    }
+    return \@out;
+}
+
+# One line for a blocker (maintain, doctor).
+sub mldsa_blocker_line ($b) {
+    return "$b->{agent}: certificate " . $b->{cert_algorithm}
+         . ', ML-DSA capable ' . (!defined $b->{mldsa} ? 'unknown' : $b->{mldsa} ? 'yes' : 'no')
+         . ', version ' . ($b->{version} // 'unknown') . " - $b->{reason}";
+}
+
 # Perform cert renewal for a single agent over the existing mTLS connection.
 # POSTs /renew to get a CSR, signs it, POSTs /renew-complete to deliver.
 # Updates the registry expiry on success. Dies on any failure.
+#
+# Key change (T-154): when the agent's certificate algorithm (the one this
+# connection used) is not cert_algorithm, /renew asks for a new key of
+# cert_algorithm; the CSR must be of it (sign_csr refuses anything else), the
+# CA of that algorithm signs, and /renew-complete delivers that CA and this
+# dispatcher's certificate serial of that algorithm, which the agent stages
+# with its new key until it restarts. The registry marks the agent as of the
+# new algorithm only when it presents the new certificate (_build_ua).
 sub _renew_one (%opts) {
     my $host   = $opts{host};
     my $port   = $opts{port};
@@ -1680,20 +1836,31 @@ sub _renew_one (%opts) {
         STATUS => 'starting',
     });
 
-    my $ua = _build_ua($config, $name);
+    my $ua = _build_ua($config, $name, $host, $port);
+    my $target  = target_algorithm($config);
+    my $current = ($ua->{exec_algorithm} // {})->{use} // Exec::CertAlg::RSA;
+    my $key_change = $target ne $current;
 
     # Request CSR from agent
     my $resp = $ua->post(
         "https://$host:$port/renew",
         'Content-Type' => 'application/json',
-        Content        => encode_json({ reqid => $reqid }),
+        Content        => encode_json({ reqid => $reqid,
+            ($key_change ? (cert_algorithm => $target) : ()) }),
     );
     if (defined(my $iderr = _identity_error($ua))) { die "renew refused: $iderr\n" }
     die "renew request failed: " . $resp->status_line unless $resp->is_success;
 
     my $data = _json_hash($resp->content)
         or die "invalid JSON in renew response";
+    if (($data->{status} // '') eq 'error') {
+        (my $why = $data->{error} // 'no reason given') =~ s/\s+/ /g;
+        die "agent refused the renewal: $why\n";
+    }
     my $csr_pem = $data->{csr} or die "no CSR in renew response";
+    die "renew refused: the agent did not make a new key for the change to "
+        . Exec::CertAlg::label($target) . " (ctrl-exec-agent older than 0.14.28?)\n"
+        if $key_change && !$data->{key_change};
 
     # Sign the CSR, binding the subject CN to the agent's known identity: the
     # CN recorded in its registry entry (T-109), else its registry name (the
@@ -1707,10 +1874,22 @@ sub _renew_one (%opts) {
         ca_dir      => $config->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
         days        => Exec::CA::cert_days($config),
         expected_cn => ($ua->{exec_identity} // {})->{expected} // $name,
+        algorithm   => $target,
     );
     my $ca_pem = Exec::CA::read_ca_cert(
-        ca_dir => $config->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
+        ca_dir    => $config->{ca_dir} // Exec::DispatcherConfig::conf_dir(),
+        algorithm => $target,
     );
+    # The agent trusts this dispatcher, after the change, by the serial of its
+    # certificate of the new algorithm.
+    my %change;
+    if ($key_change) {
+        my ($disp_cert) = Exec::CertAlg::dispatcher_pair($config, $target);
+        my $serial = Exec::CertInfo::serial_from_path($disp_cert) // '';
+        die "cannot read the serial of this dispatcher's " . Exec::CertAlg::label($target)
+            . " certificate $disp_cert\n" unless length $serial;
+        %change = (cert_algorithm => $target, dispatcher_serial => $serial);
+    }
 
     # Deliver new cert
     my $resp2 = $ua->post(
@@ -1720,6 +1899,7 @@ sub _renew_one (%opts) {
             cert  => $cert_pem,
             ca    => $ca_pem,
             reqid => $reqid,
+            %change,
         }),
     );
     if (defined(my $iderr = _identity_error($ua))) { die "renew refused: $iderr\n" }
@@ -1746,6 +1926,7 @@ sub _renew_one (%opts) {
     # next restart (T-151), so record it as staged. The served expiry is recorded
     # from the next ping that sees it.
     Exec::Registry::update_cert_state(hostname => $name, staged => $expiry,
+        ($key_change ? (staged_algorithm => $target) : ()),
         registry_dir => $config->{registry_dir});
 
     Exec::Log::log_action('INFO', {
@@ -1753,6 +1934,7 @@ sub _renew_one (%opts) {
         TARGET => "$host:$port",
         REQID  => $reqid,
         EXPIRY => $expiry,
+        ($key_change ? (KEY_CHANGE => "$current->$target") : ()),
     });
 }
 

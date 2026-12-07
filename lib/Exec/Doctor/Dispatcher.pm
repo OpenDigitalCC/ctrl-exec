@@ -139,11 +139,31 @@ sub checks (%o) {
     }
     push @f, _cert_checks($config);
     push @f, Exec::TLS::findings($config);
+    push @f, _cert_algorithm_checks($config);
     push @f, _auth_checks($config, $path);
     push @f, _api_checks($config, $path);
     push @f, _registry_checks($config);
     push @f, _rotation_checks($config);
     return \@f;
+}
+
+# cert_algorithm (T-154): the setting's own problems (Exec::CertAlg::findings),
+# then, with ml-dsa, one note per agent not on ML-DSA yet, as maintain lists
+# them.
+sub _cert_algorithm_checks ($config) {
+    require Exec::CertAlg;
+    my @f = Exec::CertAlg::findings($config);
+    return @f unless Exec::CertAlg::setting() eq Exec::CertAlg::MLDSA;
+    require Exec::Engine;
+    for my $b (@{ Exec::Engine::mldsa_blockers($config) }) {
+        push @f, Exec::Doctor::note('mldsa-blocker', 'Not on ML-DSA yet: '
+            . Exec::Engine::mldsa_blocker_line($b) . '.',
+            !defined $b->{mldsa} || $b->{mldsa}
+                ? 'sudo ctrl-exec-dispatcher maintain'
+                : "upgrade $b->{agent} to OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later,"
+                  . ' then: sudo ctrl-exec-dispatcher maintain');
+    }
+    return @f;
 }
 
 sub _me () { scalar(getpwuid($>)) // $> }
