@@ -1441,7 +1441,7 @@ This section says which algorithms ctrl-exec relies on, and where. It covers wha
 | --- | --- | --- |
 | Identity keys: CA, dispatcher, agents | RSA-4096 | Every key ctrl-exec generates. From 0.14.27 the dispatcher refuses an agent key under 3072 bits, at pairing and at renewal. |
 | Certificate signatures | RSA with SHA-256 | The dispatcher's CA signs the dispatcher's and every agent's certificate. ctrl-exec has no ECDSA keys and makes no ECDSA signatures. |
-| Key exchange, every TLS connection | X25519MLKEM768 first, then SecP256r1MLKEM768 and SecP384r1MLKEM1024 (post-quantum hybrids), then X25519 (classical) | Set once in `Exec::TLS::hardening` for the agent, dispatcher client, pairing listener and API listener. From 0.14.27 P-256 and P-384 are no longer offered on their own. |
+| Key exchange, every TLS connection | X25519MLKEM768 first, then SecP256r1MLKEM768 and SecP384r1MLKEM1024 (post-quantum hybrids), then X25519 (classical) | Set once in `Exec::TLS::hardening` for the agent, dispatcher client, pairing listener and API listener. From 0.14.27 P-256 and P-384 are no longer offered on their own. A client of the API must offer X25519 or a hybrid group; every current TLS library does. |
 | Traffic encryption | TLS 1.3: AES-256-GCM, ChaCha20-Poly1305, AES-128-GCM. TLS 1.2: ECDHE with AES-GCM only | No RSA key transport, so the RSA keys never encrypt traffic. |
 | Checking the dispatcher at pairing | SHA-256 fingerprint of the CA certificate (`--dispatcher-fingerprint`) | A hash; it does not depend on RSA or elliptic curves. |
 
@@ -1501,7 +1501,7 @@ Elliptic curves weakened
   ctrl-exec has no elliptic-curve keys and makes no ECDSA signatures, so flaws in ECDSA signing do not reach its identity keys.
 
 RSA weakened
-: Recorded traffic is not affected: no connection uses RSA to agree or carry its keys. Identity is affected. Someone able to factor RSA-4096 when they act could derive the CA's private key from its certificate and issue themselves a dispatcher certificate. The public claims concern RSA-2048. ctrl-exec makes only 4096-bit keys, and from 0.14.27 it refuses agent keys under 3072 bits, so a key made by other tools cannot weaken a fleet.
+: Recorded traffic is not affected: no connection uses RSA to agree or carry its keys. Identity is affected. Someone able to factor RSA-4096 when they act could derive the CA's private key from its certificate and issue themselves a dispatcher certificate. The public claims concern RSA-2048. ctrl-exec makes only 4096-bit keys, and from 0.14.27 it refuses agent keys under 3072 bits, so a key made by other tools cannot weaken a fleet. `ctrl-exec-dispatcher doctor` names any agent whose certificate key is under 3072 bits (from the last `ping` or `maintain` that reached it), with the re-pair command.
 
   Until certificates are post-quantum, rely on the controls that do not depend on RSA:
 
