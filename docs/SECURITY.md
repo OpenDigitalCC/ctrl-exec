@@ -1370,9 +1370,10 @@ IP allowlist
 : If `allowed_ips` is set in `agent.conf`, the agent enforces an IP allowlist
   before the rate check and before any request is processed. Any source IP not
   in the list is rejected immediately with the connection closed and an
-  `ACTION=ip-block` syslog entry. The allowlist supports exact IPs and /8,
-  /16, /24 CIDR prefixes. Invalid entries are filtered at load time with a
-  warning; the agent starts normally with the remaining valid entries. When
+  `ACTION=ip-block` syslog entry. The allowlist takes IPv4 addresses and CIDR
+  prefixes. From 0.14.27 any entry the agent cannot parse is a configuration
+  error and the agent does not start (before, invalid entries were dropped with
+  a warning, and a list with no valid entry allowed every address). When
   `allowed_ips` is absent, all source IPs are permitted.
 
 TLS version and cipher restriction
@@ -1386,8 +1387,9 @@ TLS version and cipher restriction
 
 Key-exchange groups
 : The same `Exec::TLS::hardening` sets the key-exchange group list: X25519MLKEM768
-  first, then the other ML-KEM hybrids, then X25519, P-256 and P-384. See
-  [Post-quantum key exchange](#post-quantum-key-exchange).
+  first, then the other ML-KEM hybrids, then classical X25519 (P-256 and P-384 on
+  their own are not offered from 0.14.27). See
+  [Cryptography and quantum readiness](#cryptography-and-quantum-readiness).
 
 Request body size limit
 : The agent and the API limit incoming request bodies to 1 MiB plus
@@ -1429,44 +1431,89 @@ Argument validation scope
   proposed in R-010 would not be constrained.
 
 
-## Post-quantum key exchange
+## Cryptography and quantum readiness
 
-A connection recorded today can be decrypted later by a quantum computer when its
-key exchange is classical (X25519, P-256). ctrl-exec therefore offers the hybrid
-group X25519MLKEM768 (X25519 plus ML-KEM-768, FIPS 203) first on every TLS
-connection: the dispatcher's client, the agent's server, the pairing listener and
-the API listener. The exchange stays secure if either half holds, so classical
-security is kept if ML-KEM were broken. This protects the recorded traffic (run
-arguments and output, input, pairing material); it does not change the
-certificates.
+This section says which algorithms ctrl-exec relies on, and where. It covers what a large quantum computer, or a classical break of RSA or of elliptic curves, would expose, and what to set today to limit that.
+
+### What is used where
+
+| Purpose | Algorithm | Notes |
+| --- | --- | --- |
+| Identity keys: CA, dispatcher, agents | RSA-4096 | Every key ctrl-exec generates. From 0.14.27 the dispatcher refuses an agent key under 3072 bits, at pairing and at renewal. |
+| Certificate signatures | RSA with SHA-256 | The dispatcher's CA signs the dispatcher's and every agent's certificate. ctrl-exec has no ECDSA keys and makes no ECDSA signatures. |
+| Key exchange, every TLS connection | X25519MLKEM768 first, then SecP256r1MLKEM768 and SecP384r1MLKEM1024 (post-quantum hybrids), then X25519 (classical) | Set once in `Exec::TLS::hardening` for the agent, dispatcher client, pairing listener and API listener. From 0.14.27 P-256 and P-384 are no longer offered on their own. |
+| Traffic encryption | TLS 1.3: AES-256-GCM, ChaCha20-Poly1305, AES-128-GCM. TLS 1.2: ECDHE with AES-GCM only | No RSA key transport, so the RSA keys never encrypt traffic. |
+| Checking the dispatcher at pairing | SHA-256 fingerprint of the CA certificate (`--dispatcher-fingerprint`) | A hash; it does not depend on RSA or elliptic curves. |
+
+### Two different risks
+
+Recorded traffic (confidentiality)
+: An attacker who records connections today and later breaks their key exchange can read what was sent: run arguments, output, input, pairing material. This depends only on the key exchange. The post-quantum hybrid groups protect against it now, so the risk is limited to connections that fall back to a classical group.
+
+Impersonation (authentication)
+: An attacker who can forge or steal a certificate can talk to an agent as the dispatcher, or to the dispatcher as an agent. This depends on the RSA signatures and keys. A recording does not help: the forgery has to work at the time of the connection, against RSA-4096. ctrl-exec's certificates are not yet post-quantum. The network controls below limit this risk until they are.
+
+### Post-quantum key exchange
+
+ctrl-exec offers the hybrid group X25519MLKEM768 first on every TLS connection. The group is X25519 plus ML-KEM-768 (FIPS 203). A hybrid stays secure while either half holds:
+
+- if elliptic curves are broken, by a quantum computer or otherwise, ML-KEM still protects the connection;
+- if ML-KEM is weakened (lattice cryptanalysis is an active field), X25519 still protects it.
+
+This is why ctrl-exec uses hybrids rather than ML-KEM alone.
 
 Baseline
-: OpenSSL 3.5 or later on both ends. An end with an older OpenSSL (for example
-  Debian 12, or OpenWrt 24.10) has no ML-KEM: it is detected once at start, the
-  group list falls back to the classical groups, nothing fails to start, and the
-  connection is classical.
+: OpenSSL 3.5 or later on both ends. Debian 13 has it; Debian 12 (OpenSSL 3.0) and OpenWrt 24.10 do not. On a host without ML-KEM nothing fails: this is detected once at start, the group list falls back to classical X25519, and that host's connections are classical. `ctrl-exec-agent self-check` says which case a host is in.
 
 Seeing it
-: `ced ping` shows the negotiated group in its `KEX` column and in `--json`
-  (`kex`, `kex_pq`); the agent and dispatcher log lines for `ping` and `run`
-  carry `KEX=`; `ctrl-exec-agent self-check`, `ctrl-exec-agent doctor` and
-  `ctrl-exec-dispatcher doctor` say whether this host's OpenSSL has ML-KEM and
-  whether `tls_require_pq` is on (`doctor --json` has a `tls` object). The group
-  is read with `SSL_ctrl(SSL_CTRL_GET_NEGOTIATED_GROUP)` through Net::SSLeay's
-  `ctrl`; where it cannot be read the value is `unknown`.
+: `ced ping` shows the negotiated group in its `KEX` column, for example `X25519MLKEM768 (pq)` or `X25519 (classical)`, and in `--json` as `kex` and `kex_pq`. The agent and dispatcher log lines for `ping` and `run` carry `KEX=`. `ctrl-exec-agent self-check`, `ctrl-exec-agent doctor` and `ctrl-exec-dispatcher doctor` report two things: whether this host's OpenSSL has ML-KEM, and whether `tls_require_pq` is on. `doctor --json` has a `tls` object. Where the group cannot be read, the value is `unknown`.
 
 `tls_require_pq = yes` (`agent.conf`, `ctrl-exec.conf`; default off)
-: That end offers and accepts only the post-quantum hybrid groups and TLS 1.3, so a
-  peer below the baseline cannot connect: a classical-only or TLS 1.2 peer is
-  refused in the handshake. If this host's OpenSSL lacks ML-KEM the daemon refuses
-  to start with an error naming the setting and the OpenSSL version, rather than
-  run without the guarantee, and `doctor` reports a problem. Turn it on once every
-  peer has OpenSSL 3.5 or later; the dispatcher's flag governs what it offers to
-  agents and the agent's flag what it accepts, so set both for a fleet.
+: That end offers and accepts only the post-quantum hybrid groups and TLS 1.3. A classical-only or TLS 1.2 peer is refused in the handshake. If this host's OpenSSL lacks ML-KEM, the daemon refuses to start with an error naming the setting and the OpenSSL version rather than run without the guarantee, and `doctor` reports a problem. The dispatcher's setting governs what it offers to agents, and an agent's setting what it accepts, so set both for a fleet.
 
-Certificates
-: The certificates and signatures are still RSA/ECDSA. Post-quantum signatures are
-  a separate piece of work (T-154); this section covers the key exchange only.
+### Turning on `tls_require_pq` for a fleet
+
+1. Run `ced ping` against every agent. Every `KEX` value must end `(pq)`. A `(classical)` agent has an OpenSSL older than 3.5: upgrade it first, or leave the setting off.
+2. On each agent, add `tls_require_pq = yes` to `agent.conf`, above the first `[section]` header. Every key after a `[profile NAME]` header belongs to that profile. Before 0.14.27 a top-level key placed there was ignored without a word. From 0.14.27 the agent refuses to start and names the line.
+3. Restart the agent. `ctrl-exec-agent self-check` must print `tls_require_pq on`. If it prints `off`, the setting was not read.
+4. Set `tls_require_pq = yes` in `ctrl-exec.conf` on the dispatcher and restart it. `ctrl-exec-dispatcher doctor` reports the setting.
+5. Check: `ced ping` still answers with `(pq)` on every agent. A classical handshake to an agent is refused:
+
+   ```
+   openssl s_client -connect <agent>:7443 -groups X25519 </dev/null
+   ```
+
+   It must fail with a handshake failure alert.
+
+To undo, set the value to `no` (or remove the line) and restart.
+
+### If RSA or elliptic curves are weakened
+
+Claims that RSA-2048 or 256-bit elliptic curves have been broken appear from time to time; treat them seriously and check them against the advisories of your national cyber-security agency. What each would mean for ctrl-exec, and what limits it, follows.
+
+Elliptic curves weakened
+: Connections using a hybrid group keep their confidentiality through ML-KEM. Classical connections are exposed, including recordings made before the break. These are connections where either end is below OpenSSL 3.5, or where `tls_require_pq` is off and a peer offers no hybrid. To limit this:
+
+  - Turn on `tls_require_pq` wherever every peer can meet it.
+  - Find the remaining classical links with the `KEX` column of `ced ping`.
+  - Treat anything sent over a classical link as readable by whoever recorded it. Do not pass secrets as run arguments or input to an agent on such a link; keep them on the agent instead.
+
+  ctrl-exec has no elliptic-curve keys and makes no ECDSA signatures, so flaws in ECDSA signing do not reach its identity keys.
+
+RSA weakened
+: Recorded traffic is not affected: no connection uses RSA to agree or carry its keys. Identity is affected. Someone able to factor RSA-4096 when they act could derive the CA's private key from its certificate and issue themselves a dispatcher certificate. The public claims concern RSA-2048. ctrl-exec makes only 4096-bit keys, and from 0.14.27 it refuses agent keys under 3072 bits, so a key made by other tools cannot weaken a fleet.
+
+  Until certificates are post-quantum, rely on the controls that do not depend on RSA:
+
+  - Set `allowed_ips` on every agent to the dispatcher's addresses, so that only they can open a connection; a forged certificate is useless from an address the agent refuses. Add `bind` to the management interface's address and a host or network firewall rule for port 7443. Spoofing a source address needs a position on the network path. From 0.14.27 an `allowed_ips` entry the agent cannot parse stops it starting, rather than leaving the agent open to every address.
+  - Open the pairing listener only while pairing (`ced pairing-mode`).
+  - Keep each agent's allowlist and auth hooks narrow. They limit what any dispatcher, real or forged, can run. Keep `run_as root` profiles to the scripts that need them.
+  - Protect the CA key. See [CA Key Protection](#ca-key-protection) and, if in doubt, [CA Compromise Recovery](SECURITY-OPERATIONS.md#ca-compromise-recovery).
+  - Watch the agents' logs for runs from unexpected peers or at unexpected times.
+
+### Not covered yet
+
+Certificates and signatures are RSA. Post-quantum certificates (ML-DSA, FIPS 204) are planned. They will be issued beside RSA, per agent, once an agent's platform supports them, with a setting that requires them across a fleet. They need OpenSSL 3.5 on every end, and OpenWrt 24.10 does not have it yet. Until then, authentication rests on RSA-4096 and on the network controls above.
 
 ## API Deployment Guidance
 
