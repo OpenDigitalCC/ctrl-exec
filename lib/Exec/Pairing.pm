@@ -11,6 +11,7 @@ use JSON        qw(encode_json decode_json);
 use POSIX       qw(strftime);
 use Carp        qw(croak);
 use Exec::CertInfo qw();
+use Exec::CertAlg  qw();
 use Exec::Digest   qw();
 use Exec::FileUtil qw(slurp);
 use Exec::Random   qw();
@@ -133,6 +134,28 @@ sub run_pairing_mode (%opts) {
     # Queue directory; overridable so the listener can be exercised in tests
     # without writing under /var/lib.
     my $pairing_dir = $opts{pairing_dir} // $PAIRING_DIR;
+    # The certificate algorithm this dispatcher issues (T-154). With ml-dsa the
+    # listener also holds the ML-DSA dispatcher certificate (chained to the
+    # ML-DSA CA): OpenSSL presents it to an agent whose OpenSSL offers ML-DSA,
+    # and the RSA one to an older agent, which then hears why it is refused.
+    require Exec::CertAlg;
+    my $cert_alg = Exec::CertAlg::parse_setting($opts{cert_algorithm});
+    my ($ml_cert, $ml_key) = ($opts{mldsa_cert} // Exec::CertAlg::mldsa_path($cert),
+                              $opts{mldsa_key}  // Exec::CertAlg::mldsa_path($key));
+    my (undef, $ml_ca) = Exec::CertAlg::ca_files($ca_dir, Exec::CertAlg::MLDSA);
+    my $ml_chain;
+    if ($cert_alg eq Exec::CertAlg::MLDSA) {
+        Exec::CertAlg::assert_startable();
+        for ($ml_cert, $ml_key, $ml_ca) {
+            die "Cannot start pairing with cert_algorithm = ml-dsa: $_ does not exist"
+              . " (sudo ctrl-exec-dispatcher maintain creates it)\n" unless -f $_;
+        }
+        $ml_chain = File::Temp->new(SUFFIX => '.crt', TMPDIR => 1, UNLINK => 1);
+        print $ml_chain slurp($ml_cert), "\n", slurp($ml_ca);
+        close $ml_chain;
+    }
+    my %own_cas = map { my $f = Exec::CertInfo::fingerprint_from_path($_); defined $f ? ($f => 1) : () }
+        "$ca_dir/ca.crt", $ml_ca;
 
     make_path($pairing_dir) unless -d $pairing_dir;
 
@@ -162,8 +185,9 @@ sub run_pairing_mode (%opts) {
         SSL_cert_file   => $cert,
         SSL_key_file    => $key,
         SSL_verify_mode => IO::Socket::SSL::SSL_VERIFY_NONE(),
-        ($ca->{ok} ? (SSL_create_ctx_callback => sub ($ctx) {
-            _add_chain_cert($ctx, $ca->{ca_file});
+        (($ca->{ok} || $ml_chain) ? (SSL_create_ctx_callback => sub ($ctx) {
+            _add_chain_cert($ctx, $ca->{ca_file}) if $ca->{ok};
+            _add_mldsa_cert($ctx, $ml_chain->filename, $ml_key) if $ml_chain;
         }) : ()),
         Exec::TLS::hardening(),
     ) or die _bind_failure($bind, $port);
@@ -195,7 +219,12 @@ sub run_pairing_mode (%opts) {
     else {
         print "Pairing mode active on $where$auto. Ctrl-C to stop.\n";
     }
-    print "$_\n" for verified_pairing_lines($ca, $port, $bind);
+    # With cert_algorithm = ml-dsa an agent that can pair here sees the ML-DSA
+    # chain, so the fingerprint to pin is the ML-DSA CA's (T-154).
+    my $banner_ca = $ml_chain
+        ? ca_fingerprint(ca_dir => $ca_dir, cert => $ml_cert, algorithm => Exec::CertAlg::MLDSA)
+        : $ca;
+    print "$_\n" for verified_pairing_lines($banner_ca, $port, $bind);
     if ($interactive) {
         print "Waiting for pairing requests...\n";
     }
@@ -258,7 +287,12 @@ sub run_pairing_mode (%opts) {
                 }
                 if ($pid == 0) {
                     $server->close;
-                    _handle_pair_request($conn, $peer_ip, $log_fn, $max_queue, $pairing_dir, $cert_fpr);
+                    # The v2 code binds to the certificate presented on THIS
+                    # connection: with cert_algorithm = ml-dsa that is the RSA
+                    # or the ML-DSA one (T-154).
+                    my $served_fpr = _served_cert_fpr($conn) // $cert_fpr;
+                    _handle_pair_request($conn, $peer_ip, $log_fn, $max_queue, $pairing_dir, $served_fpr,
+                        { cert_algorithm => $cert_alg, own_cas => \%own_cas });
                     $conn->close;
                     exit 0;
                 }
@@ -303,7 +337,7 @@ sub run_pairing_mode (%opts) {
                     _interactive_prompt($log_fn);
                 }
                 elsif ($line =~ /^a(\d+)$/) {
-                    _interactive_approve($1, $log_fn, $dispatcher_id, $cert, $cert_days);
+                    _interactive_approve($1, $log_fn, $dispatcher_id, $cert, $cert_days, $cert_alg);
                 }
                 elsif ($line =~ /^d(\d+)$/) {
                     _interactive_deny($1, $log_fn);
@@ -312,7 +346,7 @@ sub run_pairing_mode (%opts) {
                     # Shorthand approve when only one request pending
                     my $reqs = list_requests();
                     if (@$reqs == 1) {
-                        _do_approve($reqs->[0]{id}, $log_fn, $dispatcher_id, $cert, $cert_days);
+                        _do_approve($reqs->[0]{id}, $log_fn, $dispatcher_id, $cert, $cert_days, $cert_alg);
                     }
                     elsif (@$reqs == 0) {
                         print "No pending requests.\n";
@@ -366,9 +400,14 @@ sub run_pairing_mode (%opts) {
 # the fingerprint is not offered.
 # Returns { ok => 1, fpr => '<64 hex>', ca_file => $path }
 #      or { ok => 0, error => '...' }
+#
+# algorithm => 'ml-dsa' (T-154): the ML-DSA CA, which issues the certificate the
+# listener presents to an agent of 0.14.28 or later with OpenSSL 3.5 (cert
+# must then be the ML-DSA dispatcher certificate).
 sub ca_fingerprint (%opts) {
     my $ca_dir  = $opts{ca_dir} // Exec::DispatcherConfig::conf_dir();
-    my $ca_file = "$ca_dir/ca.crt";
+    require Exec::CertAlg;
+    my $ca_file = (Exec::CertAlg::ca_files($ca_dir, $opts{algorithm} // Exec::CertAlg::RSA))[1];
     return { ok => 0, error => "no CA certificate at $ca_file" } unless -f $ca_file;
     my $fpr = Exec::CertInfo::fingerprint_from_path($ca_file)
         // return { ok => 0, error => "cannot read the CA certificate $ca_file" };
@@ -422,6 +461,31 @@ sub verified_pairing_lines ($ca, $port = 7444, $bind = undef) {
         'On the agent (verified pairing; use it on any untrusted network):',
         '    ' . agent_pairing_command($ca->{fpr}, $port, scalar(_reach_host($bind))),
     );
+}
+
+# Add the ML-DSA dispatcher certificate to a listener's context beside the RSA
+# one (T-154): $chain_file holds it followed by the ML-DSA CA certificate, sent
+# as its chain (verified pairing). OpenSSL keeps one certificate per key type
+# and presents the one the client's signature algorithms allow, ML-DSA first.
+sub _add_mldsa_cert ($ctx, $chain_file, $key_file) {
+    require Net::SSLeay;
+    Net::SSLeay::CTX_use_certificate_chain_file($ctx, $chain_file)
+        or die "Cannot load the ML-DSA dispatcher certificate for pairing\n";
+    Net::SSLeay::CTX_use_PrivateKey_file($ctx, $key_file, Net::SSLeay::FILETYPE_PEM())
+        or die "Cannot load the ML-DSA dispatcher key '$key_file' for pairing\n";
+}
+
+# The SHA-256 fingerprint (64 lowercase hex) of the certificate this side
+# presented on a TLS connection, or undef.
+sub _served_cert_fpr ($conn) {
+    my $fpr = eval {
+        my $ssl  = $conn->_get_ssl_object or return;
+        my $x509 = Net::SSLeay::get_certificate($ssl) or return;   # owned by the SSL
+        my $f = Net::SSLeay::X509_get_fingerprint($x509, 'sha256') // return;
+        $f =~ s/://g;
+        lc $f;
+    };
+    return (defined $fpr && $fpr =~ /\A[0-9a-f]{64}\z/) ? $fpr : undef;
 }
 
 # Add the CA certificate in $ca_file to the chain a TLS context sends after its
@@ -503,6 +567,11 @@ sub approve_request (%opts) {
     # mismatch", which the empty-serial warning below flags at approve time.
     my $dispatcher_cert = $opts{dispatcher_cert}
         or croak "dispatcher_cert required (the served cert path, ctrl-exec.conf 'cert')";
+    # The algorithm this dispatcher issues now (T-154): the CA of that algorithm
+    # signs, its certificate is delivered alone, and the serial the agent is told
+    # to trust is that of this dispatcher's certificate of that algorithm.
+    require Exec::CertAlg;
+    my $cert_alg = Exec::CertAlg::parse_setting($opts{cert_algorithm});
 
     my $req_file = "$pairing_dir/$reqid.json";
     -f $req_file or croak "No pending request '$reqid'";
@@ -553,10 +622,30 @@ sub approve_request (%opts) {
     # agent is an ordinary agent of this dispatcher, which renews it as before.
     my $keep = defined $req->{agent_cert} && length $req->{agent_cert};
     my ($cert_pem, $pin_ca);
+    # The setting may have changed since the request was queued: check again.
+    my %own_cas = map { my $f = Exec::CertInfo::fingerprint_from_path(
+                            (Exec::CertAlg::ca_files($ca_dir, $_))[1]); defined $f ? ($f => $_) : () }
+        Exec::CertAlg::RSA, Exec::CertAlg::MLDSA;
+    my $why_alg = alg_refusal($req, ($keep ? { ca_fpr => $req->{agent_ca_fpr} } : undef),
+        $cert_alg, \%own_cas);
+    if ($why_alg) {
+        # Denied with the reason, so the agent waiting on it hears why and its
+        # connection ends now rather than at the request's timeout.
+        _write_file("$pairing_dir/$reqid.denied", encode_json({
+            status => 'denied', reason => $why_alg->{reason} }));
+        unlink "$pairing_dir/$reqid.json";
+        $log_fn->({ ACTION => 'pair-approve-refused', REQID => $reqid, REASON => $why_alg->{code},
+            CERT_ALGORITHM => $cert_alg, AGENT => $req->{hostname} // '?' });
+        croak "$why_alg->{reason}\n";
+    }
+    # The algorithm recorded for the agent: of the CA it is verified against
+    # when it is one of ours, else (a pinned CA) of what it is sent now.
+    my $agent_alg = $cert_alg;
     if ($keep) {
         $cert_pem = $req->{agent_cert};
-        my $own = Exec::CertInfo::fingerprint_from_path("$ca_dir/ca.crt") // '';
-        $pin_ca = ($req->{agent_ca_fpr} // '') ne $own;
+        my $by = $own_cas{ $req->{agent_ca_fpr} // '' };
+        $pin_ca = !defined $by;
+        $agent_alg = $by if defined $by;
     }
     else {
         # Serialise concurrent signing through an exclusive lock on ca.serial.
@@ -568,21 +657,24 @@ sub approve_request (%opts) {
             or croak "Cannot lock serial file: $!";
 
         $cert_pem = Exec::CA::sign_csr(
-            csr_pem => $req->{csr},
-            ca_dir  => $ca_dir,
-            days    => $cert_days,
+            csr_pem   => $req->{csr},
+            ca_dir    => $ca_dir,
+            days      => $cert_days,
+            algorithm => $cert_alg,
         );
 
         flock $serial_lock, LOCK_UN;
         close $serial_lock;
     }
-    my $ca_pem = Exec::CA::read_ca_cert(ca_dir => $ca_dir);
+    my $ca_pem = Exec::CA::read_ca_cert(ca_dir => $ca_dir, algorithm => $cert_alg);
 
     # Read the dispatcher cert serial so the agent can store it and use it
     # to restrict /capabilities to the genuine ctrl-exec only. Cached by
     # path+mtime so a run of interactive approvals does not re-fork openssl each
     # time (the cert only changes on rotation, which changes the file's mtime).
-    my $disp_cert   = $dispatcher_cert;
+    my $disp_cert   = $cert_alg eq Exec::CertAlg::MLDSA
+                    ? ($opts{mldsa_cert} // Exec::CertAlg::mldsa_path($dispatcher_cert))
+                    : $dispatcher_cert;
     my $disp_serial = _cached_disp_serial($disp_cert);
     # An empty serial means the agent is paired but trusts no serial for this
     # dispatcher, so it rejects every subsequent request as a "serial mismatch".
@@ -638,9 +730,12 @@ sub approve_request (%opts) {
                     agent_ca_fpr => $req->{agent_ca_fpr}) : ()),
         (defined $agent_cn && Exec::Registry::valid_agent_cn($agent_cn)
             ? (agent_cn => $agent_cn, agent_cn_source => 'pairing') : ()),
+        cert_algorithm    => $agent_alg,
+        mldsa             => ($req->{mldsa} ? 1 : 0),
     );
 
     $log_fn->({ ACTION => 'pair-approve', AGENT => $req->{hostname}, REQID => $reqid,
+        CERT_ALGORITHM => $agent_alg,
         ($keep ? (CERT_MODE => 'keep', AGENT_CA => $req->{agent_ca_fpr} // '',
                   PINNED => ($pin_ca ? 1 : 0)) : ()) });
 
@@ -905,14 +1000,14 @@ sub _print_queue ($reqs) {
 }
 
 # Approve the Nth request in the current queue (1-based index).
-sub _interactive_approve ($n, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days = undef) {
+sub _interactive_approve ($n, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days = undef, $cert_alg = undef) {
     my $reqs = list_requests();
     my $r    = $reqs->[$n - 1];
     unless ($r) {
         print "No request at position $n.\n";
         return;
     }
-    _do_approve($r->{id}, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days);
+    _do_approve($r->{id}, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days, $cert_alg);
 }
 
 # Deny the Nth request in the current queue (1-based index).
@@ -927,13 +1022,14 @@ sub _interactive_deny ($n, $log_fn) {
 }
 
 # Approve a request by reqid, with error handling for interactive context.
-sub _do_approve ($reqid, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days = undef) {
+sub _do_approve ($reqid, $log_fn, $dispatcher_id, $dispatcher_cert, $cert_days = undef, $cert_alg = undef) {
     eval {
         approve_request(
             reqid           => $reqid,
             dispatcher_id   => $dispatcher_id,
             dispatcher_cert => $dispatcher_cert,
             cert_days       => $cert_days,
+            cert_algorithm  => $cert_alg,
             log_fn          => $log_fn,
         );
     };
@@ -965,9 +1061,15 @@ sub _do_deny ($reqid, $log_fn) {
 
 # $cert_fpr is the SHA-256 fingerprint of the certificate the pairing listener
 # presents (run_pairing_mode); the v2 code binds to it.
-sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing_dir = undef, $cert_fpr = undef) {
+#
+# $alg (T-154): { cert_algorithm => 'rsa'|'ml-dsa', own_cas => { fpr => 1 } },
+# the algorithm this dispatcher issues and the fingerprints of its own CAs.
+sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing_dir = undef, $cert_fpr = undef, $alg = undef) {
     $max_queue  //= 10;
     $pairing_dir //= $PAIRING_DIR;
+    $alg //= {};
+    require Exec::CertAlg;
+    my $want = $alg->{cert_algorithm} // Exec::CertAlg::RSA;
 
     # Read raw HTTP request
     my $raw = '';
@@ -1044,6 +1146,16 @@ sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing
         }
     }
 
+    # The certificate algorithm (T-154), checked before the request is queued so
+    # the agent hears at once why it cannot pair here.
+    my $why_alg = alg_refusal($data, $kept, $want, $alg->{own_cas});
+    if (defined $why_alg) {
+        _send_raw($conn, encode_json({ status => 'error', reason => $why_alg->{reason} }));
+        $log_fn->({ ACTION => 'pair-reject', IP => $peer_ip, AGENT => $data->{hostname},
+            REASON => $why_alg->{code}, CERT_ALGORITHM => $want });
+        return;
+    }
+
     # Code version: the agent states the one it computed. None means an agent
     # older than 0.13, which computes v1. Anything else is refused rather than
     # shown as a code the agent does not display.
@@ -1113,6 +1225,7 @@ sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing
         code_version => $code_version,
         reverse_dns       => ($rev ? $rev->{ptr} : ''),
         reverse_confirmed => ($rev && $rev->{confirmed} ? 1 : 0),
+        mldsa             => ($data->{mldsa} ? 1 : 0),
         ($kept ? (
             agent_cert       => $data->{agent_cert},
             agent_ca         => $data->{agent_ca},
@@ -1138,7 +1251,8 @@ sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing
     # dispatcher will keep it rather than sign the CSR; an agent that gets no
     # such confirmation (a dispatcher before 0.14) withdraws.
     _send_raw($conn, encode_json({ status => 'pending', reqid => $reqid,
-        code_version => $code_version, ($kept ? (cert_mode => 'keep') : ()) }));
+        code_version => $code_version, ($kept ? (cert_mode => 'keep') : ()),
+        cert_algorithm => $want }));
 
     # Poll for approval or denial (max 10 minutes)
     my $resp_approved = "$pairing_dir/$reqid.approved";
@@ -1165,6 +1279,34 @@ sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing
     # Timeout
     _send_raw($conn, encode_json({ status => 'denied', reason => 'approval timeout' }));
     unlink "$pairing_dir/$reqid.json";
+}
+
+# Why a pairing request cannot be served with cert_algorithm $want (T-154):
+# { code, reason } or undef. $data is the request, $kept the keep-certificate
+# check (or undef), $own the fingerprints of this dispatcher's CAs.
+#   ml-dsa: a new key must be ML-DSA-65 (an agent before 0.14.28, or with an
+#           OpenSSL before 3.5, sends RSA); a kept certificate needs an agent
+#           that can check this dispatcher's ML-DSA certificate, and must not be
+#           one this dispatcher's RSA CA issued (that agent moves at renewal).
+#   rsa:    a new key must not be ML-DSA.
+sub alg_refusal ($data, $kept, $want, $own = {}) {
+    require Exec::CA;
+    if ($kept) {
+        return unless $want eq Exec::CertAlg::MLDSA;
+        return { code => 'no-mldsa', reason => 'this dispatcher requires ML-DSA (cert_algorithm ='
+            . ' ml-dsa) and this agent cannot check an ML-DSA certificate: it needs OpenSSL 3.5 or'
+            . ' later and ctrl-exec-agent 0.14.28 or later' } unless $data->{mldsa};
+        my $rsa_own = Exec::CertAlg::pem_algorithm($data->{agent_cert}) eq Exec::CertAlg::RSA
+            && $own->{ $kept->{ca_fpr} // '' };
+        return { code => 'kept-rsa-own', reason => "this agent's certificate is an RSA one this"
+            . ' dispatcher issued; it moves to ML-DSA at its next renewal (ctrl-exec-dispatcher'
+            . ' maintain), or pair it again with --rekey' } if $rsa_own;
+        return;
+    }
+    my $have = Exec::CA::csr_algorithm($data->{csr});
+    return if $have eq $want || ($want eq Exec::CertAlg::RSA && $have ne Exec::CertAlg::MLDSA);
+    return { code => ($want eq Exec::CertAlg::MLDSA ? 'csr-not-mldsa' : 'csr-mldsa'),
+             reason => 'pairing refused: ' . Exec::CA::algorithm_refusal($have, $want) };
 }
 
 sub _send_raw ($conn, $body) {
