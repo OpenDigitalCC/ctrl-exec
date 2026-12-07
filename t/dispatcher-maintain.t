@@ -122,7 +122,8 @@ my %QUIET = (renewed => [], renew_failed => [], rotate => { rotated => 0 },
 # The T-154 blocker entries of registered RSA agents never pinged by 0.14.28.
 sub unknown_blockers {
     return [ map { { agent => $_, cert_algorithm => 'rsa', mldsa => undef, version => undef,
-        reason => 'capability not known yet (no ping since 0.14.28); run ced ping or maintain' } } @_ ];
+        reason => 'capability not known yet (no ping since 0.14.28); run ced ping or maintain',
+        fix => 'sudo ctrl-exec-dispatcher maintain' } } @_ ];
 }
 
 sub run_maintain {

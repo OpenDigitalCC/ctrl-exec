@@ -54,6 +54,8 @@ _ctrl_exec_dispatcher() {
             COMPREPLY=($(compgen -f -- "$cur")); return 0 ;;
         --lookup-by)
             COMPREPLY=($(compgen -W "ip hostname" -- "$cur")); return 0 ;;
+        --algorithm)
+            COMPREPLY=($(compgen -W "rsa ml-dsa" -- "$cur")); return 0 ;;
         --port|--bind|--username|--token|--agent-port|--read-timeout|--agent-cn|--ip|--rename|--tags|--timeout|--input-field)
             return 0 ;;
     esac
@@ -68,7 +70,7 @@ _ctrl_exec_dispatcher() {
             ((i++)); continue
         fi
         case $w in
-            --config|--port|--bind|--username|--token|--lookup-by|--agent-port|--read-timeout|--agent-cn|--ip|--rename|--tags|--timeout|--input-file|--input-field|--input-json)
+            --config|--port|--bind|--username|--token|--lookup-by|--algorithm|--agent-port|--read-timeout|--agent-cn|--ip|--rename|--tags|--timeout|--input-file|--input-field|--input-json)
                 # a value follows unless it was given as --opt=value
                 [[ ${COMP_WORDS[i+1]} == = ]] || ((i++))
                 continue ;;
@@ -99,6 +101,7 @@ _ctrl_exec_dispatcher() {
         edit-agent)   mode_opts="--rename --ip --agent-port --lookup-by --read-timeout --agent-cn" ;;
         list-agents)  mode_opts="--tags" ;;
         doctor)       mode_opts="--fix --brief" ;;
+        rotate-cert)  mode_opts="--algorithm" ;;
     esac
 
     if [[ $cur == -* ]]; then

@@ -182,7 +182,10 @@ sub ca_dir ($config) {
 # counterparts.
 sub dispatcher_pair ($config, $alg = RSA) {
     return ($config->{cert}, $config->{key}) if $alg eq RSA;
-    return (mldsa_path($config->{cert}), mldsa_path($config->{key})) if $alg eq MLDSA;
+    # mldsa_cert/mldsa_key: set by Exec::Rotation for its ML-DSA rotation (the
+    # previous pair, which agents still trust, authenticates a broadcast).
+    return ($config->{mldsa_cert} // mldsa_path($config->{cert}),
+            $config->{mldsa_key}  // mldsa_path($config->{key})) if $alg eq MLDSA;
     die "unknown certificate algorithm '$alg'\n";
 }
 
@@ -332,11 +335,14 @@ sub status_text ($st) {
 
 # Dispatcher doctor findings: a problem when the setting is ml-dsa and this
 # OpenSSL cannot meet it, or when its files are missing; the ML-DSA
-# dispatcher certificate's expiry (it has no rotation yet).
+# dispatcher certificate close to expiry, which means its rotation (by
+# maintain, cert_renewal_days before expiry, as the RSA one) is failing.
 sub findings ($config) {
     require Exec::Doctor;
     my $st = status($config);
-    return () unless $st->{setting} eq MLDSA;
+    # Back on rsa with agents still on ML-DSA: its certificate is still rotated
+    # for them, so its expiry is still checked.
+    return _mldsa_expiry($config) unless $st->{setting} eq MLDSA;
     unless ($st->{mldsa_capable}) {
         return Exec::Doctor::problem('cert-algorithm',
             "cert_algorithm = ml-dsa but this host's $st->{openssl} cannot make or check"
@@ -348,21 +354,31 @@ sub findings ($config) {
     return Exec::Doctor::problem('mldsa-files',
         'cert_algorithm = ml-dsa but these files do not exist yet: ' . join(', ', @missing) . '.',
         'sudo ctrl-exec-dispatcher maintain (creates them)') if @missing;
-    my @out;
+    return _mldsa_expiry($config);
+}
+
+# Days below which an unrenewed certificate is a doctor problem: as for the RSA
+# dispatcher certificate (Exec::Doctor::Dispatcher), cert_renewal_days or 30,
+# whichever is less - rotation renews it at cert_renewal_days.
+sub _mldsa_expiry ($config) {
+    my ($crt) = dispatcher_pair($config, MLDSA);
+    return () unless defined $crt && -f $crt;
+    require Exec::Rotation;
+    return () unless grep { $_ eq MLDSA } Exec::Rotation::algorithms($config);
     require Exec::CertInfo;
-    my $expiry = Exec::CertInfo::expiry_from_path($f{cert});
+    my $expiry = Exec::CertInfo::expiry_from_path($crt);
     my $epoch  = Exec::CertInfo::expiry_epoch($expiry);
     my $renew  = $config->{cert_renewal_days} // 90;
     $renew = 90 unless $renew =~ /\A\d+\z/;
-    if (defined $epoch && $epoch - time() < $renew * 86400) {
-        push @out, Exec::Doctor::problem('mldsa-dispatcher-cert-expiry',
-            "The ML-DSA dispatcher certificate $f{cert} "
-            . ($epoch <= time() ? "expired on $expiry" : "expires on $expiry")
-            . ': it is not rotated automatically, and agents on ML-DSA refuse this dispatcher once it'
-            . ' has expired.',
-            'see TROUBLESHOOTING.md, "ML-DSA dispatcher certificate expiring"');
-    }
-    return @out;
+    my $limit  = $renew < 30 ? $renew : 30;
+    return () unless defined $epoch && $epoch - time() < $limit * 86400;
+    my $days = int(($epoch - time()) / 86400);
+    return Exec::Doctor::problem('mldsa-dispatcher-cert-expiry',
+        "The ML-DSA dispatcher certificate $crt "
+        . ($epoch <= time() ? "expired on $expiry" : "expires on $expiry ($days days)")
+        . ': rotation has not renewed it (is ctrl-exec-maintenance.timer running?), and agents on'
+        . ' ML-DSA refuse this dispatcher once it has expired.',
+        'sudo ctrl-exec-dispatcher rotate-cert --algorithm ml-dsa');
 }
 
 1;

@@ -325,6 +325,7 @@ sub ping_all (%opts) {
                 if ($renewed) {
                     # Additive mark for `maintain` (T-100); absent when no renewal ran.
                     $result->{renewed} = 1;
+                    _note_key_change($config, $f->{name}, undef);
                 }
                 else {
                     my $err = $@ || 'renewal failed';
@@ -334,6 +335,9 @@ sub ping_all (%opts) {
                         ERROR  => $err,
                     });
                     ($result->{renew_error} = $err) =~ s/\s+\z//;
+                    # A key change that failed: its reason is what
+                    # mldsa_blockers reports for the agent (T-154).
+                    _note_key_change($config, $f->{name}, $result->{renew_error}) if $moving;
                 }
             }
         }
@@ -1760,6 +1764,36 @@ sub target_algorithm ($config) {
 # The refusal of a renewal (or pairing) of an agent that cannot take an ML-DSA
 # certificate while cert_algorithm = ml-dsa (T-154). $r holds what its ping
 # reported (version).
+# Record (or, with $err undef, clear) why the last key change of agent $name
+# failed. Best effort: a registry that cannot be written is logged.
+sub _note_key_change ($config, $name, $err) {
+    require Exec::Registry;
+    eval {
+        Exec::Registry::update_cert_state(hostname => $name, registry_dir => $config->{registry_dir},
+            (defined $err ? (key_change_error => $err) : (clear_key_change_error => 1)));
+        1;
+    } or Exec::Log::log_action('WARNING', { ACTION => 'cert-algorithm', AGENT => $name,
+        RESULT => 'not-recorded', ERROR => ($@ =~ s/\s+\z//r) });
+    return;
+}
+
+# The fix for a recorded key-change refusal, from the refusal itself: the
+# dispatchers it names for an agent also paired elsewhere, else the refusal's
+# own instruction.
+sub _key_change_fix ($name, $err) {
+    if ($err =~ /also paired with dispatcher\(s\) (.+?), which verify/) {
+        my @ids = split /,\s*/, $1;
+        return "on $name: " . join('; ', map { "sudo ctrl-exec-agent remove-dispatcher $_" } @ids)
+             . ' (or pair ' . join(', ', @ids) . ' again after the change),'
+             . ' then: sudo ctrl-exec-dispatcher maintain';
+    }
+    if ($err =~ /cannot (?:make|take) (?:ML-DSA|an ML-DSA)/) {
+        return "upgrade $name to OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later,"
+             . ' then: sudo ctrl-exec-dispatcher maintain';
+    }
+    return "resolve the refusal above, then: sudo ctrl-exec-dispatcher maintain";
+}
+
 sub mldsa_refusal ($name, $r = {}) {
     my $v = (ref $r eq 'HASH' && defined $r->{version} && !ref $r->{version}) ? $r->{version} : 'unknown';
     return "renewal refused: agent '$name' cannot take an ML-DSA certificate"
@@ -1789,13 +1823,23 @@ sub mldsa_blockers ($config) {
             ? 'cannot take an ML-DSA certificate: needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later'
             : defined $r->{cert_algorithm_staged}
             ? "a key change to $r->{cert_algorithm_staged} is staged; it is adopted when the agent restarts"
+            : defined $r->{key_change_error}
+            ? "its key change to ML-DSA failed (" . ($r->{key_change_error_at} // '?') . "): $r->{key_change_error}"
             : 'can take ML-DSA; moves at its next renewal (ced maintain) once cert_algorithm = ml-dsa';
+        my $fix = defined $r->{mldsa} && !$r->{mldsa}
+            ? "upgrade $name to OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later,"
+              . ' then: sudo ctrl-exec-dispatcher maintain'
+            : !$pin && defined $r->{mldsa} && !defined $r->{cert_algorithm_staged}
+              && defined $r->{key_change_error}
+            ? _key_change_fix($name, $r->{key_change_error})
+            : 'sudo ctrl-exec-dispatcher maintain';
         push @out, {
             agent          => $name,
             cert_algorithm => $alg,
             mldsa          => (defined $r->{mldsa} ? ($r->{mldsa} ? 1 : 0) : undef),
             version        => $r->{agent_version},
             reason         => $reason,
+            fix            => $fix,
         };
     }
     return \@out;

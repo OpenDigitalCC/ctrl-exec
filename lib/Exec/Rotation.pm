@@ -21,13 +21,64 @@ use Exec::DispatcherConfig qw();
 my $ROTATION_FILE  = '/var/lib/ctrl-exec/rotation.json';
 sub _default_ca_dir () { return Exec::DispatcherConfig::conf_dir() }
 
-# The agents a rotation of the (RSA) dispatcher certificate concerns: those not
-# on ML-DSA (T-154). An agent on ML-DSA trusts this dispatcher by the serial of
-# its ML-DSA certificate, which the RSA rotation does not change, so it is never
-# marked pending, sent the new RSA serial, expired as stale or retired.
-sub _rsa_agents ($config) {
+# --- one rotation per certificate algorithm (T-154) ---------------------------
+#
+# The dispatcher holds one certificate per algorithm it uses: the RSA one
+# (ctrl-exec.conf 'cert'/'key') and, with ML-DSA in use, the ML-DSA one
+# (Exec::CertAlg::dispatcher_pair). Each is rotated on its own by the same
+# steps, trigger and thresholds, with its own state file (rotation.json,
+# rotation-mldsa.json), signed by the CA of its algorithm, and its new serial
+# broadcast only to the agents recorded with that algorithm: an agent trusts
+# this dispatcher by the serial of the certificate of its own algorithm, and
+# serial_status in its registry record tracks that rotation. The functions
+# below the public ones take a "rotation config": the config itself for RSA
+# (unchanged), or a copy whose cert/key are the ML-DSA pair (_ctx).
+
+# The algorithms with a dispatcher certificate to rotate: rsa always; ml-dsa
+# when it is the setting or an agent is recorded ml-dsa, and its certificate
+# exists.
+sub algorithms ($config) {
+    my @algs = ('rsa');
+    require Exec::CertAlg;
+    return @algs unless defined $config->{cert} && defined $config->{key};
+    my $set = eval { Exec::CertAlg::parse_setting($config->{cert_algorithm}) } // 'rsa';
+    my $agents = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
+    my $in_use = $set eq 'ml-dsa' || grep { Exec::Registry::cert_algorithm($_) eq 'ml-dsa' } @$agents;
+    my ($crt) = Exec::CertAlg::dispatcher_pair($config, 'ml-dsa');
+    push @algs, 'ml-dsa' if $in_use && -f $crt;
+    return @algs;
+}
+
+# The rotation config of $alg (see above).
+sub _ctx ($config, $alg) {
+    return $config if $alg eq 'rsa' || ($config->{_alg} // '') eq $alg;
+    require Exec::CertAlg;
+    my ($crt, $key) = Exec::CertAlg::dispatcher_pair($config, $alg);
+    return { %$config, _alg => $alg, cert => $crt, key => $key, mldsa_cert => $crt, mldsa_key => $key,
+             rotation_file => state_path($config, $alg) };
+}
+
+sub _alg ($config) { return $config->{_alg} // 'rsa' }
+
+# Log fields naming the algorithm of a rotation other than RSA (the RSA lines
+# are as they were).
+sub _alg_log ($config) { return _alg($config) eq 'rsa' ? () : (ALGORITHM => _alg($config)) }
+
+# The state file of $alg's rotation: rotation.json, rotation-mldsa.json.
+sub state_path ($config, $alg = 'rsa') {
+    my $rsa = $config->{rotation_file} // $ROTATION_FILE;
+    return $rsa if $alg eq 'rsa';
+    require Exec::CertAlg;
+    return Exec::CertAlg::mldsa_path($rsa);
+}
+
+# The agents a rotation concerns: those recorded with its algorithm. An agent
+# on ML-DSA is never marked pending, sent a new serial, expired as stale or
+# retired by the RSA rotation, nor an RSA agent by the ML-DSA one.
+sub _alg_agents ($config) {
     require Exec::Registry;
-    return [ grep { Exec::Registry::cert_algorithm($_) ne 'ml-dsa' }
+    my $alg = _alg($config);
+    return [ grep { (Exec::Registry::cert_algorithm($_) eq 'ml-dsa' ? 'ml-dsa' : 'rsa') eq $alg }
         @{ Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } ];
 }
 
@@ -47,9 +98,19 @@ my $DEFAULT_CHECK_INTERVAL  = 14400; # seconds between internal expiry checks (4
 #   { rotated => 0 }                         - no action needed
 #   { rotated => 1, serial => $hex, ... }    - rotation performed
 #   { rotated => 0, error => $str }          - check failed non-fatally
+#
+# With ML-DSA in use (algorithms) its certificate is checked too, and its
+# outcome returned under 'mldsa' (the same keys).
 sub check_and_rotate (%opts) {
     my $config = $opts{config} or croak "config required";
+    my $r = _check_and_rotate($config);
+    for my $alg (grep { $_ ne 'rsa' } algorithms($config)) {
+        $r->{mldsa} = _check_and_rotate(_ctx($config, $alg));
+    }
+    return $r;
+}
 
+sub _check_and_rotate ($config) {
     my $renewal_days = $config->{cert_renewal_days} // $DEFAULT_RENEWAL_DAYS;
     my $ca_dir       = $config->{ca_dir}            // _default_ca_dir();
     # The cert this dispatcher serves with (ctrl-exec.conf 'cert') is the single
@@ -70,6 +131,7 @@ sub check_and_rotate (%opts) {
         ACTION    => 'cert-check',
         DAYS_LEFT => $days_left,
         THRESHOLD => $renewal_days,
+        _alg_log($config),
     });
 
     if ($days_left > $renewal_days) {
@@ -80,6 +142,7 @@ sub check_and_rotate (%opts) {
     Exec::Log::log_action('INFO', {
         ACTION    => 'cert-renewal-start',
         DAYS_LEFT => $days_left,
+        _alg_log($config),
     });
 
     return _do_rotation(config => $config);
@@ -90,9 +153,10 @@ sub check_and_rotate (%opts) {
 #
 # Required opts:
 #   config => \%config
+# Optional: algorithm => 'ml-dsa' rotates the ML-DSA dispatcher certificate.
 sub rotate (%opts) {
     my $config = $opts{config} or croak "config required";
-    return _do_rotation(config => $config);
+    return _do_rotation(config => _ctx($config, $opts{algorithm} // 'rsa'));
 }
 
 # Return the current rotation state, or undef if no rotation has occurred.
@@ -117,7 +181,15 @@ sub load_state (%opts) {
 # Returns the number of agents marked stale (undef/empty when nothing is due).
 sub expire_stale_agents (%opts) {
     my $config = $opts{config} or croak "config required";
+    my ($n, $any);
+    for my $alg (algorithms($config)) {
+        my $c = _expire_stale_agents(_ctx($config, $alg));
+        ($n, $any) = (($n // 0) + $c, 1) if defined $c;
+    }
+    return $any ? $n : undef;
+}
 
+sub _expire_stale_agents ($config) {
     my $state = load_state(path => $config->{rotation_file});
     return unless $state && $state->{overlap_expires};
 
@@ -125,7 +197,7 @@ sub expire_stale_agents (%opts) {
     my $expires = _parse_iso8601($state->{overlap_expires});
     return unless defined $expires && $now > $expires;
 
-    my $agents = _rsa_agents($config);
+    my $agents = _alg_agents($config);
     my @stale = grep { ($_->{serial_status} // '') eq 'pending' } @$agents;
     Exec::Registry::update_serials_bulk(
         [ map { { hostname => $_->{hostname}, status => 'stale' } } @stale ],
@@ -136,6 +208,7 @@ sub expire_stale_agents (%opts) {
             ACTION   => 'serial-stale',
             AGENT    => $agent->{hostname},
             REASON   => 'overlap window expired without confirmation',
+            _alg_log($config),
         });
     }
     return scalar @stale;
@@ -158,9 +231,15 @@ sub expire_stale_agents (%opts) {
 #   config => \%config
 #
 # Returns arrayref of { hostname, status => 'ok'|'failed', error? }
+#
+# Every algorithm in use (algorithms) is broadcast in turn; the reports are
+# joined.
 sub broadcast_serial (%opts) {
     my $config = $opts{config} or croak "config required";
+    return [ map { @{ _broadcast_serial(_ctx($config, $_)) } } algorithms($config) ];
+}
 
+sub _broadcast_serial ($config) {
     my $state = load_state(path => $config->{rotation_file});
     unless ($state && $state->{current_serial}) {
         return [];
@@ -175,6 +254,7 @@ sub broadcast_serial (%opts) {
             SERIAL => $state->{current_serial},
             ERROR  => "staged certificate $config->{cert}.next is missing or not the"
                     . " staged serial - run 'ctrl-exec-dispatcher rotate-cert'",
+            _alg_log($config),
         });
         return [];
     }
@@ -195,7 +275,7 @@ sub _broadcast ($config, $state) {
     # so a rotated serial lands under the same identity it was paired with -
     # trust and attribution carry over without re-pairing.
     my $dispatcher_id = Exec::Pairing::resolve_dispatcher_id($config);
-    my $agents  = _rsa_agents($config);
+    my $agents  = _alg_agents($config);
     my @pending = grep {
         my $s = $_->{serial_status} // 'unknown';
         $s eq 'pending' || $s eq 'unknown'
@@ -212,6 +292,7 @@ sub _broadcast ($config, $state) {
         SERIAL     => $serial,
         DISPATCHER => $dispatcher_id,
         CERT       => $creds->{cert},
+        _alg_log($config),
     });
 
     # Tell each pending agent to ADD the new serial via the built-in
@@ -285,7 +366,15 @@ sub _broadcast ($config, $state) {
 #   config => \%config
 sub retire_previous_serial (%opts) {
     my $config = $opts{config} or croak "config required";
+    my ($n, $any);
+    for my $alg (algorithms($config)) {
+        my $c = _retire_previous_serial(_ctx($config, $alg));
+        ($n, $any) = (($n // 0) + $c, 1) if defined $c;
+    }
+    return $any ? $n : undef;
+}
 
+sub _retire_previous_serial ($config) {
     my $state = load_state(path => $config->{rotation_file});
     return unless $state
               && defined $state->{previous_serial}
@@ -317,7 +406,7 @@ sub retire_previous_serial (%opts) {
         return;
     }
 
-    my $agents  = _rsa_agents($config);
+    my $agents  = _alg_agents($config);
     my @current = grep { ($_->{serial_status} // '') eq 'current' } @$agents;
 
     if (@current) {
@@ -381,13 +470,21 @@ sub run_check_loop (%opts) {
         Exec::Log::log_action('WARNING', { ACTION => 'serial-retire-loop-error', ERROR => $@ })
             if $@;
 
-        my $result = eval { check_and_rotate(config => $config) };
+        _check_once(_ctx($config, $_)) for algorithms($config);
+    }
+}
+
+# One pass of the check loop for one algorithm's certificate.
+sub _check_once ($config) {
+    {
+        my $result = eval { _check_and_rotate($config) };
         if ($@) {
             Exec::Log::log_action('WARNING', {
                 ACTION => 'cert-check-error',
                 ERROR  => $@,
+                _alg_log($config),
             });
-            next;
+            return;
         }
 
         if ($result->{rotated}) {
@@ -398,21 +495,23 @@ sub run_check_loop (%opts) {
             Exec::Log::log_action('WARNING', {
                 ACTION => 'cert-check-warn',
                 ERROR  => $result->{error},
+                _alg_log($config),
             });
         }
         else {
             # No rotation needed - retry any pending agents on each check, and
             # finish a staged rotation that was interrupted.
-            my $agents   = _rsa_agents($config);
+            my $agents   = _alg_agents($config);
             my @pending  = grep { ($_->{serial_status} // '') eq 'pending' } @$agents;
             my $state    = load_state(path => $config->{rotation_file});
             if (@pending || ($state && $state->{staged})) {
-                eval { broadcast_serial(config => $config) };
+                eval { _broadcast_serial($config) };
                 Exec::Log::log_action('WARNING', { ACTION => 'broadcast-retry-error', ERROR => $@ })
                     if $@;
             }
         }
     }
+    return;
 }
 
 # --- private ---
@@ -452,6 +551,7 @@ sub _do_rotation (%opts) {
         Exec::Log::log_action('INFO', {
             ACTION     => 'cert-rotation-resume',
             NEW_SERIAL => $state->{current_serial},
+            _alg_log($config),
         });
     }
     else {
@@ -463,9 +563,9 @@ sub _do_rotation (%opts) {
     my $pending = grep {
         my $s = $_->{serial_status} // 'unknown';
         $s eq 'pending' || $s eq 'unknown'
-    } @{ _rsa_agents($config) };
+    } @{ _alg_agents($config) };
 
-    my $report = broadcast_serial(config => $config);
+    my $report = _broadcast_serial($config);
 
     my $after = load_state(path => $config->{rotation_file}) // {};
     if ($after->{staged}) {
@@ -506,6 +606,7 @@ sub _stage ($config) {
             days      => $cert_days,
             force     => 1,
             key_owner => $config->{service_user} // 'ctrl-exec',
+            algorithm => _alg($config),   # signed by the CA of its algorithm (T-154)
         );
         _read_cert_serial($p{next_crt})
             // die "cannot read the new certificate's serial from $p{next_crt}\n";
@@ -516,6 +617,7 @@ sub _stage ($config) {
         Exec::Log::log_action('ERR', {
             ACTION => 'cert-rotation-fail',
             ERROR  => $err,
+            _alg_log($config),
         });
         return { error => "cert generation failed: $err" };
     }
@@ -573,7 +675,7 @@ sub _stage ($config) {
     # declaring an agent (one offline throughout) stale; a stale agent missed
     # the rotation and must be re-paired. All endpoints (/run, /ping, /result,
     # /capabilities) gate on the map, so a confirmed agent never sees a gap.
-    my $agents = _rsa_agents($config);
+    my $agents = _alg_agents($config);
     # One lock acquisition for the whole fleet, not one per agent.
     Exec::Registry::update_serials_bulk(
         [ map { {
@@ -591,6 +693,7 @@ sub _stage ($config) {
         (@superseded ? (KEPT_PREVIOUS => $prev_serial) : ()),
         OVERLAP_EXPIRES => $overlap_exp,
         AGENTS          => scalar @$agents,
+        _alg_log($config),
     });
     return { staged => 1 };
 }
@@ -619,6 +722,7 @@ sub _switch ($config, $state) {
             ACTION => 'cert-switch-fail',
             SERIAL => $state->{current_serial},
             ERROR  => $err,
+            _alg_log($config),
         });
         return 0;
     }
@@ -629,6 +733,7 @@ sub _switch ($config, $state) {
         ACTION     => 'cert-switch',
         NEW_SERIAL => $state->{current_serial},
         CERT       => $config->{cert},
+        _alg_log($config),
     });
     return 1;
 }
@@ -655,7 +760,7 @@ sub _prev_still_needed ($config) {
     return unless length $prev;
     my $expires = _parse_iso8601($state->{overlap_expires} // '');
     return unless defined $expires && time() <= $expires;
-    my $agents = _rsa_agents($config);
+    my $agents = _alg_agents($config);
     return unless grep { ($_->{serial_status} // '') eq 'pending' } @$agents;
     my %p = _paths($config);
     return unless -f $p{prev_key} && (_read_cert_serial($p{prev_crt}) // '') eq $prev;
@@ -671,7 +776,9 @@ sub _broadcast_config ($config, $state) {
     my $prev = $state->{previous_serial} // '';
     if (length $prev && -f $p{prev_crt} && -f $p{prev_key}
         && (_read_cert_serial($p{prev_crt}) // '') eq $prev) {
-        return { %$config, cert => $p{prev_crt}, key => $p{prev_key} };
+        return { %$config, cert => $p{prev_crt}, key => $p{prev_key},
+                 # the ML-DSA rotation: Engine picks this pair for ML-DSA agents
+                 (_alg($config) eq 'rsa' ? () : (mldsa_cert => $p{prev_crt}, mldsa_key => $p{prev_key})) };
     }
     return $config;
 }

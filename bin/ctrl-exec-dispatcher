@@ -68,6 +68,7 @@ sub main {
         'expect-name=s' => \$opts{expect_name},
         'expect-ip=s'   => \$opts{expect_ip},
         'expect-code=s' => \$opts{expect_code},
+        'algorithm=s'   => \$opts{algorithm},
         'version'     => sub { print "ctrl-exec-dispatcher $VERSION\n"; exit 0; },
     ) or die usage();
 
@@ -811,11 +812,18 @@ sub mode_maintain ($opts) {
     my %rotate = (rotated => ($rotate->{rotated} ? 1 : 0));
     $rotate{serial} = $rotate->{serial} if $rotate{rotated} && defined $rotate->{serial};
     $rotate{error}  = $rotate->{error}  if defined $rotate->{error};
+    # The ML-DSA dispatcher certificate's own rotation (T-154), when in use.
+    if (ref $rotate->{mldsa} eq 'HASH') {
+        my $m = $rotate->{mldsa};
+        $rotate{mldsa} = { rotated => ($m->{rotated} ? 1 : 0),
+            ($m->{rotated} && defined $m->{serial} ? (serial => $m->{serial}) : ()),
+            (defined $m->{error} ? (error => $m->{error}) : ()) };
+    }
     my ($expired, $retired, $purged) = map { $out{$_} && !ref $out{$_} ? $out{$_} + 0 : 0 }
         qw(expire retire purge);
     # A non-fatal rotation error is not a dead phase (failed stays "phases that
     # died") but the pass is not ok.
-    my $ok = (@failed || defined $rotate{error}) ? 0 : 1;
+    my $ok = (@failed || defined $rotate{error} || defined(($rotate{mldsa} // {})->{error})) ? 0 : 1;
 
     # One line per agent whose served certificate has expired or is about to
     # (T-152), each naming the agent, the expiry and what recovers it.
@@ -884,13 +892,20 @@ sub mode_maintain ($opts) {
         print "Certificates: " . scalar(@cert_expired) . " expired, " . scalar(@cert_expiring)
             . " expiring before the next run\n" if @cert_expired || @cert_expiring;
         print "Rotation check: $rotate{error}\n" if defined $rotate{error};
+        print "ML-DSA certificate rotated: new serial $rotate{mldsa}{serial}\n"
+            if $rotate{mldsa} && $rotate{mldsa}{rotated};
+        print "Rotation check (ML-DSA certificate): $rotate{mldsa}{error}\n"
+            if $rotate{mldsa} && defined $rotate{mldsa}{error};
         # The text form names them once ML-DSA is the setting; before that they
         # are in --json and list-agents (the RSA default is not a fault).
         if ($target ne 'ml-dsa') { }
         elsif (@$blockers) {
             print "Certificate algorithm: $target; " . scalar(@$blockers)
                 . " agent(s) not on ML-DSA yet\n";
-            print "ML-DSA blocker: " . Exec::Engine::mldsa_blocker_line($_) . "\n" for @$blockers;
+            for my $b (@$blockers) {
+                print "ML-DSA blocker: " . Exec::Engine::mldsa_blocker_line($b) . "\n";
+                print "  Fix: $b->{fix}\n" if defined $b->{fix};
+            }
         }
         elsif (@hosts) {
             print "Certificate algorithm: $target; every agent is on ML-DSA\n";
@@ -1498,9 +1513,20 @@ sub mode_setup_dispatcher {
 sub mode_rotate_cert ($opts) {
     my $config = _load_config();
 
-    print "Rotating dispatcher certificate...\n";
+    require Exec::CertAlg;
+    # --algorithm ml-dsa: the ML-DSA dispatcher certificate (T-154), which
+    # maintain otherwise renews on the same schedule as the RSA one.
+    my $alg = eval { Exec::CertAlg::parse_setting($opts->{algorithm} // 'rsa') }
+        // die "--algorithm: '$opts->{algorithm}' is not rsa or ml-dsa\n";
+    if ($alg ne 'rsa' && !grep { $_ eq $alg } Exec::Rotation::algorithms($config)) {
+        die "No ML-DSA dispatcher certificate is in use (cert_algorithm is rsa and no agent"
+          . " is on ML-DSA): there is nothing to rotate.\n";
+    }
 
-    my $result = Exec::Rotation::rotate(config => $config);
+    print $alg eq 'rsa' ? "Rotating dispatcher certificate...\n"
+                        : "Rotating the ML-DSA dispatcher certificate...\n";
+
+    my $result = Exec::Rotation::rotate(config => $config, algorithm => $alg);
 
     unless ($result->{rotated}) {
         die "Rotation failed: " . ($result->{error} // 'unknown error') . "\n";
@@ -1540,6 +1566,8 @@ sub mode_rotate_cert ($opts) {
 sub mode_serial_status ($opts) {
     my $state  = Exec::Rotation::load_state();
     my $agents = Exec::Registry::list_agents();
+    # The ML-DSA dispatcher certificate's rotation (T-154), when there is one.
+    my $mstate = Exec::Rotation::load_state(path => Exec::Rotation::state_path({}, 'ml-dsa'));
 
     if ($state) {
         printf "Current serial:  %s\n",  $state->{current_serial}  // '?';
@@ -1551,6 +1579,13 @@ sub mode_serial_status ($opts) {
     else {
         print "No rotation has been performed.\n\n";
     }
+    if ($mstate) {
+        printf "ML-DSA current serial:  %s\n", $mstate->{current_serial}  // '?';
+        printf "ML-DSA previous serial: %s\n", $mstate->{previous_serial} // '(none)';
+        printf "ML-DSA rotated at:      %s\n", $mstate->{rotated_at}      // '?';
+        printf "ML-DSA overlap expires: %s\n", $mstate->{overlap_expires} // '?';
+        print "\n";
+    }
 
     if (!@$agents) {
         print "No registered agents.\n";
@@ -1560,6 +1595,7 @@ sub mode_serial_status ($opts) {
     if ($opts->{json}) {
         print encode_json({
             state  => $state,
+            ($mstate ? (mldsa_state => $mstate) : ()),
             agents => $agents,
         }), "\n";
         return;
@@ -1953,6 +1989,7 @@ Modes:
                              this agent must present
   list-locks                Show currently held script locks
   rotate-cert                Rotate dispatcher certificate and broadcast new serial
+                             (--algorithm ml-dsa: the ML-DSA certificate)
   maintain                   One maintenance pass (ping/renew, rotate, expire, purge);
                              exit 1 if any phase failed
   serial-status              Show dispatcher serial and per-agent serial state

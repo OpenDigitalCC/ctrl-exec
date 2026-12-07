@@ -14,6 +14,12 @@
 #   refusals  an RSA certificate for its name (from this dispatcher's own RSA
 #             CA) is refused by the dispatcher; the RSA dispatcher certificate
 #             is refused by the agent
+#   rotation  the ML-DSA dispatcher certificate rotated (rotate-cert
+#             --algorithm ml-dsa, the path maintain takes near expiry): agent1
+#             is sent the new serial with the previous certificate and accepts
+#             the new one; once the overlap closes the old serial is retired
+#             and agent1 refuses it, as on the RSA path; agent2 (rsa) is not
+#             contacted and its map is unchanged
 #   rollback  cert_algorithm = rsa: the same path takes it back to RSA
 #
 # Every agent is started through ChildGuard and stopped at the end; every
@@ -35,6 +41,9 @@ use Exec::CertAlg ();
 use Exec::CertInfo ();
 use Exec::Engine ();
 use Exec::Registry ();
+use Exec::Rotation ();
+use JSON qw(decode_json encode_json);
+use POSIX qw(strftime);
 
 plan skip_all => 'openssl not available' unless AgentRig::available();
 plan skip_all => 'this host cannot make ML-DSA certificates (OpenSSL 3.5 or later needed)'
@@ -86,7 +95,7 @@ sub make_agent {
     spit("$d/dispatchers", "$rsa_ca_fpr $rsa_serial disp1\n");
     $rig->{preload} = [ @preload ];
     Exec::Registry::register_agent(hostname => $name, ip => '127.0.0.1', port => $rig->{port},
-        agent_cn => $name, cert_algorithm => 'rsa', registry_dir => $config{registry_dir},
+        lookup_by => 'ip', agent_cn => $name, cert_algorithm => 'rsa', registry_dir => $config{registry_dir},
         dispatcher_serial => $rsa_serial, serial_status => 'current');
     ok $rig->start, "$name started" or diag $rig->log_text;
     return $rig;
@@ -242,6 +251,78 @@ subtest 'refusals after the move' => sub {
         'agent1 refuses the RSA dispatcher certificate';
     is raw_ping($rig{agent1}, "$D/disp/dispatcher-mldsa.crt", "$D/disp/dispatcher-mldsa.key"), 200,
         'control: the ML-DSA dispatcher certificate is accepted';
+};
+
+# The agent reloads its map on the HUP the rotate-serial handler sends its
+# parent: wait (bounded) for the answer to change.
+sub raw_ping_until {
+    my ($want, @args) = @_;
+    my $got;
+    for (1 .. 40) {
+        $got = raw_ping(@args);
+        return $got if ($got // 0) == 200 ? $want eq 'ok' : $want eq 'refused';
+        select undef, undef, undef, 0.25;
+    }
+    return $got;
+}
+# Refused: at the handshake (undef), or by the trusted-dispatcher map (403,
+# then 429 once the agent rate-limits an untrusted serial).
+sub refused { my ($s) = @_; return !defined $s || $s == 403 || $s == 429 }
+
+subtest 'rotation of the ML-DSA dispatcher certificate' => sub {
+    $config{rotation_file} = "$D/rotation.json";
+    $config{service_user}  = scalar getpwuid($<);
+    $config{cert_overlap_days} = 30;
+    my $mcrt = "$D/disp/dispatcher-mldsa.crt";
+    my $mkey = "$D/disp/dispatcher-mldsa.key";
+    copy($mcrt, "$D/old-mldsa.crt") or die;
+    copy($mkey, "$D/old-mldsa.key") or die;
+    my $old = Exec::CertInfo::serial_from_path($mcrt);
+    my $map2    = slurp("$rig{agent2}{dir}/dispatchers");
+    my $status2 = rec('agent2')->{serial_status};
+    is_deeply [ Exec::Rotation::algorithms(\%config) ], ['rsa', 'ml-dsa'], 'both certificates are rotated';
+
+    my $r = Exec::Rotation::rotate(config => \%config, algorithm => 'ml-dsa');
+    ok $r->{rotated}, 'the ML-DSA dispatcher certificate is rotated' or diag explain $r;
+    my $new = Exec::CertInfo::serial_from_path($mcrt);
+    isnt $new, $old, 'new serial';
+    is Exec::CertAlg::path_algorithm($mcrt), 'ml-dsa', 'still ML-DSA';
+    is_deeply [ map { "$_->{hostname}=$_->{status}" } @{ $r->{broadcast} } ], ['agent1=ok'],
+        'broadcast to agent1 only, confirmed';
+    is rec('agent1')->{serial_status}, 'current', 'agent1: serial_status current';
+    like slurp("$d1/dispatchers"), qr/^\S+ \Q$new\E disp1$/m, 'agent1 map: the new serial for disp1';
+
+    is raw_ping_until('ok', $rig{agent1}, $mcrt, $mkey), 200, 'agent1 accepts the new ML-DSA certificate';
+    my $p = ping(names => ['agent1']);
+    is $p->{agent1}{status}, 'ok', 'the dispatcher reaches agent1 with it';
+    is $p->{agent1}{cert_algorithm}, 'ml-dsa', '... on ML-DSA';
+    is raw_ping($rig{agent1}, "$D/old-mldsa.crt", "$D/old-mldsa.key"), 200,
+        'the old one is still accepted in the overlap window';
+
+    # A certificate from the ML-DSA CA whose serial agent1 was never sent.
+    Exec::CA::generate_dispatcher_cert(ca_dir => "$D/disp", algorithm => 'ml-dsa', days => 30,
+        cert => "$D/other-mldsa.crt", key => "$D/other-mldsa.key", key_owner => $config{service_user});
+    my $s = raw_ping($rig{agent1}, "$D/other-mldsa.crt", "$D/other-mldsa.key");
+    ok refused($s), 'agent1 refuses an ML-DSA certificate with a serial it was never sent'
+        or diag "got " . ($s // 'undef');
+
+    # The overlap window closes: the old serial is retired, as on the RSA path.
+    my $st = decode_json(slurp("$D/rotation-mldsa.json"));
+    $st->{overlap_expires} = strftime('%Y-%m-%dT%H:%M:%SZ', gmtime(time() - 60));
+    spit("$D/rotation-mldsa.json", encode_json($st));
+    is Exec::Rotation::retire_previous_serial(config => \%config), 1, 'retired from one agent';
+    unlike slurp("$d1/dispatchers"), qr/ \Q$old\E /, 'agent1 map: the old serial gone';
+    $s = raw_ping_until('refused', $rig{agent1}, "$D/old-mldsa.crt", "$D/old-mldsa.key");
+    ok refused($s), 'agent1 refuses the stale ML-DSA certificate' or diag "got " . ($s // 'undef');
+    is raw_ping($rig{agent1}, $mcrt, $mkey), 200, 'and still accepts the new one';
+    ok !-e "$mcrt.prev", 'the previous pair is gone';
+
+    # agent2 (rsa) unaffected.
+    is slurp("$rig{agent2}{dir}/dispatchers"), $map2, 'agent2 map unchanged';
+    is rec('agent2')->{serial_status}, $status2, 'agent2 serial_status unchanged';
+    $p = ping(names => ['agent2']);
+    is $p->{agent2}{status}, 'ok', 'agent2 answers on RSA as before';
+    is $p->{agent2}{cert_algorithm}, 'rsa', '... RSA';
 };
 
 subtest 'rollback to rsa by the same path' => sub {

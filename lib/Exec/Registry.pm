@@ -135,11 +135,20 @@ sub set_cert_algorithm (%opts) {
         my $record = eval { decode_json(slurp($path)) } or return 0;
         my $changed = 0;
         if (cert_algorithm($record) ne $alg || !defined $record->{cert_algorithm}) {
+            # serial_status tracks the rotation of the dispatcher certificate of
+            # the agent's algorithm (Exec::Rotation): on a move it says nothing
+            # about the other one's, so the next broadcast of that one reaches
+            # it (adding the serial it already pinned is a no-op).
+            $record->{serial_status} = 'unknown' if cert_algorithm($record) ne $alg;
             $record->{cert_algorithm} = $alg;
             $changed = 1;
         }
         if (exists $record->{cert_algorithm_staged}) {
             delete $record->{cert_algorithm_staged};
+            $changed = 1;
+        }
+        if (exists $record->{key_change_error}) {
+            delete @$record{qw(key_change_error key_change_error_at)};
             $changed = 1;
         }
         write_atomic($path, encode_json($record)) if $changed;
@@ -334,6 +343,18 @@ sub update_cert_state (%opts) {
         if (defined $opts{staged_algorithm} && $opts{staged_algorithm} =~ /\A(?:rsa|ml-dsa)\z/
                 && ($record->{cert_algorithm_staged} // '') ne $opts{staged_algorithm}) {
             $record->{cert_algorithm_staged} = $opts{staged_algorithm};
+            $changed = 1;
+        }
+        # Why the last key change to cert_algorithm failed (T-154), as the
+        # agent or the dispatcher gave it; cleared by a renewal that worked.
+        if (defined $opts{key_change_error} && length $opts{key_change_error}
+                && ($record->{key_change_error} // '') ne $opts{key_change_error}) {
+            $record->{key_change_error}    = $opts{key_change_error};
+            $record->{key_change_error_at} = _now_iso8601_utc();
+            $changed = 1;
+        }
+        if ($opts{clear_key_change_error} && exists $record->{key_change_error}) {
+            delete @$record{qw(key_change_error key_change_error_at)};
             $changed = 1;
         }
         if (defined $opts{mldsa} && ($record->{mldsa} // '') ne ($opts{mldsa} ? 1 : 0)) {
@@ -700,5 +721,11 @@ sub _record_address ($record, $fallback) {
     return $record->{hostname} // $fallback;
 }
 
+
+
+sub _now_iso8601_utc () {
+    require POSIX;
+    return POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime);
+}
 
 1;

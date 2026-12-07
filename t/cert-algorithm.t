@@ -143,11 +143,15 @@ subtest 'CA creation' => sub {
     is slurp("$D/ca.crt"), $rsa_ca, 'the RSA CA is untouched';
     is_deeply [ Exec::CertAlg::ensure_dispatcher_files(\%CONFIG) ], [], 'made once: never replaced';
     is Exec::CertAlg::start_problem(\%CONFIG), undef, 'nothing keeps the services from starting';
-    # cert_days 30 is inside cert_renewal_days (90): doctor warns that the
-    # ML-DSA dispatcher certificate is not rotated (C2).
+    # Under 30 days left, which rotation (cert_renewal_days 90) would have
+    # renewed: doctor says rotation is failing. (A 30-day certificate is on
+    # the boundary within the second it is made; 20 days is clear of it.)
+    Exec::CA::generate_dispatcher_cert(ca_dir => $D, algorithm => 'ml-dsa', days => 20, force => 1,
+        cert => "$D/dispatcher-mldsa.crt", key => "$D/dispatcher-mldsa.key",
+        key_owner => scalar getpwuid($<));
     my @f = Exec::CertAlg::findings(\%CONFIG);
     is_deeply [ map { $_->{check} } @f ], ['mldsa-dispatcher-cert-expiry'], 'doctor: the expiry warning only';
-    like $f[0]{what}, qr/\AThe ML-DSA dispatcher certificate \Q$D\E\/dispatcher-mldsa\.crt expires on .*: it is not rotated automatically/,
+    like $f[0]{what}, qr/\AThe ML-DSA dispatcher certificate \Q$D\E\/dispatcher-mldsa\.crt expires on .* \(\d+ days\): rotation has not renewed it/,
         '... naming the certificate';
     is_deeply [ Exec::CertAlg::findings({ %CONFIG, cert_renewal_days => 10 }) ], [],
         'outside cert_renewal_days: nothing to report';
@@ -329,7 +333,7 @@ subtest 'renewal: moving agents due, incapable ones refused, blockers listed' =>
 };
 
 subtest 'rotation leaves ML-DSA agents alone' => sub {
-    my @names = map { $_->{hostname} } @{ Exec::Rotation::_rsa_agents(\%CONFIG) };
+    my @names = map { $_->{hostname} } @{ Exec::Rotation::_alg_agents(\%CONFIG) };
     ok((grep { $_ eq 'old' } @names), 'an RSA agent is in an RSA rotation');
     ok(!(grep { $_ eq 'done' || $_ eq 'ml1' } @names), 'ML-DSA agents are not');
 };
@@ -341,7 +345,10 @@ subtest 'doctor and display' => sub {
     is $old->{check}, 'mldsa-blocker', 'a note per blocker';
     like $old->{fix}, qr/upgrade old to OpenSSL 3\.5 or later and ctrl-exec-agent 0\.14\.28 or later/, 'fix';
     set_alg('rsa');
-    is_deeply [ Exec::Doctor::Dispatcher::_cert_algorithm_checks(\%CONFIG) ], [], 'rsa: nothing';
+    # Back on rsa with agents still on ML-DSA: no blocker notes; the ML-DSA
+    # certificate is still rotated for them, so its expiry is still checked.
+    is_deeply [ map { $_->{check} } Exec::Doctor::Dispatcher::_cert_algorithm_checks(\%CONFIG) ],
+        ['mldsa-dispatcher-cert-expiry'], 'rsa: no blocker notes; the ML-DSA expiry still checked';
     is main::_staged_suffix({ cert_algorithm => 'ml-dsa' }), '  cert=ml-dsa', 'list-agents: cert=ml-dsa';
     is main::_staged_suffix({ staged_expiry => 'X', cert_algorithm_staged => 'ml-dsa' }),
         '  staged=X ml-dsa (not yet adopted)', 'list-agents: a staged key change';

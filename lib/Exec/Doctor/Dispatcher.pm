@@ -157,11 +157,7 @@ sub _cert_algorithm_checks ($config) {
     require Exec::Engine;
     for my $b (@{ Exec::Engine::mldsa_blockers($config) }) {
         push @f, Exec::Doctor::note('mldsa-blocker', 'Not on ML-DSA yet: '
-            . Exec::Engine::mldsa_blocker_line($b) . '.',
-            !defined $b->{mldsa} || $b->{mldsa}
-                ? 'sudo ctrl-exec-dispatcher maintain'
-                : "upgrade $b->{agent} to OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later,"
-                  . ' then: sudo ctrl-exec-dispatcher maintain');
+            . Exec::Engine::mldsa_blocker_line($b) . '.', $b->{fix});
     }
     return @f;
 }
@@ -358,27 +354,42 @@ sub _identity_checks ($agents) {
 # paired again.
 sub _rotation_checks ($config) {
     require Exec::Rotation;
-    my $state = Exec::Rotation::load_state(path => $config->{rotation_file}) or return ();
+    # One rotation per certificate algorithm in use (T-154): the RSA one and,
+    # with ML-DSA in use, the ML-DSA one, each with its own state and agents.
+    my @algs = eval { Exec::Rotation::algorithms($config) };
+    @algs = ('rsa') unless @algs;
+    return map { _rotation_checks_for($config, $_) } @algs;
+}
+
+sub _rotation_checks_for ($config, $alg) {
+    my $state = Exec::Rotation::load_state(path => Exec::Rotation::state_path($config, $alg))
+        or return ();
     my $new   = $state->{current_serial};
     return () unless defined $new && length $new;
     my $when  = $state->{rotated_at} // '?';
+    my $what  = $alg eq 'rsa' ? 'A certificate rotation' : 'A rotation of the ML-DSA certificate';
+    my $cmd   = $alg eq 'rsa' ? 'rotate-cert' : 'rotate-cert --algorithm ml-dsa';
     if ($state->{staged}) {
-        return Exec::Doctor::problem('rotation-unfinished', "A certificate rotation (new serial"
+        return Exec::Doctor::problem('rotation-unfinished', "$what (new serial"
             . " $new, started $when) was interrupted: this dispatcher still serves its previous"
             . ' certificate, and agents were not all sent the new serial.',
-            'sudo ctrl-exec-dispatcher maintain (or rotate-cert), which finishes it');
+            "sudo ctrl-exec-dispatcher maintain (or $cmd), which finishes it");
     }
     my $prev = $state->{previous_serial} // '';
-    my $kept = length $prev && defined $config->{cert} && -f "$config->{cert}.prev"
-            && (Exec::CertInfo::serial_from_path("$config->{cert}.prev") // '') eq $prev;
+    my ($crt) = $alg eq 'rsa' ? ($config->{cert}) : do {
+        require Exec::CertAlg; Exec::CertAlg::dispatcher_pair($config, $alg) };
+    my $kept = length $prev && defined $crt && -f "$crt.prev"
+            && (Exec::CertInfo::serial_from_path("$crt.prev") // '') eq $prev;
     my $agents = eval { Exec::Registry::list_agents(registry_dir => _registry_dir($config)) } // [];
     my @f;
     for my $a (@$agents) {
+        my $on = Exec::Registry::cert_algorithm($a) eq 'ml-dsa' ? 'ml-dsa' : 'rsa';
+        next unless $on eq $alg;
         my $st = $a->{serial_status} // '';
         next unless $st eq 'stale' || ($st eq 'pending' && !$kept);
         my $h = $a->{hostname} // '?';
         push @f, Exec::Doctor::problem('agent-missed-rotation', "Agent '$h' never took serial $new"
-            . " from the certificate rotation of $when, "
+            . ' from the ' . ($alg eq 'rsa' ? '' : 'ML-DSA ') . "certificate rotation of $when, "
             . ($st eq 'stale' ? 'and the overlap window has closed'
                               : 'and the certificate it still trusts is gone (a rotation before'
                               . ' 0.14 replaced it before telling the agents)')
