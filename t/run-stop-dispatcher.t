@@ -64,7 +64,7 @@ subtest 'Engine::stop_all' => sub {
         'a-down'     => sub { _resp(500, "Can't connect to a-down:7443 (Connection refused)", '') },
     );
     my @posted;
-    local *Exec::Engine::_build_ua = sub ($config, $name = undef) {
+    local *Exec::Engine::_build_ua = sub ($config, $name = undef, @where) {
         MockUA->new(on_post => sub { my ($url) = @_; push @posted, $url; $agent{$name}->() });
     };
     my $r = Exec::Engine::stop_all(

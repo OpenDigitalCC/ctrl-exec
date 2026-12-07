@@ -115,7 +115,15 @@ sub reset_run {
 # The T-100 fields of a quiet pass.
 my %QUIET = (renewed => [], renew_failed => [], rotate => { rotated => 0 },
              expired => 0, retired => 0, purged => 0,
-             cert_expired => [], cert_expiring => []);
+             cert_expired => [], cert_expiring => [],
+             # T-154: the setting, and the agents not on ML-DSA (none here).
+             cert_algorithm => 'rsa', mldsa_blockers => []);
+
+# The T-154 blocker entries of registered RSA agents never pinged by 0.14.28.
+sub unknown_blockers {
+    return [ map { { agent => $_, cert_algorithm => 'rsa', mldsa => undef, version => undef,
+        reason => 'capability not known yet (no ping since 0.14.28); run ced ping or maintain' } } @_ ];
+}
 
 sub run_maintain {
     my ($opts) = @_;
@@ -181,7 +189,8 @@ subtest '--json output shape' => sub {
     like $out, qr/"ok":1\b/,      'ok is a JSON number 1, not a string';
     like $out, qr/"agents":2\b/,  'agents is a JSON number';
     like $out, qr/"pinged":2\b/,  'pinged is a JSON number';
-    is_deeply $j, { ok => 1, agents => 2, pinged => 2, failed => [], %QUIET }, 'values';
+    is_deeply $j, { ok => 1, agents => 2, pinged => 2, failed => [], %QUIET,
+        mldsa_blockers => unknown_blockers(qw(host-a host-b)) }, 'values';
     like $out, qr/"failed":\[\]/, 'failed is an empty JSON array when all phases pass';
     is $LAST_EXIT, 0, 'all phases pass: exit status 0';
     is_deeply [ sort map { $_->{name} } @{ $ping_calls[0]{hosts} } ], [ qw(host-a host-b) ],
@@ -348,8 +357,8 @@ subtest 'quiet pass: all counts 0, arrays empty, old fields unchanged' => sub {
     add_agent('host-q');
     $ping_result = sub { [ { host => 'host-q', status => 'ok' } ] };
     my ($ok, $err, $out) = run_maintain({ json => 1 });
-    is_deeply decode_json($out), { ok => 1, agents => 3, pinged => 1, failed => [], %QUIET },
-        'quiet pass';
+    is_deeply decode_json($out), { ok => 1, agents => 3, pinged => 1, failed => [], %QUIET,
+        mldsa_blockers => unknown_blockers(qw(host-a host-b host-q)) }, 'quiet pass';
     like $out, qr/"renewed":\[\]/, 'renewed is an empty array';
     like $out, qr/"renew_failed":\[\]/, 'renew_failed is an empty array';
 };
