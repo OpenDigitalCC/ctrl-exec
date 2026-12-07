@@ -472,7 +472,7 @@ push @fixtures, (
     {
         label   => 'agent: an unknown top-level key, and keys in [tags], are accepted',
         expect  => { s => 'OK path=/opt/s.sh|profile=p|run_as=nobody' },
-        agent   => $REQUIRED . "colour = blue\n[tags]\nrole = web\nscript_dirs = /nowhere\n"
+        agent   => $REQUIRED . "colour = blue\n[tags]\nrole = web\nscripts = /nowhere\n"
                  . "[profile p]\nrun_as = nobody\n",
         scripts => "s = /opt/s.sh profile=p\n",
         names   => [qw(s)],
@@ -504,6 +504,37 @@ push @fixtures, (
         label   => 'config error: an unknown section with no keys (both must reject)',
         expect  => { s => 'CONFIG-ERROR' },
         agent   => $REQUIRED . "[profile p]\nrun_as = nobody\n[Globals]\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    # T-162: a [tags] name that is a top-level setting is refused by both
+    # parsers, in any case; other tag names are accepted as before.
+    {
+        label   => 'config error: a tag named like a top-level setting (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[tags]\nrole = web\nport = 1\n[profile p]\nrun_as = nobody\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'config error: a tag named like a setting in another case (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[TAGS]\nTLS_Require_PQ = yes\n[profile p]\nrun_as = nobody\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'config error: allowed_ips as a tag, after a profile and back (both must reject)',
+        expect  => { s => 'CONFIG-ERROR' },
+        agent   => $REQUIRED . "[profile p]\nrun_as = nobody\n[tags]\nallowed_ips = 10.0.0.1\n",
+        scripts => "s = /opt/s.sh profile=p\n",
+        names   => [qw(s)],
+    },
+    {
+        label   => 'agent: tags that only look like settings (prefix, suffix, profile keys) are accepted',
+        expect  => { s => 'OK path=/opt/s.sh|profile=p|run_as=nobody' },
+        agent   => $REQUIRED . "[tags]\nportal = 1\nmy_bind = x\ncaps = a\nrun_as = b\nkeys = c\n"
+                 . "[profile p]\nrun_as = nobody\n",
         scripts => "s = /opt/s.sh profile=p\n",
         names   => [qw(s)],
     },
@@ -664,7 +695,7 @@ push @fixtures, (
         ['strict, padded',              "  script_ownership   =   strict  \n", 'OK path=/opt/s.sh|profile=default|run_as=nobody|nnp=1|caps=|writable=|input=context|output=stored|ownership=strict'],
         ['last value wins (bad, strict)', "script_ownership = bogus\nscript_ownership = strict\n", 'OK path=/opt/s.sh|profile=default|run_as=nobody|nnp=1|caps=|writable=|input=context|output=stored|ownership=strict'],
         ['last value wins (strict, warn)', "script_ownership = strict\nscript_ownership = warn\n", 'OK path=/opt/s.sh|profile=default|run_as=nobody|nnp=1|caps=|writable=|input=context|output=stored|ownership=warn'],
-        ['in [tags] is a tag, not the setting', "[tags]\nscript_ownership = strict\n", 'OK path=/opt/s.sh|profile=default|run_as=nobody|nnp=1|caps=|writable=|input=context|output=stored|ownership=warn'],
+        ['in [tags] is refused (T-162)', "[tags]\nscript_ownership = strict\n", 'CONFIG-ERROR'],
         ['bad value',                   "script_ownership = off\n",            'CONFIG-ERROR'],
         ['upper case',                  "script_ownership = STRICT\n",         'CONFIG-ERROR'],
         ['inline comment',              "script_ownership = strict # later\n", 'CONFIG-ERROR'],
@@ -846,7 +877,7 @@ my @SP_CASES = (
     ['double slash, ..x component',  "script_path = /usr//bin:/opt/..x/.y\n",    '/usr//bin:/opt/..x/.y'],
     ['last value wins (bad, good)',  "script_path = bin\nscript_path = /bin\n",  '/bin'],
     ['last value wins (good, bad)',  "script_path = /bin\nscript_path = bin\n",  $SP_DEFAULT],
-    ['in [tags] is a tag',           "[tags]\nscript_path = /evil\n",            $SP_DEFAULT],
+    ['in [tags] is refused (T-162)', "[tags]\nscript_path = /evil\n",            undef],
     ['in a profile is refused (T-161)', "[profile x]\nscript_path = /evil\n",       undef],
     ['4090 bytes (the bound)',       "script_path = /" . ('a' x 4089) . "\n",    '/' . ('a' x 4089)],
     ['4091 bytes',                   "script_path = /" . ('a' x 4090) . "\n",    $SP_DEFAULT],
@@ -900,6 +931,18 @@ subtest 'script_path: the same reason from both parsers' => sub {
         like $err, qr/\Qinvalid script_path in '$a' ($why) - using the default PATH\E/,
             "$lbl: '$why' from both";
     }
+};
+
+# The executor's list of top-level keys is Exec::Agent::Config::AGENT_CONF_KEYS
+# (T-162): a tag named like one is refused by both, so the lists must be equal.
+subtest 'the executor and the agent share the top-level key list' => sub {
+    open my $fh, '<', "$Bin/../src/ctrl-exec-executor.c" or die $!;
+    my $src = do { local $/; <$fh> };
+    my ($block) = $src =~ /conf_keys\[\]\s*=\s*\{(.*?)NULL\s*\}/s;
+    ok defined $block, 'the executor has conf_keys';
+    my @c = sort $block =~ /"([a-z_]+)"/g;
+    is_deeply \@c, [ sort keys %{ Exec::Agent::Config::AGENT_CONF_KEYS() } ],
+        'conf_keys equals AGENT_CONF_KEYS';
 };
 
 for my $fx (@fixtures) {

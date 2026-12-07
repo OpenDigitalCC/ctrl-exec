@@ -434,14 +434,37 @@ subtest 'T-161: an unknown section is refused, whatever it holds' => sub {
     }
 };
 
+subtest 'T-162: a [tags] name that is a top-level setting is refused, in any case' => sub {
+    for my $key (qw(port allowed_ips tls_require_pq script_dirs auth_hook bind rate_limit_probe), 'Port', 'TLS_REQUIRE_PQ', 'Allowed_IPs') {
+        my ($path, $c, $err) = refused($REQ . "[tags]\nenv = prod\n$key = x\n");
+        ok !$c, "$key: refused";
+        ok Exec::Agent::Config::is_conf_error($err), "$key: a ConfError (exit 78 at start)";
+        is "$err", "'$path' line 7: '$key' is a top-level setting, not a [tags] name:"
+            . " move it above the first [section]\n", "$key: file, line, key and the fix";
+    }
+    # Back in [tags] after a profile, and in a second [tags] section.
+    my ($path, $c, $err) = refused($REQ . "[profile p]\nrun_as = nobody\n[tags]\nbind = 1.2.3.4\n");
+    like "$err", qr/line 8: 'bind' is a top-level setting, not a \[tags\] name/, 'a [tags] after a profile';
+    ($path, $c, $err) = refused($REQ . "[tags]\na = b\n[TAGS]\nca = c\n");
+    like "$err", qr/line 8: 'ca' is a top-level setting, not a \[tags\] name/, 'a second, upper-case [TAGS]';
+};
+
+subtest 'T-162: tags that are not settings load as before' => sub {
+    my $path = write_temp($REQ . "[tags]\nenv = prod\nportal = 1\nmy_bind = x\nrun_as = a\ncaps = b\nRole = web\n");
+    my $c = eval { Exec::Agent::Config::load_config($path) };
+    ok $c, 'loads' or diag $@;
+    is_deeply $c->{tags}, { env => 'prod', portal => 1, my_bind => 'x', run_as => 'a', caps => 'b', Role => 'web' },
+        'every tag kept';
+};
+
 subtest 'T-161: valid files still load' => sub {
-    my $path = write_temp($REQ . "tls_require_pq = yes\ncolour = blue\n[tags]\nenv = prod\nport = 1\n"
+    my $path = write_temp($REQ . "tls_require_pq = yes\ncolour = blue\n[tags]\nenv = prod\nsite = 1\n"
         . "[TAGS]\nrole = web\n[profile default]\nrun_as = nobody\ncaps = CAP_KILL\nwritable = /var/x\nno_new_privileges = no\n"
         . "[profile  second]\nrun_as = root\n");
     my $c = eval { Exec::Agent::Config::load_config($path) };
     ok $c, 'loads' or diag $@;
     is $c->{tls_require_pq}, 'yes', 'top-level key above the sections read';
-    is_deeply $c->{tags}, { env => 'prod', port => 1, role => 'web' }, 'any key in [tags] is a tag';
+    is_deeply $c->{tags}, { env => 'prod', site => 1, role => 'web' }, 'any name that is not a top-level setting is a tag';
     is $c->{profiles}{default}{run_as}, 'nobody', 'profile read';
     is_deeply $c->{profiles}{default}{caps}, ['CAP_KILL'], 'caps read';
     ok exists $c->{profiles}{second}, 'second profile read';

@@ -57,7 +57,7 @@ sub cert_serial_hex ($pem_path) {
 }
 
 sub make_csr ($dir, $name) {
-    system('openssl', 'genrsa', '-out', "$dir/$name.key", 2048) == 0 or die;
+    system('openssl', 'genrsa', '-out', "$dir/$name.key", 3072) == 0 or die;
     system("openssl req -new -key $dir/$name.key -out $dir/$name.csr -subj /CN=$name 2>/dev/null") == 0 or die;
     open my $fh, '<', "$dir/$name.csr" or die; local $/; return scalar <$fh>;
 }

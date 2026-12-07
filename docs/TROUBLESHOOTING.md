@@ -267,6 +267,62 @@ The dispatcher's `ctrl-exec.conf` has no sections; a line in it that is indented
 `[section]` header, or has no `=` is refused the same way, with the file and line.
 
 
+### "allowed_ips entry ... " and "is a top-level setting, not a [tags] name"
+
+From 0.14.27 `allowed_ips` never fails open. An entry the agent cannot parse stops
+it starting (exit 78), and `ctrl-exec-agent self-check` and `doctor` print the same
+message; before, the entry was dropped with a log warning, and a list left with no
+valid entry allowed every address:
+
+```
+'/etc/ctrl-exec-agent/agent.conf': allowed_ips entry '10.0.0.0/33': the prefix length must be a number from 1 to 32
+'/etc/ctrl-exec-agent/agent.conf': allowed_ips entry '0.0.0.0/0': a /0 prefix allows every address; remove allowed_ips instead
+'/etc/ctrl-exec-agent/agent.conf': allowed_ips entry 'fd00::1': allowed_ips is IPv4 only; use bind and a host firewall to restrict an IPv6 source
+'/etc/ctrl-exec-agent/agent.conf': allowed_ips entry '10.0.0': not an IPv4 address (a.b.c.d) or CIDR prefix (a.b.c.d/N)
+'/etc/ctrl-exec-agent/agent.conf': allowed_ips is set but holds no entry; remove the line to allow every address
+```
+
+Fix: correct or delete the named entry (prefix lengths 1 to 32 are all valid now), or
+remove the `allowed_ips` line to allow every address. For an IPv6 source use `bind`
+and a host firewall rule.
+
+A tag in `[tags]` named like a top-level setting is refused the same way:
+
+```
+'/etc/ctrl-exec-agent/agent.conf' line 31: 'port' is a top-level setting, not a [tags] name: move it above the first [section]
+```
+
+Move the line above the first `[section]` if it is a setting, or rename the tag. The
+pre-upgrade script `tools/check-agent-conf-placement.sh` lists both.
+
+### "agent key is RSA 2048 bits; the minimum is 3072"
+
+From 0.14.27 the dispatcher signs an agent certificate only for an RSA key of at least
+3072 bits, at pairing and at renewal:
+
+```
+agent key is RSA 2048 bits; the minimum is 3072
+```
+
+At pairing the approval fails with that message. At renewal the renewal fails like any
+other (counted in `maintain` as `RENEW_FAILED`, logged `ACTION=renew`, shown as the
+`renew_error` of `ced ping --json`) and the agent keeps its certificate until it
+expires. `ctrl-exec-agent` makes 4096-bit keys, so this is a key made by other
+tools. `ctrl-exec-dispatcher doctor` reports an agent whose certificate has such a
+key (`agent-cert-key-small`, from what the dispatcher saw at its last ping).
+
+Fix: re-pair the agent with a new key: on the agent
+`sudo ctrl-exec-agent request-pairing --dispatcher <dispatcher> --rekey`, then
+`sudo ctrl-exec-dispatcher approve <reqid>`.
+
+### "handshake failure" from an API client after 0.14.27
+
+From 0.14.27 the dispatcher's API listener offers the key-exchange groups X25519 and
+the ML-KEM hybrids only (P-256 and P-384 on their own are not offered). A client that
+supports neither fails the handshake. Any OpenSSL since 1.1.1 supports X25519; check
+a client with `openssl s_client -connect <host>:<port> -groups X25519`.
+
+
 ### Validate before you start
 
 After editing `agent.conf` or `scripts.conf`, check the configuration before

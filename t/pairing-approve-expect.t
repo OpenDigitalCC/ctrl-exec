@@ -25,7 +25,7 @@ use Exec::Agent::AgentPairing qw();
 }
 
 my $csr = Exec::Agent::AgentPairing::generate_key_and_csr(
-    hostname => 'lab-1.example.com', bits => 2048)->{csr_pem};
+    hostname => 'lab-1.example.com', bits => 3072)->{csr_pem};
 
 sub rig {
     my %r = map { $_ => File::Temp::tempdir(CLEANUP => 1) } qw(ca pair reg);

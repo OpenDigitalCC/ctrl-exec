@@ -85,4 +85,34 @@ subtest "T-161: self-check and doctor name the line" => sub {
     like $dr, qr/line 7: 'tls_require_pq' is a top-level setting/, "doctor prints the line";
 };
 
+# T-162: allowed_ips never fails open, and a [tags] name that is a setting is
+# refused: exit 78, the entry or line named, in start, self-check and doctor.
+subtest "T-162: an allowed_ips entry that does not parse -> exit 78 naming it" => sub {
+    for my $c (['fd00::1', qr/allowed_ips entry 'fd00::1': allowed_ips is IPv4 only; use bind and a host firewall/],
+               ['0.0.0.0/0', qr/allowed_ips entry '0\.0\.0\.0\/0': a \/0 prefix allows every address; remove allowed_ips instead/],
+               ['10.0.0.0/33', qr/allowed_ips entry '10\.0\.0\.0\/33': the prefix length must be a number from 1 to 32/]) {
+        my ($value, $re) = @$c;
+        my $conf = $base . "allowed_ips = $value\n";
+        my ($code, $out) = run_serve($conf, "");
+        is $code, 78, "$value: exits EX_CONFIG (78)";
+        like $out, qr/configuration error/i, "$value: framed as a configuration error";
+        like $out, $re, "$value: names the entry and why";
+        like $out, qr{\Q$dir\E/agent\.conf'}, "$value: and the file";
+        my $ac = "$dir/agent.conf";
+        my $sc = `$^X -Ilib $bin self-check --config $ac --allowlist $dir/scripts.conf 2>&1`;
+        isnt $? >> 8, 0, "$value: self-check fails";
+        like $sc, $re, "$value: self-check prints it";
+        my $dr = `$^X -Ilib $bin doctor --config $ac --allowlist $dir/scripts.conf 2>&1`;
+        isnt $? >> 8, 0, "$value: doctor reports a problem";
+        like $dr, $re, "$value: doctor prints it";
+    }
+};
+
+subtest "T-162: a [tags] name that is a top-level setting -> exit 78 naming the line" => sub {
+    my ($code, $out) = run_serve($base . "[tags]\nenv = prod\nBind = 127.0.0.1\n", "");
+    is $code, 78, "exits EX_CONFIG (78)";
+    like $out, qr{\Q$dir\E/agent\.conf' line 7: 'Bind' is a top-level setting, not a \[tags\] name: move it above the first \[section\]},
+        "names file, line, key and the fix";
+};
+
 done_testing;

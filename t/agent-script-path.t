@@ -101,8 +101,8 @@ subtest 'load: unset is the default, set is used, invalid falls back with a warn
     $c = conf("script_path = /usr/bin\nscript_path = /bin\n");
     is Exec::Agent::Config::script_path($c), '/bin', 'the last value wins';
 
-    $c = conf("[tags]\nscript_path = /evil\n");
-    is Exec::Agent::Config::script_path($c), $DEFAULT, 'in [tags] it is a tag, not the setting';
+    $c = eval { conf("[tags]\nscript_path = /evil\n") };
+    like "$@", qr/'script_path' is a top-level setting, not a \[tags\] name/, 'in [tags] it is refused (T-162), never a tag';
 
     $c = conf("script_path = usr/bin:/bin\n");
     ok $c, 'invalid: the config still loads (report, do not break)';

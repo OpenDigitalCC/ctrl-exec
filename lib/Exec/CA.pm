@@ -13,6 +13,10 @@ use Exec::Random   qw(hex_bytes);
 use Exec::CertInfo qw();
 use Exec::DispatcherConfig qw();
 
+# The smallest RSA key the dispatcher signs a certificate for (T-162): pairing and
+# renewal refuse a CSR below it. Keys ctrl-exec generates are 4096 bits.
+use constant MIN_RSA_BITS => 3072;
+
 
 # Default CA directory: the dispatcher config dir (see Exec::DispatcherConfig).
 sub _default_ca_dir () { return Exec::DispatcherConfig::conf_dir() }
@@ -349,6 +353,13 @@ sub _validate_csr ($csr_path, $expected_cn = undef) {
     my $text = _run_or_capture('openssl', 'req', '-in', $csr_path, '-noout', '-text');
 
     my ($bits) = $text =~ /Public-Key:\s*\((\d+)\s*bit\)/;
+    # RSA agent keys: at least MIN_RSA_BITS (T-162; ctrl-exec makes 4096, so a
+    # smaller key comes from other tooling). Any other key type: as before.
+    if ($text =~ /Public Key Algorithm:\s*rsaEncryption/) {
+        croak "agent key is RSA " . ($bits // 'unknown') . " bits; the minimum is "
+            . MIN_RSA_BITS
+            unless defined $bits && $bits >= MIN_RSA_BITS;
+    }
     croak "CSR public key too small (need >= 2048 bits)"
         unless defined $bits && $bits >= 2048;
 

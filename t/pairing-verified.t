@@ -63,7 +63,7 @@ quiet(sub {
         Exec::CA::generate_dispatcher_cert(ca_dir => $d, bits => 2048,
             cert => "$d/dispatcher.crt", key => "$d/dispatcher.key");
     }
-    system('openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes',
+    system('openssl', 'req', '-new', '-newkey', 'rsa:3072', '-nodes',
         '-keyout', "$dir/agent.key", '-out', "$dir/agent.csr",
         '-subj', '/CN=agent-01') == 0 or die "csr failed";
 });

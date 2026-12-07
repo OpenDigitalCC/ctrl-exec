@@ -251,6 +251,12 @@ sub load_config ($path = undef) {
         if ($line =~ /^\s*(\w+[\w-]*)\s*=\s*(.+?)\s*$/) {
             my ($k, $v) = ($1, $2);
             if ($section eq 'tags') {
+                # A tag named like a top-level setting is refused (T-162): it is
+                # a setting written after [tags], which would be read as a tag
+                # and do nothing. Any case, as the executor compares.
+                _conf_error("'$path' line $.: '$k' is a top-level setting, not a"
+                    . " [tags] name: move it above the first [section]")
+                    if AGENT_CONF_KEYS->{lc $k};
                 $config{tags}{$k} = $v;
             }
             elsif ($section eq 'profile') {
@@ -564,52 +570,40 @@ sub _validate_config ($config, $path) {
         }
     }
 
-    # Parse allowed_ips from comma-separated string into arrayref.
-    # Validate CIDR prefix lengths AND the dotted-quad itself at load time,
-    # rejecting invalid entries with a warning so ip_allowed only ever sees
-    # well-formed, canonical entries. Canonicalising the octets here (stripping
-    # leading zeros) is what makes ip_allowed's string-eq match safe: the live
-    # peer IP from the socket is canonical, so a zero-padded config entry like
-    # "10.00.0.0/16" would otherwise compare "00" ne "0" and silently never
-    # match - failing open by omission. We normalise instead, or warn-and-drop.
-    if (my $raw = $config->{allowed_ips}) {
-        my @candidates = grep { length } map { s/^\s+|\s+$//gr } split /,/, $raw;
+    # Parse allowed_ips from a comma-separated string into an arrayref of
+    # canonical entries ("a.b.c.d" or "a.b.c.d/N", N 1-32). An entry that does
+    # not parse is a ConfError naming it (T-162): allowed_ips is the control that
+    # still holds if a certificate is forged, so it never drops an entry and never
+    # falls back to allowing every address. ip_allowed matches on integers.
+    # An empty value is unset, as for any other setting; a value of only commas
+    # and blanks is an error (below), never "allow everyone".
+    if (defined $config->{allowed_ips} && $config->{allowed_ips} =~ /\S/) {
+        my @candidates = grep { length } map { s/^\s+|\s+$//gr } split /,/, $config->{allowed_ips};
+        _conf_error("'$path': allowed_ips is set but holds no entry; remove the line"
+            . " to allow every address")
+            unless @candidates;
         my @entries;
         for my $entry (@candidates) {
-            my ($addr, $prefix_len);
-            if ($entry =~ m{/}) {
-                ($addr, $prefix_len) = split m{/}, $entry, 2;
-                unless (defined $prefix_len && $prefix_len =~ /^\d+$/ &&
-                        grep { $prefix_len == $_ } (8, 16, 24)) {
-                    Exec::Log::log_action('WARNING', {
-                        ACTION => 'config-warn',
-                        ENTRY  => $entry,
-                        MSG    => 'unsupported prefix length',
-                    });
-                    next;
-                }
-            }
-            else {
-                $addr = $entry;
+            my $why = "'$path': allowed_ips entry '$entry'";
+            _conf_error("$why: allowed_ips is IPv4 only; use bind and a host firewall"
+                . " to restrict an IPv6 source")
+                if $entry =~ /:/;
+            my ($addr, $prefix_len) = split m{/}, $entry, 2;
+            if (defined $prefix_len) {
+                _conf_error("$why: the prefix length must be a number from 1 to 32")
+                    unless $prefix_len =~ /^\d{1,3}$/ && $prefix_len <= 32;
+                $prefix_len += 0;
+                _conf_error("$why: a /0 prefix allows every address; remove"
+                    . " allowed_ips instead")
+                    if $prefix_len == 0;
             }
             my $canon_addr = _normalize_ipv4($addr);
-            unless (defined $canon_addr) {
-                Exec::Log::log_action('WARNING', {
-                    ACTION => 'config-warn',
-                    ENTRY  => $entry,
-                    MSG    => 'malformed IPv4 address',
-                });
-                next;
-            }
+            _conf_error("$why: not an IPv4 address (a.b.c.d) or CIDR prefix (a.b.c.d/N)")
+                unless defined $canon_addr;
             push @entries,
                 defined $prefix_len ? "$canon_addr/$prefix_len" : $canon_addr;
         }
-        if (@entries) {
-            $config->{allowed_ips} = \@entries;
-        }
-        else {
-            delete $config->{allowed_ips};
-        }
+        $config->{allowed_ips} = \@entries;
     }
     else {
         delete $config->{allowed_ips};
@@ -1480,45 +1474,30 @@ sub _normalize_ipv4 ($addr) {
     return join '.', map { $_ + 0 } @oct;
 }
 
+# The four octets of a canonical IPv4 as one 32-bit integer.
+sub _ipv4_int ($addr) {
+    return unpack 'N', pack 'C4', split /\./, $addr;
+}
+
 # Check whether a peer IP is permitted by the allowed_ips list.
-# Returns 1 if the IP matches any entry, 0 otherwise.
-# Supports exact IPs and CIDR prefixes /8, /16, /24 only.
-# Invalid entries are filtered out and canonicalised at config load time, so
-# every entry here is a well-formed dotted-quad with no leading zeros; the live
-# peer IP from the socket is likewise canonical, so string-eq octet matching is
-# sound. IPv6 addresses (containing ':') return 0 silently.
+# Returns 1 if the IP matches any entry, 0 otherwise. An entry is an address
+# (an exact match) or a CIDR prefix of any length 1-32, compared as integers
+# under the prefix's mask. The entries were validated and canonicalised at
+# config load; an entry that is not well formed matches nothing here. A peer
+# that is not an IPv4 address (IPv6 included) is never allowed.
 sub ip_allowed ($ip, $allowed_ref) {
-    # IPv6: not supported - return 0 silently
-    return 0 if $ip =~ /:/;
+    my $canon = _normalize_ipv4($ip);
+    return 0 unless defined $canon;
+    my $peer = _ipv4_int($canon);
 
     for my $entry (@$allowed_ref) {
-        if ($entry !~ m{/}) {
-            # Exact IP match
-            return 1 if $ip eq $entry;
-        }
-        else {
-            my ($network, $prefix_len) = split m{/}, $entry, 2;
-
-            # Unsupported prefix lengths were filtered at load time; skip silently
-            next unless defined $prefix_len && $prefix_len =~ /^\d+$/ &&
-                        grep { $prefix_len == $_ } (8, 16, 24);
-
-            my @ip_oct  = split /\./, $ip,      4;
-            my @net_oct = split /\./, $network,  4;
-
-            if ($prefix_len == 8) {
-                return 1 if $ip_oct[0] eq $net_oct[0];
-            }
-            elsif ($prefix_len == 16) {
-                return 1 if $ip_oct[0] eq $net_oct[0]
-                         && $ip_oct[1] eq $net_oct[1];
-            }
-            elsif ($prefix_len == 24) {
-                return 1 if $ip_oct[0] eq $net_oct[0]
-                         && $ip_oct[1] eq $net_oct[1]
-                         && $ip_oct[2] eq $net_oct[2];
-            }
-        }
+        my ($network, $prefix_len) = split m{/}, $entry, 2;
+        $prefix_len = 32 unless defined $prefix_len;
+        next unless $prefix_len =~ /^\d{1,2}$/ && $prefix_len >= 1 && $prefix_len <= 32;
+        my $net = _normalize_ipv4($network);
+        next unless defined $net;
+        my $mask = (0xFFFFFFFF << (32 - $prefix_len)) & 0xFFFFFFFF;
+        return 1 if ($peer & $mask) == (_ipv4_int($net) & $mask);
     }
 
     return 0;

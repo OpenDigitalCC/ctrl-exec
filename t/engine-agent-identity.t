@@ -118,7 +118,7 @@ my $n = 0;
 sub agent_cert ($cn, $ca_dir = $CA) {
     my $d = "$dir/agent-" . ++$n;
     mkdir $d or die;
-    my $k = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => $cn, bits => 2048);
+    my $k = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => $cn, bits => 3072);
     my $crt = quiet(sub { Exec::CA::sign_csr(csr_pem => $k->{csr_pem}, ca_dir => $ca_dir) });
     spew("$d/agent.crt", $crt);
     spew("$d/agent.key", $k->{key_pem});
@@ -184,7 +184,10 @@ sub _append ($p, $t) { sysopen my $fh, $p, O_WRONLY | O_APPEND | O_CREAT or retu
 sub _answer ($ac, $method, $path) {
     return encode_json({ exit => 0, stdout => "hi\n", stderr => '', host => $ac->{cn} })
         if $path eq '/run';
-    return encode_json({ status => 'ok', version => 't', host => $ac->{cn} }) if $path eq '/ping';
+    # $ac->{ping_expiry}: report the certificate's expiry, as a real agent does.
+    return encode_json({ status => 'ok', version => 't', host => $ac->{cn},
+        ($ac->{ping_expiry} ? (expiry => Exec::CertInfo::expiry_from_path($ac->{cert})) : ()) })
+        if $path eq '/ping';
     return encode_json({ status => 'done', exit => 0, stdout => '', stderr => '' })
         if $path =~ m{^/result/};
     return encode_json({ status => 'ok', scripts => [] }) if $path eq '/capabilities';
@@ -443,7 +446,7 @@ sub approve (%o) {
 }
 
 subtest 'an agent paired with --name works' => sub {
-    my $k = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'chosen-name', bits => 2048);
+    my $k = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'chosen-name', bits => 3072);
     my $crt = approve(hostname => 'chosen-name', csr => $k->{csr_pem}, port => 7443);
     is rec('chosen-name')->{agent_cn}, 'chosen-name', 'pairing records the signed CN';
     is rec('chosen-name')->{agent_cn_source}, 'pairing', 'source: pairing';
@@ -476,7 +479,7 @@ subtest 'approve --replace: the new agent works at the old one\'s address' => su
     # The node's own address (every other entry here is on 127.0.0.1).
     Exec::Registry::register_agent(hostname => 'old-node', ip => '192.0.2.7',
         agent_cn => 'old-node', registry_dir => $REG);
-    my $k = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'new-node', bits => 2048);
+    my $k = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'new-node', bits => 3072);
     my $crt = approve(hostname => 'new-node', csr => $k->{csr_pem}, port => 7443, replace => 1,
         extra => { source_ip => '192.0.2.7' });
     ok !rec('old-node'), 'the old entry is removed';
@@ -525,6 +528,90 @@ subtest 'doctor and list-agents show the identity' => sub {
     like $out, qr/^agent-03\s.*agent_cn=unrecorded$/m, 'list-agents: unrecorded';
     unlike $out, qr/^agent-01\s.*agent_cn=/m, 'list-agents: nothing when CN == name';
 };
+
+# --- T-162: the RSA floor, seen from the dispatcher -------------------------
+
+# An agent certificate for a key of $bits bits, signed by $CA the way the
+# dispatcher signs one, but without the CSR check (an agent whose certificate
+# predates the floor, or came from other tooling).
+sub weak_agent_cert ($cn, $bits) {
+    my $d = "$dir/weak-" . ++$n;
+    mkdir $d or die;
+    system('openssl', 'genrsa', '-out', "$d/agent.key", $bits) == 0 or die;
+    system('openssl', 'req', '-new', '-key', "$d/agent.key", '-out', "$d/agent.csr",
+           '-subj', "/CN=$cn") == 0 or die;
+    Exec::CA::_sign_leaf(csr_path => "$d/agent.csr", out_path => "$d/agent.crt", days => 30,
+        ca_cert => "$CA/ca.crt", ca_key => "$CA/ca.key", role => 'agent');
+    return { dir => $d, cert => "$d/agent.crt", key => "$d/agent.key", cn => $cn };
+}
+
+subtest 'T-162: approving a pairing request whose key is under 3072 bits is refused' => sub {
+    my $small = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'small-key', bits => 2048);
+    my $ok = eval { approve(hostname => 'small-key', csr => $small->{csr_pem}, port => 7443); 1 };
+    ok !$ok, 'approval fails';
+    like $@, qr/agent key is RSA 2048 bits; the minimum is 3072/, 'naming the size and the minimum';
+    ok !rec('small-key'), 'the agent is not registered';
+    my $big = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'big-key', bits => 3072);
+    ok eval { approve(hostname => 'big-key', csr => $big->{csr_pem}, port => 7443); 1 }, 'a 3072-bit key is approved'
+        or diag $@;
+    ok rec('big-key'), 'and registered';
+};
+
+subtest 'T-162: the RSA size of the certificate an agent presents is seen at ping' => sub {
+    is Exec::CertInfo::rsa_key_bits(undef), undef, 'no certificate: undef';
+    my $good = agent_cert('size-ok');
+    my $weak = weak_agent_cert('size-small', 2048);
+    $_->{ping_expiry} = 1 for $good, $weak;
+    my $pg = start_agent($good);
+    my $pw = start_agent($weak);
+    reg('size-ok',    $pg, agent_cn => 'size-ok');
+    reg('size-small', $pw, agent_cn => 'size-small');
+
+    my $r = ping('size-ok');
+    is $r->{status}, 'ok', 'ping ok';
+    is $r->{cert_key_bits}, 3072, 'the ping result carries the key size (3072 here)';
+    is rec('size-ok')->{cert_key_bits}, 3072, 'and the registry records it';
+
+    $r = ping('size-small');
+    is $r->{status}, 'ok', 'an agent below the floor is still reached';
+    is $r->{cert_key_bits}, 2048, 'its 2048 bits are reported';
+    is rec('size-small')->{cert_key_bits}, 2048, 'and recorded';
+
+    require Exec::Doctor::Dispatcher;
+    my @f = Exec::Doctor::Dispatcher::_registry_checks({ registry_dir => $REG, ca_dir => $CA });
+    my @small = grep { $_->{check} eq 'agent-cert-key-small' } @f;
+    is scalar(@small), 1, 'doctor: exactly one agent is reported';
+    like $small[0]{what}, qr/Agent 'size-small': its certificate key is RSA 2048 bits; the minimum is 3072, so this dispatcher refuses to renew it\./,
+        'doctor: names the agent, the size and the minimum';
+    like $small[0]{fix}, qr/on size-small: sudo ctrl-exec-agent request-pairing --dispatcher .* --rekey, then: sudo ctrl-exec-dispatcher approve/,
+        'doctor: and the re-pair fix';
+    is $small[0]{severity}, 'problem', 'doctor: a problem';
+
+    seen($pg); seen($pw);
+};
+
+subtest 'T-162: renewing a certificate whose key is under 3072 bits fails, it does not crash' => sub {
+    my $weak = weak_agent_cert('renew-small', 2048);
+    $weak->{ping_expiry} = 1;
+    my $pw = start_agent($weak);
+    reg('renew-small', $pw, agent_cn => 'renew-small');
+    my $ok = eval { quiet(sub { Exec::Engine::_renew_one(host => '127.0.0.1', port => $pw,
+        name => 'renew-small', config => \%CFG, reqid => 'r162') }); 1 };
+    ok !$ok, 'renewal: refused';
+    like $@, qr/\Aagent key is RSA 2048 bits; the minimum is 3072\b/, 'with the size and the minimum';
+    ok !defined(rec('renew-small')->{staged_expiry}), 'nothing was staged';
+
+    # Through ping_all with the certificate due for renewal, it is the existing
+    # renewal-failure path: renew_error set, status still ok, no exception.
+    my $r = quiet(sub { Exec::Engine::ping_all(hosts => [ entry('renew-small') ],
+        config => { %CFG, cert_days => 3650 }, renew => 1)->[0] });
+    is $r->{status}, 'ok', 'ping_all returns normally';
+    like $r->{renew_error} // '', qr/agent key is RSA 2048 bits; the minimum is 3072/,
+        'the failure is reported as renew_error (counted by maintain as RENEW_FAILED)';
+    ok !$r->{renewed}, 'not marked renewed';
+    seen($pw);
+};
+
 
 stop_agents();
 done_testing();

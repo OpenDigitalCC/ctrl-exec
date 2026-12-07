@@ -101,6 +101,20 @@ sub x509_cn ($x509) {
     return (defined $cn && length $cn) ? $cn : undef;
 }
 
+# The size in bits of the RSA public key of an X509 object (as the verify
+# callback gets it), or undef when the key is not RSA or cannot be read (T-162).
+sub rsa_key_bits ($x509) {
+    return unless $x509;
+    require IO::Socket::SSL;   # loads and initialises Net::SSLeay
+    my $bits = eval {
+        my $pkey = Net::SSLeay::X509_get_pubkey($x509) or return;
+        my $b = Net::SSLeay::EVP_PKEY_id($pkey) == 6 ? Net::SSLeay::EVP_PKEY_bits($pkey) : undef;   # 6: RSA
+        Net::SSLeay::EVP_PKEY_free($pkey);
+        $b;
+    };
+    return (defined $bits && $bits > 0) ? $bits + 0 : undef;
+}
+
 # The public key (PEM) of a certificate ('x509') or a certificate request
 # ('req') held in a PEM string, or undef. Two values are compared to tell
 # whether a certificate and a CSR carry the same key.

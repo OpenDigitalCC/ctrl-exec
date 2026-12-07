@@ -29,7 +29,7 @@ sub dates {
 }
 
 Exec::CA::generate_ca(ca_dir => $CONF, days => 30, bits => 2048);
-my $a = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-host', bits => 2048);
+my $a = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-host', bits => 3072);
 spit("$CONF/agent.key", $a->{key_pem});
 
 subtest 'issued leaf certificates start an hour in the past' => sub {

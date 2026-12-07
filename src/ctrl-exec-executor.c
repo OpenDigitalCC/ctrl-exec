@@ -202,6 +202,24 @@ static int is_profile_key(const char *k) {
            strcmp(k, "writable") == 0 || strcmp(k, "no_new_privileges") == 0;
 }
 
+/* The top-level agent.conf keys: Exec::Agent::Config::AGENT_CONF_KEYS. A tag
+ * in [tags] named like one of them is refused (T-162), in any case. KEEP IN SYNC;
+ * t/exec-conformance.t compares the two lists. */
+static const char *const conf_keys[] = {
+    "port", "bind", "cert", "key", "ca", "trusted_dispatchers_path",
+    "revoked_serials", "cert_staging_path", "tls_require_pq",
+    "script_dirs", "script_ownership", "script_path", "executor_socket",
+    "allowed_ips", "rate_limit_disable", "rate_limit_volume", "rate_limit_probe",
+    "auth_hook", "auth_hook_timeout", "max_children", "stdin_timeout",
+    "max_input_bytes", "input_dir", "async_runs_dir", NULL
+};
+
+static int is_conf_key(const char *k) {
+    for (int i = 0; conf_keys[i]; i++)
+        if (strcasecmp(k, conf_keys[i]) == 0) return 1;
+    return 0;
+}
+
 static int set_profile_field(profile_t *p, const char *k, const char *v,
                              const char *path) {
     if (strcmp(k, "run_as") == 0) {
@@ -532,6 +550,13 @@ static int parse_agent_conf(const char *path, config_t *c) {
                 rc = -1; break;
             }
             if (set_profile_field(cur, k, v, path) != 0) { rc = -1; break; }
+        } else if (!toplevel) {
+            /* [tags]: any other section was refused at its header (T-162) */
+            if (is_conf_key(k)) {
+                fprintf(stderr, "'%s' line %lu: '%s' is a top-level setting, not a [tags] name: move it above the first [section]\n",
+                        path, lineno, k);
+                rc = -1; break;
+            }
         } else if (toplevel) {
             if (strcmp(k, "profiles") == 0 || strcmp(k, "tags") == 0) {
                 /* names the Perl parser keeps its own tables under */

@@ -250,7 +250,7 @@ sub ping_from ($D, $name = $NAME, $target = "127.0.0.1:$PORT", %o) {
 
 # --- 1. fresh pairing with A, as today ---------------------------------------
 
-my $fresh = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => $NAME, bits => 2048);
+my $fresh = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => $NAME, bits => 3072);
 subtest 'fresh pairing with A behaves as before' => sub {
     my $p = pair_with($A, csr => $fresh->{csr_pem});
     is $p->{sub}{cert_mode}, 'new', 'an ordinary request';
@@ -362,7 +362,7 @@ subtest 'B refuses this agent presenting a certificate from another CA' => sub {
     # would accept it; the CA pinned for the entry does not.
     my $ID = "$dir/impostor";
     mkdir $ID or die;
-    my $ik = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => $NAME, bits => 2048);
+    my $ik = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => $NAME, bits => 3072);
     my $icrt = quiet(sub { Exec::CA::sign_csr(csr_pem => $ik->{csr_pem}, ca_dir => $B->{dir}) });
     spew("$ID/agent.crt", $icrt);
     spew("$ID/agent.key", $ik->{key_pem});
@@ -463,7 +463,7 @@ subtest 'dispatcher: check_kept_cert' => sub {
     ok $ok->{ok}, 'the real identity passes' or diag $ok->{error};
     is $ok->{ca_fpr}, $A->{ca_fpr}, 'CA fingerprint';
 
-    my $other = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'x', bits => 2048);
+    my $other = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'x', bits => 3072);
     my $r = Exec::Pairing::check_kept_cert($other->{csr_pem}, $k->{cert_pem}, $k->{ca_pem});
     like $r->{error}, qr/not the CSR's key/, 'a certificate without the CSR key is refused';
     $r = Exec::Pairing::check_kept_cert($csr, $k->{cert_pem}, slurp("$B->{dir}/ca.crt"));

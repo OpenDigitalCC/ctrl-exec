@@ -71,7 +71,7 @@ is $aki, $ca_ski, "dispatcher certificate's AKI is the CA's key id";
 like $disp, qr/Subject Key Identifier/, 'and it has its own SKI';
 like $disp, qr/CA:FALSE/, 'and is not a CA';
 
-quiet(sub { system('openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes',
+quiet(sub { system('openssl', 'req', '-new', '-newkey', 'rsa:3072', '-nodes',
     '-keyout', "$dir/a.key", '-out', "$dir/a.csr", '-subj', '/CN=agent-01') == 0 or die });
 my ($agent) = quiet(sub { Exec::CA::sign_csr(csr_pem => slurp("$dir/a.csr"), ca_dir => "$dir/d1") });
 open my $fh, '>', "$dir/a.crt" or die;

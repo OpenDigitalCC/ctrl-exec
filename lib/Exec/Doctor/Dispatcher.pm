@@ -26,6 +26,7 @@ use Exec::Doctor           qw();
 use Exec::DispatcherConfig qw();
 use Exec::Agent::Config    qw();
 use Exec::CertInfo         qw();
+use Exec::CA               qw();
 use Exec::Registry         qw();
 use Exec::APIClient        qw();
 use Exec::TLS              qw();
@@ -261,6 +262,17 @@ sub _registry_checks ($config) {
     push @f, _identity_checks($agents);
     for my $a (@$agents) {
         my $h    = $a->{hostname} // '?';
+        # T-162: the dispatcher refuses to renew a certificate whose RSA key is
+        # under the minimum. The size is what the last ping saw the agent
+        # present (the registry holds it from then on).
+        if (defined $a->{cert_key_bits} && $a->{cert_key_bits} =~ /\A\d+\z/
+                && $a->{cert_key_bits} < Exec::CA::MIN_RSA_BITS) {
+            push @f, Exec::Doctor::problem('agent-cert-key-small', "Agent '$h': its certificate key is RSA"
+                . " $a->{cert_key_bits} bits; the minimum is " . Exec::CA::MIN_RSA_BITS
+                . ', so this dispatcher refuses to renew it.',
+                "re-pair it with a new key: on $h: sudo ctrl-exec-agent request-pairing --dispatcher "
+                . Exec::Pairing::dispatcher_address($config) . ' --rekey, then: sudo ctrl-exec-dispatcher approve <reqid>');
+        }
         my $days = _days_left($a->{expiry});
         next unless defined $days;
         if (length($a->{agent_ca_fpr} // '')) {

@@ -242,6 +242,8 @@ sub update_expiry (%opts) {
 #   served   => $str   (openssl notAfter string) the served certificate's expiry
 #   staged   => $str   the staged certificate's expiry
 #   clear_staged => 1  forget the staged expiry (the agent adopted or lost it)
+#   key_bits => $n     the RSA key size of the served certificate (T-162), stored
+#                      as cert_key_bits for the dispatcher doctor
 sub update_cert_state (%opts) {
     my $hostname = $opts{hostname} or croak "hostname required";
     my $dir      = $opts{registry_dir} // $REGISTRY_DIR;
@@ -259,6 +261,11 @@ sub update_cert_state (%opts) {
         if (defined $opts{staged} && length $opts{staged}
                 && ($record->{staged_expiry} // '') ne $opts{staged}) {
             $record->{staged_expiry} = $opts{staged};
+            $changed = 1;
+        }
+        if (defined $opts{key_bits} && $opts{key_bits} =~ /\A\d+\z/
+                && ($record->{cert_key_bits} // '') ne $opts{key_bits}) {
+            $record->{cert_key_bits} = $opts{key_bits} + 0;
             $changed = 1;
         }
         if ($opts{clear_staged} && exists $record->{staged_expiry}) {

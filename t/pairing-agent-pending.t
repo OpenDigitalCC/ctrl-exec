@@ -107,7 +107,7 @@ require Exec::Agent::AgentPairing;
         $orig->(%o, cert_dir => $agent, trusted_path => "$agent/state/dispatchers");
     };
     my $gen = \&Exec::Agent::AgentPairing::generate_key_and_csr;
-    *Exec::Agent::AgentPairing::generate_key_and_csr = sub (%o) { $gen->(%o, bits => 2048) };
+    *Exec::Agent::AgentPairing::generate_key_and_csr = sub (%o) { $gen->(%o, bits => 3072) };
 }
 $Exec::Agent::AgentPairing::PENDING_REQUEST_PATH = "$agent/state/pairing-request";
 $main::WAIT_INTERVAL = 1;

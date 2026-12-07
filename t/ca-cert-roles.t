@@ -91,7 +91,7 @@ quiet(sub {
         cert => "$ca/dispatcher.crt", key => "$ca/dispatcher.key");
 });
 my $agent = quiet(sub {
-    Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-01', bits => 2048) });
+    Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-01', bits => 3072) });
 spit("$dir/agent.key", $agent->{key_pem});
 spit("$dir/agent.csr", $agent->{csr_pem});
 my $agent_crt = quiet(sub { Exec::CA::sign_csr(csr_pem => $agent->{csr_pem}, ca_dir => $ca) });
@@ -120,7 +120,7 @@ subtest 'an agent certificate (pairing approval) is marked agent' => sub {
 subtest 'a CSR asking for the dispatcher role gets an agent certificate' => sub {
     spit("$dir/greedy.cnf", "[req]\ndistinguished_name=dn\nreq_extensions=ext\n[dn]\n"
         . "[ext]\n$OID=ASN1:UTF8String:dispatcher\nbasicConstraints=CA:TRUE\n");
-    run_ok('openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes',
+    run_ok('openssl', 'req', '-new', '-newkey', 'rsa:3072', '-nodes',
         '-keyout', "$dir/greedy.key", '-out', "$dir/greedy.csr",
         '-subj', '/CN=agent-02', '-config', "$dir/greedy.cnf");
     my $req = quiet(sub { scalar `openssl req -noout -text -in $dir/greedy.csr` });

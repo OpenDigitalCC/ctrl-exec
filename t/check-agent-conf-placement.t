@@ -35,7 +35,7 @@ sub run_check {
 my $REQ = "port = 7443\ncert = /x\nkey = /y\nca = /z\n";
 my $bad = $REQ . "[tags]\nenv = prod\n[profile main]\nrun_as = nobody\ntls_require_pq = yes\n"
         . "[profile two]\ncaps = CAP_KILL\nbind = 127.0.0.1\n[extras]\nfoo = 1\n[ Other ]\n";
-my $clean = $REQ . "tls_require_pq = yes\n# [bogus]\n[tags]\nport = 1\n[profile a]\nrun_as = nobody\n# bind = x\n[profile b]\nwritable = /x\nno_new_privileges = no\n";
+my $clean = $REQ . "tls_require_pq = yes\n# [bogus]\n[tags]\nsite = 1\n[profile a]\nrun_as = nobody\n# bind = x\n[profile b]\nwritable = /x\nno_new_privileges = no\n";
 
 for my $sh (@shells) {
     my $name = join ' ', @$sh;
@@ -55,6 +55,40 @@ for my $sh (@shells) {
         is $code, 0, 'exit 0';
         is $out, "agent.conf: no misplaced keys\n", 'one line';
     };
+    subtest "$name: T-162 a tag named like a setting, in any case" => sub {
+        my $p = conf($REQ . "[tags]\nenv = prod\nPort = 1\n[profile p]\nrun_as = nobody\n[tags]\nALLOWED_IPS = x\nportal = ok\n");
+        my ($code, $out) = run_check($sh, $p);
+        is $code, 1, 'exit 1';
+        like $out, qr/\Q$p\E line 7: 'Port' is a top-level setting, not a \[tags\] name: move it above the first \[section\]/, 'Port, line 7';
+        like $out, qr/\Q$p\E line 11: 'ALLOWED_IPS' is a top-level setting, not a \[tags\] name/, 'a second [tags], line 11';
+        is scalar(() = $out =~ /\n/g), 2, 'two lines: portal is a tag';
+    };
+    subtest "$name: T-162 allowed_ips entries that would be refused" => sub {
+        my $p = conf($REQ . "allowed_ips = 10.0.0.0/23, fd00::1, 0.0.0.0/0, 10.0.0/24, 10.0.0.1/33, 10.0.0.1/x, 999.1.1.1,  192.168.1.10\n[profile p]\nrun_as = nobody\n");
+        my ($code, $out) = run_check($sh, $p);
+        is $code, 1, 'exit 1';
+        like $out, qr/\Q$p\E line 5: allowed_ips entry 'fd00::1': allowed_ips is IPv4 only; use bind and a host firewall to restrict an IPv6 source/, 'IPv6';
+        like $out, qr/line 5: allowed_ips entry '0\.0\.0\.0\/0': a \/0 prefix allows every address; remove allowed_ips instead/, '/0';
+        like $out, qr/line 5: allowed_ips entry '10\.0\.0\/24': not an IPv4 address \(a\.b\.c\.d\) or CIDR prefix \(a\.b\.c\.d\/N\)/, 'three octets';
+        like $out, qr/line 5: allowed_ips entry '10\.0\.0\.1\/33': the prefix length must be a number from 1 to 32/, '/33';
+        like $out, qr/line 5: allowed_ips entry '10\.0\.0\.1\/x': the prefix length must be a number from 1 to 32/, '/x';
+        like $out, qr/line 5: allowed_ips entry '999\.1\.1\.1': not an IPv4 address/, 'octet 999';
+        unlike $out, qr/10\.0\.0\.0\/23|192\.168\.1\.10/, 'the good entries (/23, a host) are not listed';
+        is scalar(() = $out =~ /\n/g), 6, 'six lines';
+    };
+    subtest "$name: T-162 valid allowed_ips, empty value, last line wins" => sub {
+        for my $v ('10.0.0.0/23, 172.16.0.5, 192.168.0.0/16, 10.1.1.1/31, 10.1.1.2/32, 1.1.1.1/1', '') {
+            my ($code, $out) = run_check($sh, conf($REQ . "allowed_ips = $v\n"));
+            is $code, 0, "exit 0 for '$v'";
+        }
+        my ($code, $out) = run_check($sh, conf($REQ . "allowed_ips = ::1\nallowed_ips = 10.0.0.1\n"));
+        is $code, 0, 'an earlier bad line overridden by a later good one: as the agent reads it';
+        ($code, $out) = run_check($sh, conf($REQ . "allowed_ips = 10.0.0.1\nallowed_ips = ::1\n"));
+        is $code, 1, 'a later bad line is reported';
+        ($code, $out) = run_check($sh, conf($REQ . "allowed_ips = , ,\n"));
+        is $code, 1, 'only commas: refused';
+        like $out, qr/line 5: allowed_ips is set but holds no entry; remove the line to allow every address/, 'says why';
+    };
     subtest "$name: an unreadable path" => sub {
         my ($code, $out) = run_check($sh, "$dir/none");
         is $code, 2, 'exit 2';
@@ -70,7 +104,23 @@ for my $sh (@shells) {
 
 # The script and the agent give the same verdict on every file.
 for my $f ([$bad, 'misplaced'], [$clean, 'clean'], [$REQ . "[profile p]\nrun_as = a\nfoo = 1\n", 'unknown profile key'],
-           [$REQ . "[Tags]\na = b\n[PROFILE x]\nrun_as = a\n", 'case of the section names']) {
+           [$REQ . "[Tags]\na = b\n[PROFILE x]\nrun_as = a\n", 'case of the section names'],
+           [$REQ . "[tags]\nport = 1\n", 'a tag named like a setting'],
+           [$REQ . "[tags]\nBind = 1\n", 'a tag named like a setting in another case'],
+           [$REQ . "[tags]\nportal = 1\n", 'a tag that only starts like a setting'],
+           [$REQ . "allowed_ips = 10.0.0.0/23\n", 'allowed_ips /23'],
+           [$REQ . "allowed_ips = 10.0.0.0/32, 10.0.0.0/1\n", 'allowed_ips /32 and /1'],
+           [$REQ . "allowed_ips = 10.0.0.0/0\n", 'allowed_ips /0'],
+           [$REQ . "allowed_ips = 10.0.0.0/33\n", 'allowed_ips /33'],
+           [$REQ . "allowed_ips = ::1\n", 'allowed_ips IPv6'],
+           [$REQ . "allowed_ips = 10.0.0\n", 'allowed_ips three octets'],
+           [$REQ . "allowed_ips = 10.0.0.1.2\n", 'allowed_ips five octets'],
+           [$REQ . "allowed_ips = 10.0.0.1/8/9\n", 'allowed_ips two slashes'],
+           [$REQ . "allowed_ips = 10.0.0.1, ,\n", 'allowed_ips with a blank entry among good ones'],
+           [$REQ . "allowed_ips = ,\n", 'allowed_ips only a comma'],
+           [$REQ . "allowed_ips = 1.2.3.4/08\n", 'allowed_ips zero-padded prefix'],
+           [$REQ . "allowed_ips = 01.002.3.4\n", 'allowed_ips zero-padded octets'],
+           [$REQ . "allowed_ips = 256.1.1.1\n", 'allowed_ips octet 256']) {
     my $p = conf($f->[0]);
     my ($code) = run_check($shells[0], $p);
     my $ok = eval { Exec::Agent::Config::load_config($p); 1 };
@@ -83,5 +133,11 @@ my ($line) = $src =~ /(if \(k == "run_as"[^\n]*)/;
 my @in_script = sort $line =~ /k == "(\w+)"/g;
 is join(',', @in_script), join(',', sort keys %{ Exec::Agent::Config::PROFILE_KEYS() }), 'profile keys as in Config.pm';
 like $src, qr/sect != "tags" && sect != "profile"/, 'sections as in Config.pm' if join(',', sort keys %{ Exec::Agent::Config::SECTIONS() }) eq 'profile,tags';
+
+# The top-level keys the script knows for [tags] are the ones the agent has.
+my @kparts = $src =~ /keys = (?:keys )?"([^"]*)"/g;
+my %in_keys = map { $_ => 1 } map { split ' ' } @kparts;
+is_deeply [ sort keys %in_keys ], [ sort keys %{ Exec::Agent::Config::AGENT_CONF_KEYS() } ],
+    'top-level keys as in AGENT_CONF_KEYS';
 
 done_testing;

@@ -26,8 +26,9 @@ sub opts   { return { Exec::TLS::hardening() } }
     Exec::TLS::require_pq(0);
     my $g = groups();
     like $g, qr/\AX25519MLKEM768:/, 'with ML-KEM, X25519MLKEM768 is first';
-    like $g, qr/:X25519:/,          '... and the classical groups follow as the fallback';
-    like $g, qr/secp256r1/,         '... including P-256';
+    is $g, 'X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519',
+        '... the hybrids, then X25519 as the only classical fallback (T-162)';
+    is_deeply [ grep { /\Asecp(?:256|384)r1\z/i } split /:/, $g ], [], '... P-256 and P-384 are not offered on their own';
     like opts()->{SSL_version}, qr/!TLSv1_1\z/, 'flag off: TLS 1.2 stays allowed';
     unlike opts()->{SSL_version}, qr/!TLSv1_2/, '... (TLS 1.2 is not excluded)';
 
@@ -45,7 +46,7 @@ sub opts   { return { Exec::TLS::hardening() } }
     Exec::TLS::require_pq(0);
     my $g = groups();
     unlike $g, qr/MLKEM/, 'without ML-KEM the list is classical only (the context still builds)';
-    like   $g, qr/\AX25519:/, '... X25519 first';
+    is $g, 'X25519', '... X25519 only: P-256 and P-384 are not offered (T-162)';
     ok !Exec::TLS::pq_supported(), 'pq_supported is false';
 
     Exec::TLS::require_pq(1);

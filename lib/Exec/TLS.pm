@@ -24,7 +24,7 @@ no warnings      qw(experimental::signatures);
 
 # The post-quantum hybrid groups, in preference order, and the classical ones.
 use constant PQ_GROUPS        => qw(X25519MLKEM768 SecP256r1MLKEM768 SecP384r1MLKEM1024);
-use constant CLASSICAL_GROUPS => qw(X25519 secp256r1 secp384r1);
+use constant CLASSICAL_GROUPS => qw(X25519);
 
 # Test seam: a coderef taking a group name and returning true when this
 # OpenSSL knows it. undef means probe the real library.

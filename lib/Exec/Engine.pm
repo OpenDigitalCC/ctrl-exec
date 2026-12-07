@@ -1039,6 +1039,10 @@ sub _ping_one (%opts) {
     $result->{reported_hostname} = $decoded->{host}
         if $decoded && defined $decoded->{host} && length $decoded->{host};
     $result->{rtt}  = $rtt;
+    # The RSA key size of the certificate the agent presented (T-162), recorded
+    # for the dispatcher doctor; absent for a key that is not RSA.
+    my $bits = ($ua->{exec_identity} // {})->{key_bits};
+    $result->{cert_key_bits} = $bits if defined $bits;
     my $kex = _kex($result, $resp);
 
     Exec::Log::log_action('INFO', {
@@ -1303,6 +1307,7 @@ sub _build_ua ($config, $name = undef) {
             (defined $identity
                 ? (SSL_verify_callback => sub ($ok, $store, $certname, $err, $cert, $depth) {
                        return $ok unless $ok && $depth == 0;
+                       $identity->{key_bits} = Exec::CertInfo::rsa_key_bits($cert);
                        return _identity_verdict($config, $identity,
                            Exec::CertInfo::x509_cn($cert));
                    })
@@ -1587,7 +1592,7 @@ sub _note_cert_state ($result, $name, $config, $target = undef, $default_port = 
         return unless defined $epoch;
         eval { Exec::Registry::update_cert_state(hostname => $name,
             served => $served, clear_staged => ($result->{staged} ? 0 : 1),
-            registry_dir => $dir) };
+            key_bits => $result->{cert_key_bits}, registry_dir => $dir) };
         $result->{staged_expiry} = $rec->{staged_expiry}
             if $result->{staged} && defined $rec->{staged_expiry};
         # A staged renewal is adopted within the hour; only an agent with nothing

@@ -153,7 +153,9 @@ executor_socket = /run/ctrl-exec-agent/exec.sock
 # auth_hook_timeout = 10
 
 # Optional: restrict connections to known ctrl-exec IPs.
-# Comma-separated list of IPs or CIDR prefixes (/8, /16, /24 only).
+# Comma-separated list of IPv4 addresses or CIDR prefixes (/1 to /32). An entry
+# that does not parse (IPv6, /0, a typo) stops the agent starting; it is never
+# skipped. For IPv6 use bind and a host firewall.
 # If absent, all source IPs are accepted (mTLS still applies).
 # Connections from unlisted IPs are closed before TLS handshake cost is paid.
 # Reloaded on SIGHUP (systemctl reload ctrl-exec-agent).

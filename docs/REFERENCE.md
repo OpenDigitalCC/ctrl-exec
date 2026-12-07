@@ -1473,7 +1473,11 @@ read as one. From 0.14.27 the agent refuses to start on it, naming the line
 [profile main] key: move it above the first [section]`), and on any other key a profile
 does not have (`run_as`, `caps`, `writable` and `no_new_privileges` are the profile keys).
 The only sections are `[tags]` and `[profile NAME]`; any other section header is
-refused the same way. Earlier versions dropped such lines without a word.
+refused the same way. A tag in `[tags]` named like a top-level setting (any case:
+`[tags]` followed by `Port = 1`) is refused too, with the same wording
+(`... 'port' is a top-level setting, not a [tags] name: move it above the first
+[section]`), since it is a setting written after `[tags]` and would do nothing.
+Earlier versions dropped such lines without a word.
 `tools/check-agent-conf-placement.sh [PATH]` lists them with line numbers (exit 1) on a host
 that still runs an older version; `ctrl-exec-agent self-check` and `doctor` name the
 line on 0.14.27.
@@ -1698,17 +1702,35 @@ Key settings:
   ```
 
 `allowed_ips`
-: Comma-separated list of IP addresses or CIDR prefixes (/8, /16, /24)
-  permitted to connect to the agent's mTLS port. Connections from addresses
-  not on the list are dropped immediately after the TCP accept, before the
-  TLS handshake. If unset, all source addresses are accepted.
+: Comma-separated list of IPv4 addresses (`10.0.0.1`) and CIDR prefixes
+  (`192.168.1.0/24`) permitted to connect to the agent's mTLS port. Any prefix
+  length from 1 to 32 is accepted (`/23`, `/31` and `/32` included); an address
+  with host bits set (`10.0.0.5/24`) matches its network. Connections from
+  addresses not on the list are dropped immediately after the TCP accept,
+  before the TLS handshake. If unset, all source addresses are accepted.
 
   ```
-  allowed_ips = 192.168.1.0/24, 10.0.0.1
+  allowed_ips = 192.168.1.0/24, 10.0.0.1, 172.16.4.0/23
   ```
 
-  Invalid entries are logged as `ACTION=config-warn` at load time and
-  silently skipped.
+  From 0.14.27 an entry the agent cannot parse is a configuration error, never
+  skipped: the agent refuses to start (exit 78), names the file and the entry,
+  and `self-check` and `doctor` print the same message. A list with no valid
+  entry no longer allows every address. The refusals:
+
+  ```
+  '/etc/ctrl-exec-agent/agent.conf': allowed_ips entry '10.0.0.0/33': the prefix length must be a number from 1 to 32
+  '/etc/ctrl-exec-agent/agent.conf': allowed_ips entry '0.0.0.0/0': a /0 prefix allows every address; remove allowed_ips instead
+  '/etc/ctrl-exec-agent/agent.conf': allowed_ips entry 'fd00::1': allowed_ips is IPv4 only; use bind and a host firewall to restrict an IPv6 source
+  '/etc/ctrl-exec-agent/agent.conf': allowed_ips entry '10.0.0': not an IPv4 address (a.b.c.d) or CIDR prefix (a.b.c.d/N)
+  '/etc/ctrl-exec-agent/agent.conf': allowed_ips is set but holds no entry; remove the line to allow every address
+  ```
+
+  `allowed_ips` is IPv4 only. An IPv6 entry is refused; to restrict IPv6
+  sources set `bind` to the interface address and use a host firewall rule for
+  the agent's port. A connection from an IPv6 address is never on the list.
+  `tools/check-agent-conf-placement.sh` lists the entries a 0.14.27 agent
+  would refuse.
 
 `tls_require_pq`
 : When enabled (`1`/`yes`/`true`/`on`; default off), the agent accepts only

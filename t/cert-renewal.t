@@ -27,7 +27,7 @@ my $CONF  = "$TMP/conf";  mkdir $CONF;
 my $STATE = "$TMP/state"; mkdir $STATE;
 Exec::CA::generate_ca(ca_dir => $CONF, days => 30, bits => 2048);
 
-my $a = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-host', bits => 2048);
+my $a = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-host', bits => 3072);
 spit("$CONF/agent.key", $a->{key_pem});
 spit("$CONF/agent.crt", Exec::CA::sign_csr(csr_pem => $a->{csr_pem}, ca_dir => $CONF, days => 30));
 
@@ -50,7 +50,7 @@ subtest 'validate_cert: accepts a same-key cert from the same CA' => sub {
 };
 
 subtest 'validate_cert: rejects a different key' => sub {
-    my $other = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-host', bits => 2048);
+    my $other = Exec::Agent::AgentPairing::generate_key_and_csr(hostname => 'agent-host', bits => 3072);
     my $wrong = Exec::CA::sign_csr(csr_pem => $other->{csr_pem}, ca_dir => $CONF, days => 30);
     my ($ok, $reason) = Exec::Agent::AgentPairing::validate_cert(
         cert_pem => $wrong, ca_path => $paths{ca_path}, key_path => $paths{key_path});
