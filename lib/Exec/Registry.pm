@@ -8,11 +8,16 @@ use JSON      qw(encode_json decode_json);
 use File::Path qw(make_path);
 use Fcntl     qw(:flock);
 use Carp      qw(croak);
-use Exec::FileUtil qw(slurp write_atomic open_lock);
+use Exec::FileUtil qw(slurp slurp_maybe write_atomic open_lock);
+use Time::HiRes    qw();
 
 
 my $REGISTRY_DIR = '/var/lib/ctrl-exec/agents';
 my $DEFAULT_PORT = 7443;
+
+# T-025: this process's cache of each registry directory (see list_agents),
+# and the record files the last list_agents of each skipped.
+my (%CACHE, %SKIPPED);
 
 # Write or overwrite the registry entry for an agent.
 # Called by Exec::Pairing::approve_request at pairing time.
@@ -441,10 +446,34 @@ sub update_agent_tags (%opts) {
 }
 
 # Return a list of all registered agents as an arrayref of hashrefs,
-# sorted by hostname.
+# sorted by hostname. Each call returns fresh hashrefs: a caller may change
+# them.
 #
 # Optional opts:
 #   registry_dir => $path
+#
+# T-025: the records are read through a cache held by this process, checked
+# against the directory on every call, so a call never returns a record older
+# than its file on disk:
+#   - the directory is read on every call (readdir): a record added or removed
+#     since is seen;
+#   - every record file is stat()ed: a file whose device, inode, size, mtime or
+#     ctime differ from the cached ones is read
+#     again;
+#   - a file read within $SETTLE (2) seconds of its last change is read again
+#     on the next call whatever its stat says: this covers the one rewrite the
+#     stat check cannot see, in the same second, same size, same or reused
+#     inode (see _sweep). Any writer is covered, ctrl-exec's or another program's.
+# What is saved is opening, reading and closing each unchanged file; the JSON
+# is decoded again on every call (the decode is the copy a caller may change).
+# In one process (maintain, rotation, doctor, the pairing check loop) the second
+# and later calls are cheaper; the API server reads the registry in its parent
+# (Exec::API::run, warm_cache), so each request's child starts with the cache
+# filled.
+#
+# T-118: a registry that cannot be read dies, as before: never an empty list. A
+# record that does not decode is skipped, as before, and counted: see
+# skipped_records.
 sub list_agents (%opts) {
     my $dir = $opts{registry_dir} // $REGISTRY_DIR;
 
@@ -452,17 +481,83 @@ sub list_agents (%opts) {
     if (defined(my $why = unreadable_registry($dir))) { die "$why\n" }
     return [] unless -d $dir;
 
-    my @agents;
-    opendir my $dh, $dir or croak "Cannot open registry dir '$dir': $!";
-    while (my $f = readdir $dh) {
-        next unless $f =~ /^(.+)\.json$/;
-        my $data = eval { decode_json(slurp("$dir/$f")) };
-        next if $@;
+    my $files = _sweep($dir);
+    my (@agents, @skipped);
+    for my $f (sort keys %$files) {
+        my $bytes = $files->{$f}{bytes};
+        my $data = eval { decode_json($bytes // die "unreadable\n") };
+        if ($@) {
+            push @skipped, $f;
+            next;
+        }
         push @agents, $data;
     }
-    closedir $dh;
+    $SKIPPED{$dir} = \@skipped;
 
     return [ sort { $a->{hostname} cmp $b->{hostname} } @agents ];
+}
+
+# The record files (names, "<hostname>.json") the last list_agents of this
+# registry skipped because they do not decode or cannot be read (T-025); empty when none, or
+# when list_agents has not run on it in this process.
+sub skipped_records (%opts) {
+    my $dir = $opts{registry_dir} // $REGISTRY_DIR;
+    return [ @{ $SKIPPED{$dir} // [] } ];
+}
+
+# Fill (or bring up to date) this process's cache of the registry without
+# decoding it, for a process that forks workers which read the registry: the
+# API server's parent (T-025). Never dies: an unreadable registry is for the
+# reader to report.
+sub warm_cache (%opts) {
+    my $dir = $opts{registry_dir} // $REGISTRY_DIR;
+    return if defined unreadable_registry($dir) || !-d $dir;
+    eval { _sweep($dir) };
+    return;
+}
+
+# Bring this process's cache of $dir up to date with the disk and return it:
+# { "<name>.json" => { sig, bytes, unsettled } }. bytes is undef for a file
+# that could not be read (it is skipped, as before).
+#
+# A cached file is used again only when its stat signature is unchanged and it
+# was settled when read: its ctime $SETTLE seconds or more before the read. A
+# rewrite can keep every field of the signature (same inode, size and times,
+# which stat gives in whole seconds) only within the same second as the write
+# before it; a file read that soon after its last change is read again on the
+# next call, and one read later cannot be rewritten without a new ctime. This
+# holds for any writer, ctrl-exec's or another program's, with no file of its
+# own. A clock stepped back only makes a file unsettled (read again).
+my $SETTLE = 2;
+
+sub _sweep ($dir) {
+    my $files = $CACHE{$dir} //= {};
+    # Taken before any file is read: a file counts as settled only when it
+    # changed $SETTLE seconds before this, so before its read.
+    my $now = Time::HiRes::time();
+
+    opendir my $dh, $dir or croak "Cannot open registry dir '$dir': $!";
+    my %seen;
+    while (my $f = readdir $dh) {
+        next unless $f =~ /^(.+)\.json$/;
+        $seen{$f} = 1;
+        my ($sig, $ctime) = _stat("$dir/$f");
+        my $e = $files->{$f};
+        next if $e && !$e->{unsettled} && defined $sig && $e->{sig} eq $sig;
+        $files->{$f} = { sig => $sig // '', bytes => slurp_maybe("$dir/$f"),
+                         unsettled => (!defined $ctime || $now - $ctime < $SETTLE) ? 1 : 0 };
+    }
+    closedir $dh;
+    delete @$files{ grep { !$seen{$_} } keys %$files };
+    return $files;
+}
+
+# A file's signature - device, inode, size, mtime and ctime (whole seconds,
+# hence $SETTLE = 2) - and its ctime; the empty list when it cannot be
+# stat()ed.
+sub _stat ($path) {
+    my @s = stat $path or return;
+    return (join(':', @s[0, 1, 7, 9, 10]), $s[10]);
 }
 
 # Resolve an operator-supplied agent name to the full connect target
@@ -500,15 +595,26 @@ sub resolve_target (%opts) {
 #     -> { ok => 0, unreadable => <message> }        the registry cannot be read
 #         (T-118: its directory, or the record, is not readable by this user;
 #         naming it, never reporting the agent as unknown)
+#
+# T-025: a long list (the API's every-agent discovery and /openapi-live.json,
+# maintain) reads the registry once, through the list_agents cache, instead of
+# opening each record; a record is decoded only when it is asked for. Same
+# results: a name not found either way goes through unreadable_registry.
+my $BULK_RESOLVE = 256;
+
 sub resolve_dispatch ($refs, %opts) {
     my $dir = $opts{registry_dir} // $REGISTRY_DIR;
+    my $files = @$refs >= $BULK_RESOLVE && -d $dir && !defined unreadable_registry($dir)
+        ? _sweep($dir) : undef;
     my (@hosts, @unknown);
     for my $ref (@$refs) {
         # IPv4-only: ctrl-exec addresses agents by IPv4 or hostname (ip_allowed
         # rejects ':'), so this "host:port" split assumes no colons in the host.
         # A bare IPv6 literal would misparse - unsupported by design.
         my ($name, $oport) = $ref =~ /^(.+):(\d+)$/ ? ($1, $2) : ($ref, undef);
-        my $record = eval { get_agent(hostname => $name, registry_dir => $dir) };
+        my $record = $files
+            ? eval { decode_json(($files->{"$name.json"} // {})->{bytes} // die "absent\n") }
+            : eval { get_agent(hostname => $name, registry_dir => $dir) };
         unless ($record) {
             my $why = unreadable_registry($dir, $name);
             return { ok => 0, unreadable => $why } if defined $why;

@@ -535,7 +535,30 @@ Functions:
   Required: `hostname`. Optional: `registry_dir`.
 
 `list_agents(%opts)`
-: Returns an arrayref of all agent hashrefs, sorted by hostname.
+: Returns an arrayref of all agent hashrefs, sorted by hostname; fresh
+  hashrefs on every call. Reads through a cache held by the process (T-025),
+  checked against the disk on every call, so it never returns a record older
+  than its file: the directory is read each call (adds and removes), each
+  record file is stat()ed and read again when its device, inode, size, mtime
+  or ctime differ, and a file read within `$SETTLE` (2) seconds of its last
+  change is read again on the next call whatever its stat says (the one
+  rewrite stat cannot see: same second, same size, same or reused inode). Any
+  writer is covered; the cache adds no file to the registry. The JSON is
+  decoded on every call. An unreadable registry dies (T-118); a record that
+  does not decode, or cannot be read, is skipped and counted.
+
+`skipped_records(%opts)`
+: The record files the last `list_agents` of that registry skipped (arrayref
+  of file names). `doctor` reports them as `registry-unreadable-records`.
+
+`warm_cache(%opts)`
+: Fills the cache, returns nothing, never dies. `Exec::API::run` calls it in
+  the parent when given `warm_registry => 1` (`bin/ctrl-exec-api` does), at
+  start and before a fork once 30 seconds have passed, so each request's child
+  starts with the cache filled.
+  `resolve_dispatch` with 256 or more names (every-agent discovery,
+  `/openapi-live.json`, `maintain`) reads the registry once through the same
+  cache and decodes only the records asked for; fewer names read each record.
 
 `list_hostnames(%opts)`
 : Returns an arrayref of hostname strings only. Convenience wrapper for

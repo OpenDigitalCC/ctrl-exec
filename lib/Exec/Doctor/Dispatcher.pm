@@ -275,6 +275,13 @@ sub _registry_checks ($config) {
             . ' agents were not checked.', 'sudo ctrl-exec-dispatcher doctor');
     }
     my $agents = eval { Exec::Registry::list_agents(registry_dir => $dir) } // [];
+    # T-025: a record that does not decode (or cannot be read) is skipped by
+    # every command, so the agent is not reached: say which.
+    my $skipped = Exec::Registry::skipped_records(registry_dir => $dir);
+    push @f, Exec::Doctor::note('registry-unreadable-records', scalar(@$skipped)
+        . ' agent record(s) in ' . $dir . ' could not be read as JSON and are skipped by every'
+        . ' command: ' . join(', ', @$skipped) . '.',
+        'restore each from a backup, or remove it and pair the agent again') if @$skipped;
     push @f, _identity_checks($agents);
     for my $a (@$agents) {
         my $h    = $a->{hostname} // '?';
