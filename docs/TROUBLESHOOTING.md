@@ -353,6 +353,9 @@ The messages below come from `cert_algorithm` (0.14.28). See
 `pairing refused: the agent's key is RSA but this dispatcher issues ML-DSA certificates (cert_algorithm = ml-dsa): the agent needs OpenSSL 3.5 or later and ctrl-exec-agent 0.14.28 or later`
 : From `request-pairing` (or from `approve`, when the setting changed after the request was queued; the waiting agent is told the same). Fix: upgrade the agent, or pair it while the dispatcher is on `rsa`.
 
+`Pairing failed: pairing listener stopped`
+: From `request-pairing`: the dispatcher's pairing listener stopped (`pairing-mode stop`, its timeout, Ctrl-C or `quit`) before the request was approved, and the request was denied. Fix: start `pairing-mode` again and run `request-pairing` again.
+
 `pairing refused: the agent's key is ML-DSA-65 but this dispatcher issues RSA certificates (cert_algorithm = rsa)`
 : Only from a client other than `ctrl-exec-agent`, which makes an ML-DSA key only when the dispatcher presents an ML-DSA certificate. Fix: send an RSA CSR.
 

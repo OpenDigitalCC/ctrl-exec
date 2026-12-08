@@ -250,6 +250,10 @@ sub run_pairing_mode (%opts) {
 
     # Per-IP rate-limit state for the pairing port, kept in the parent loop.
     my %rate_state;
+    # The per-connection handler children still running (T-163): every stop
+    # path sends them TERM, so none outlives the listener waiting for an
+    # approval that can no longer come.
+    my %kids;
 
     while (!$stopped) {
         # Poll at most every 5 seconds to reap finished children, but never
@@ -263,7 +267,7 @@ sub run_pairing_mode (%opts) {
         my @ready = $sel->can_read($wait);
         last if $stopped;   # a signal arrived during can_read
 
-        waitpid -1, POSIX::WNOHANG();
+        while ((my $k = waitpid(-1, POSIX::WNOHANG())) > 0) { delete $kids{$k} }
 
         for my $fh (@ready) {
             if ($fh == $server) {
@@ -287,15 +291,26 @@ sub run_pairing_mode (%opts) {
                 }
                 if ($pid == 0) {
                     $server->close;
+                    # T-163: TERM (the listener stopping) or INT (Ctrl-C to the
+                    # terminal's process group) ends a handler at once. Before
+                    # its request is queued there is nothing to deny: it exits.
+                    # After, the waiting loop denies the request with the reason
+                    # and tells the agent.
+                    my $stop_state = { stop => 0, queued => 0 };
+                    @SIG{qw(INT TERM)} = (sub {
+                        $stop_state->{stop} = 1;
+                        POSIX::_exit(0) unless $stop_state->{queued};
+                    }) x 2;
                     # The v2 code binds to the certificate presented on THIS
                     # connection: with cert_algorithm = ml-dsa that is the RSA
                     # or the ML-DSA one (T-154).
                     my $served_fpr = _served_cert_fpr($conn) // $cert_fpr;
                     _handle_pair_request($conn, $peer_ip, $log_fn, $max_queue, $pairing_dir, $served_fpr,
-                        { cert_algorithm => $cert_alg, own_cas => \%own_cas });
+                        { cert_algorithm => $cert_alg, own_cas => \%own_cas, stop => $stop_state });
                     $conn->close;
                     exit 0;
                 }
+                $kids{$pid} = 1;
                 $conn->close(SSL_no_shutdown => 1);
 
                 if ($interactive) {
@@ -381,6 +396,9 @@ sub run_pairing_mode (%opts) {
     }
 
     # Single cleanup path for every stop reason (signal, deadline, or quit).
+    # Handlers still waiting deny their requests (T-163); they are reaped here,
+    # within a bound, so the listener returns with none left behind.
+    _stop_handlers(\%kids);
     if ($stopped eq 'timeout') {
         print "\nPairing mode timed out after ${timeout}s. Stopped.\n";
         $log_fn->({ ACTION => 'pairing-mode-timeout', PORT => $port });
@@ -390,6 +408,21 @@ sub run_pairing_mode (%opts) {
         $log_fn->({ ACTION => 'pairing-mode-stop' });
     }
     return $stopped;
+}
+
+# Send TERM to the listener's handler children still running and reap them,
+# waiting at most about 3 seconds (T-163). A handler denies its queued request
+# ("pairing listener stopped") and exits on TERM, so this normally returns in
+# milliseconds.
+sub _stop_handlers ($kids) {
+    delete $kids->{$_} for grep { waitpid($_, POSIX::WNOHANG()) != 0 } keys %$kids;
+    return unless %$kids;
+    kill 'TERM', keys %$kids;
+    for (1 .. 60) {
+        delete $kids->{$_} for grep { waitpid($_, POSIX::WNOHANG()) != 0 } keys %$kids;
+        last unless %$kids;
+        select undef, undef, undef, 0.05;
+    }
 }
 
 # The SHA-256 fingerprint of this dispatcher's CA certificate ($ca_dir/ca.crt,
@@ -1063,7 +1096,9 @@ sub _do_deny ($reqid, $log_fn) {
 # presents (run_pairing_mode); the v2 code binds to it.
 #
 # $alg (T-154): { cert_algorithm => 'rsa'|'ml-dsa', own_cas => { fpr => 1 } },
-# the algorithm this dispatcher issues and the fingerprints of its own CAs.
+# the algorithm this dispatcher issues and the fingerprints of its own CAs;
+# and stop => { stop, queued } (T-163), shared with the child's TERM handler:
+# queued is set before the request is written, stop by the signal.
 sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing_dir = undef, $cert_fpr = undef, $alg = undef) {
     $max_queue  //= 10;
     $pairing_dir //= $PAIRING_DIR;
@@ -1208,7 +1243,10 @@ sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing
         return;
     }
 
-    # Queue the request
+    # Queue the request. From here a TERM no longer ends the handler at once:
+    # the waiting loop denies the request and tells the agent (T-163).
+    my $st = $alg->{stop} // {};
+    $st->{queued} = 1;
     make_path($pairing_dir) unless -d $pairing_dir;
     _write_file("$pairing_dir/$reqid.json", encode_json({
         id        => $reqid,
@@ -1273,7 +1311,18 @@ sub _handle_pair_request ($conn, $peer_ip, $log_fn, $max_queue = undef, $pairing
             unlink $resp_denied;
             return;
         }
-        sleep 2;
+        if ($st->{stop}) {
+            # The listener is stopping (T-163): the request is no longer
+            # pending, so an approval that starts now finds nothing; one that
+            # already wrote its response is delivered as it stands.
+            unlink "$pairing_dir/$reqid.json";
+            next if -f $resp_approved || -f $resp_denied;
+            _send_raw($conn, encode_json({ status => 'denied', reason => 'pairing listener stopped' }));
+            $log_fn->({ ACTION => 'pair-deny', AGENT => $hostname, REQID => $reqid,
+                REASON => 'listener-stopped' });
+            return;
+        }
+        sleep 2;   # a signal ends the sleep early
     }
 
     # Timeout

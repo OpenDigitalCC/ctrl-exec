@@ -581,6 +581,12 @@ background session runs at a time (tracked by a pidfile under
 `/var/lib/ctrl-exec`). `stop` is a no-op, with a clear message, if nothing is
 running.
 
+However the listener stops (`stop`, the timeout, Ctrl-C or `quit`, a TERM to
+it), a request still waiting for approval is denied and the waiting agent is
+told why: `request-pairing` ends with `Pairing failed: pairing listener
+stopped` (log: `ACTION=pair-deny REASON=listener-stopped`). The request is no
+longer pending; pair again when the listener runs.
+
 ---
 
 ### list-requests

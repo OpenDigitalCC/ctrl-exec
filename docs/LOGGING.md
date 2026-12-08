@@ -573,7 +573,10 @@ ACTION=pair-approve AGENT=web-01 REQID=a1b2c3d4e5f60001
 
 ### pair-deny
 
-Emitted when the operator explicitly denies a pending pairing request.
+Emitted when the operator explicitly denies a pending pairing request, and
+(0.14.30) when the pairing listener stops while a request is still waiting for
+approval: the request is denied and the waiting agent is told
+`pairing listener stopped`.
 
 Priority
 : INFO
@@ -585,9 +588,11 @@ Fields
 | ACTION | string | `pair-deny` |
 | AGENT | string | Hostname of the denied agent |
 | REQID | hex | Pairing request ID |
+| REASON | string | Only when the listener stopped: `listener-stopped` |
 
 ```
 ACTION=pair-deny AGENT=web-01 REQID=a1b2c3d4e5f60001
+ACTION=pair-deny AGENT=web-02 REQID=a1b2c3d4e5f60002 REASON=listener-stopped
 ```
 
 ### unpair

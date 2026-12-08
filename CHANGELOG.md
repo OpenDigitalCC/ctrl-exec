@@ -5,6 +5,12 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.30 — a stopped pairing listener ends the requests waiting on it
+
+Upgrading from 0.14.29: nothing to do.
+
+- **Fixed** a pairing request waiting for approval when the pairing listener stops (`pairing-mode stop`, the timeout, Ctrl-C or `quit`, a TERM to the listener) is denied at once: the waiting agent is told `pairing listener stopped` (`request-pairing` ends with `Pairing failed: pairing listener stopped`), the request is no longer pending, and its handler process exits; the listener sends TERM to its handlers and waits for them (at most about 3 seconds) before it returns. Before, the handler kept running, and the agent kept waiting, until the request's own 10-minute timeout. Logged `ACTION=pair-deny REASON=listener-stopped`. An approval already written when the listener stops is still delivered. (T-163)
+
 ## 0.14.29 — a rotation no longer strands an agent between a key change and its adoption
 
 **Do not use 0.14.28 with `cert_algorithm = ml-dsa`.** On 0.14.28 a rotation of the dispatcher certificate between the delivery of a key change and the agent's adoption of it (at once when `cert_days` is at or below `cert_renewal_days`, as on a lab dispatcher) left the agent pinned to a serial the dispatcher no longer presents: every request failed with `forbidden: serial mismatch`. Upgrading from 0.14.28: upgrade the dispatcher before turning `cert_algorithm = ml-dsa` on (or back to `rsa`). An agent already stranded by 0.14.28 is reported by `doctor` (`agent-serial-mismatch`); pair it again (`request-pairing --rekey`, approve) and restart it (`sudo systemctl restart ctrl-exec-agent`), as in TROUBLESHOOTING.md.
