@@ -5,12 +5,14 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
-## 0.14.32 — an agent's ping reports the certificate it serves; no test touches the installed ctrl-exec
+## 0.14.32 — a reload during start-up can no longer end the agent; ping reports the certificate it serves
 
 Upgrading from 0.14.31: nothing to do.
 
 - **Fixed** an agent's `/ping` reported the expiry of `/etc/ctrl-exec-agent/agent.crt`, whatever `cert` agent.conf names: an agent whose certificate lives elsewhere reported `unknown`, or another certificate's expiry, and the dispatcher recorded that. It now reports the expiry of the certificate it serves. (T-166)
 - **Changed** internal: every default path in the modules and scripts is built from `Exec::Paths`. Every test loads `t/lib/NoHostPaths.pm` first, which makes each default a tripwire: a test (or a program it starts) that uses an installed path fails, on any host, whether the path exists there or not; its log goes to `/dev/null` rather than syslog. The tests it caught use their own config or a temp root; one ran the host's installed `ctrl-exec-agent` and `ctrl-exec-dispatcher` `doctor` (`t/doctor-install-hooks.t`). See DEVELOPER.md, *Test Guard*. (T-166)
+- **Fixed** a reload (SIGHUP) that came while the agent was starting could end it: the reload ran inside the signal handler, wherever the signal found the agent, and could free the values of the statement it interrupted (`Bizarre copy of HASH in list assignment at IO/Socket.pm`), so the agent died before it served. A HUP now only marks a reload as due; the agent applies it between connections, within a second of the signal, and a HUP during start-up as one reload once it serves. (T-167)
+- **Changed** internal: the agent test rig (`t/lib/AgentRig.pm`) holds its port for its whole life (a bound socket that never listens), so no other connection on the host can take it between two agents the rig starts. `t/agent-early-hup.t` reports an agent that ends with its wait status and log and counts it as not alive (it reaped the agent twice and read a dead one as alive), waits up to 120 seconds on each start-up and reload, and checks a HUP held into start-up is applied after the agent serves. (T-167)
 
 ## 0.14.31 — the registry is read through a checked cache; doctor names records it cannot read
 

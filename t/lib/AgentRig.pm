@@ -10,6 +10,7 @@ use warnings;
 use File::Temp qw(tempdir);
 use FindBin    qw($Bin);
 use IO::Socket::INET;
+use Socket     ();
 use IO::Socket::SSL;
 use POSIX      qw(WNOHANG);
 use Time::HiRes qw(sleep time);
@@ -30,6 +31,20 @@ sub _free_port {
     my $p = $s->sockport;
     close $s;
     return $p;
+}
+
+# The rig's port, and a socket that holds it for the rig's lifetime: bound with
+# SO_REUSEADDR and never listening, so each agent the rig starts can still bind
+# it (with ReuseAddr, as the agent does), but no other socket on the host can
+# take it - not a bind, and not the kernel choosing it as the local port of an
+# outbound connection - in the gap between one agent and the next. Without it
+# such a connection made a restarted agent fail with "Address already in use"
+# (T-167). Close-on-exec, so the agent does not inherit it.
+sub _reserved_port {
+    my $s = IO::Socket::INET->new(Proto => 'tcp') or die "socket: $!";
+    setsockopt($s, Socket::SOL_SOCKET(), Socket::SO_REUSEADDR(), 1) or die "setsockopt: $!";
+    bind($s, Socket::pack_sockaddr_in(0, Socket::inet_aton('127.0.0.1'))) or die "no free port: $!";
+    return ($s->sockport, $s);
 }
 
 sub _slurp {
@@ -125,8 +140,9 @@ sub new {
     }
     close $t;
 
+    my ($port, $reserve) = _reserved_port();
     my $self = bless {
-        dir => $dir, port => _free_port(), log => "$dir/agent.log",
+        dir => $dir, port => $port, reserve => $reserve, log => "$dir/agent.log",
         conf => "$dir/agent.conf", allow => "$dir/scripts.conf", pid => undef,
         ca_file => $ca_file, owner => $$,
     }, $class;

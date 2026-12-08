@@ -1393,12 +1393,20 @@ sub mode_serve {
         $revoked   = eval { ... };
         $trusted   = eval { ... };
     };
-    $SIG{HUP} = sub { $reload->('signal') };
+    # A HUP only marks a reload as due (T-167): the loop applies it between
+    # connections, never inside the handler, so a HUP during start-up cannot
+    # interrupt the statement that makes the listener.
+    my $hup_pending = 0;
+    $SIG{HUP} = sub { $hup_pending = 1 };
 
     my $server = IO::Socket::SSL->new(...)
         or die "Cannot start server: $IO::Socket::SSL::SSL_ERROR\n";
 
-    while (my $conn = $server->accept) {
+    my $listening = IO::Select->new($server);
+    while (1) {
+        while ($hup_pending) { $hup_pending = 0; $reload->('signal') }
+        next unless $listening->can_read(1);   # a HUP waits at most 1s
+        my $conn = $server->accept;
         # agent.conf or scripts.conf edited: reload here, in the parent,
         # so this and every later child sees it (SIGHUP blocked meanwhile)
         $reload->('changed')
