@@ -442,29 +442,20 @@ sub mode_status ($opts, $reqid = undef) {
 sub mode_wait ($opts, $reqid = undef) {
     die "Usage: ctrl-exec-dispatcher wait <reqid> [--timeout <seconds>]\n" unless $reqid;
 
-    my $config   = _load_config();
-    my $timeout  = $opts->{timeout} // 300;
-    my $deadline = time + $timeout;
-
-    my $record;
-    while (1) {
-        $record = eval {
-            Exec::RunStore::aggregate(
-                reqid => $reqid, config => $config, port => $opts->{port},
-            );
-        };
-        unless ($record) {
-            if ($opts->{json}) {
-                print encode_json({ ok => 0, error => 'not found', reqid => $reqid }), "\n";
-            }
-            else {
-                print STDERR "No such request: $reqid\n";
-            }
-            exit 1;
+    my $config = _load_config();
+    # Polls until complete or the timeout (Exec::RunStore::wait_for, T-033).
+    my $record = Exec::RunStore::wait_for(
+        reqid => $reqid, config => $config, port => $opts->{port},
+        timeout => $opts->{timeout} // 300,
+    );
+    unless ($record) {
+        if ($opts->{json}) {
+            print encode_json({ ok => 0, error => 'not found', reqid => $reqid }), "\n";
         }
-        last if $record->{complete};
-        last if time >= $deadline;
-        sleep 2;
+        else {
+            print STDERR "No such request: $reqid\n";
+        }
+        exit 1;
     }
 
     if ($opts->{json}) {
@@ -477,7 +468,7 @@ sub mode_wait ($opts, $reqid = undef) {
     # Timed out while still pending: exit 2 so scripts can distinguish a
     # not-yet-finished run from a completed one with failures (exit 1).
     exit 2 unless $record->{complete};
-    my $any_fail = grep { _host_failed($_) } values %{ $record->{hosts} };
+    my $any_fail = grep { Exec::RunStore::host_failed($_) } values %{ $record->{hosts} };
     exit($any_fail ? 1 : 0);
 }
 
@@ -1474,15 +1465,6 @@ sub _format_status ($record) {
             print "    $h->{error}\n" if defined $h->{error};
         }
     }
-}
-
-# A host counts as failed for the `wait` exit code if it did not finish with
-# exit 0: refused (busy), submit/fetch error, expired, or non-zero exit.
-sub _host_failed ($h) {
-    my $s = $h->{status} // '';
-    return 1 if $s eq 'busy' || $s eq 'error' || $s eq 'expired';
-    return 1 if $s eq 'done' && ($h->{exit} // -1) != 0;
-    return 0;
 }
 
 sub _format_ping_results ($results) {

@@ -46,6 +46,8 @@ my $src = do { open my $fh, '<', $BIN or die "$BIN: $!"; local $/; <$fh> };
     *Exec::Rotation::run_check_loop         = sub { 0 };
     *Exec::Pairing::run_pairing_mode        = sub { die "guard: the real listener was reached\n" };
     *Exec::RunStore::purge = sub { 0 };
+    *Exec::RunStore::aggregate = sub { undef };
+    *Exec::RunStore::stop = sub { undef };
     *Exec::Log::log_action = sub { };
 }
 
@@ -130,6 +132,28 @@ subtest 'pairing-mode: the listener lifecycle is Exec::Pairing::Listener' => sub
     ($out) = cli(sub { main::_pairing_stop() });
     is $out, "Sent stop to PID 424242 but it has not exited yet - check syslog.\n",
         'stop: the outcome printed is the one Listener::stop returned';
+};
+
+# --- wait -> Exec::RunStore::wait_for / host_failed ---------------------------
+subtest 'wait: the poll and the failure rule are Exec::RunStore' => sub {
+    ok !defined &main::_host_failed, 'no _host_failed in the CLI';
+    for my $marker ('time >= $deadline', 'sleep 2', "eq 'expired'") {
+        ok index($src, $marker) < 0, "the CLI source has no '$marker'";
+    }
+
+    no warnings qw(redefine once);
+    my %seen;
+    local *main::_load_config = sub { {} };
+    # A record whose one host the real rule calls failed (busy), judged a
+    # success by the stub: exit 0 can only come from the lib's rule.
+    local *Exec::RunStore::wait_for = sub (%o) {
+        %seen = %o;
+        { reqid => 'r9', complete => 1, hosts => { h => { status => 'busy' } } } };
+    local *Exec::RunStore::host_failed = sub ($h) { 0 };
+    my ($out, $exit) = cli(sub { main::mode_wait({ json => 1, timeout => 17 }, 'r9') });
+    is $exit, 0, 'the exit status follows Exec::RunStore::host_failed';
+    is $seen{timeout}, 17, 'the CLI passes --timeout to wait_for';
+    is decode_json($out)->{ok}, 1, 'the record printed is the one wait_for returned';
 };
 
 done_testing;

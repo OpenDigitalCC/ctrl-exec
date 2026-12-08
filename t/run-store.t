@@ -272,4 +272,33 @@ my $resolver = sub { $_[0] };
     ok !exists $again->{hosts}{h1}{stdout}, 'async confidential: and no output';
 }
 
+# --- wait_for: polls aggregate until complete, the deadline, or not found (T-033) ---
+{
+    no warnings 'redefine';
+    my @seq;
+    my $calls = 0;
+    my %got;
+    local *Exec::RunStore::aggregate = sub { my %o = @_; %got = %o; $calls++; shift @seq };
+
+    @seq = ({ complete => 1, n => 1 });
+    my $r = Exec::RunStore::wait_for(reqid => 'r1', config => {}, port => 7, timeout => 0);
+    is $r->{n}, 1, 'wait_for: a complete record is returned at once';
+    is $calls, 1, 'wait_for: one poll';
+    ok !exists $got{timeout}, 'wait_for: timeout is not passed to aggregate';
+    is $got{port}, 7, 'wait_for: aggregate gets the other options';
+
+    $calls = 0;
+    @seq = ({ complete => 0, n => 2 });
+    $r = Exec::RunStore::wait_for(reqid => 'r1', config => {}, timeout => 0);
+    is $r->{n}, 2, 'wait_for: at the deadline the pending record is returned';
+    is $calls, 1, 'wait_for: no poll after the deadline';
+
+    @seq = ();
+    is Exec::RunStore::wait_for(reqid => 'r1', config => {}, timeout => 0), undef,
+        'wait_for: no such reqid: undef';
+    local *Exec::RunStore::aggregate = sub { die "unreadable\n" };
+    is Exec::RunStore::wait_for(reqid => 'r1', config => {}, timeout => 0), undef,
+        'wait_for: a record that cannot be read: undef';
+}
+
 done_testing;

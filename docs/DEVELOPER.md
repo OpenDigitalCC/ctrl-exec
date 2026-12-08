@@ -918,7 +918,8 @@ limits.
 
 The dispatcher's run store. Records sync (`record_sync`) and async
 (`record_async`) runs keyed by reqid under `/var/lib/ctrl-exec/runs`, and
-`load`/`aggregate`/`purge` for status retrieval and TTL expiry. Every write
+`load`/`aggregate`/`purge` for status retrieval and TTL expiry, `wait_for` (the
+`wait` poll) and `host_failed` (its exit rule; both moved from the CLI, T-033). Every write
 goes through `_write`, which leaves `stdout` and `stderr` out of any per-host
 result marked `output_confidential` (T-053); `aggregate` returns a freshly
 fetched confidential result to its caller but stores it without the output.
@@ -1219,7 +1220,7 @@ derives a stable `schema_version`, and returns both for advertisement on
 The dispatcher CLI. Argument parsing and output formatting only; all business
 logic is in the library modules (T-033 moved the last of it out: the maintain
 pass to `Exec::Maintain`, the pairing listener's lifecycle to
-`Exec::Pairing::Listener`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
+`Exec::Pairing::Listener`, the `wait` poll to `Exec::RunStore`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
 moved function again or computes its result itself instead of calling the
 library.
 

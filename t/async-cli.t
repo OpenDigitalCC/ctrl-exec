@@ -103,15 +103,15 @@ sub capture_stdout {
     like $out, qr/synced/,                  'status: sync stdout shown';
 }
 
-# --- _host_failed ---
+# --- Exec::RunStore::host_failed (the wait exit code; T-033 moved it from the CLI) ---
 
 {
-    ok !main::_host_failed({ status => 'done', exit => 0 }), 'host_failed: done exit 0 is success';
-    ok  main::_host_failed({ status => 'done', exit => 2 }), 'host_failed: done non-zero is failure';
-    ok  main::_host_failed({ status => 'busy' }),            'host_failed: busy is failure';
-    ok  main::_host_failed({ status => 'error' }),           'host_failed: error is failure';
-    ok  main::_host_failed({ status => 'expired' }),         'host_failed: expired is failure';
-    ok !main::_host_failed({ status => 'running' }),         'host_failed: running is not (yet) a failure';
+    ok !Exec::RunStore::host_failed({ status => 'done', exit => 0 }), 'host_failed: done exit 0 is success';
+    ok  Exec::RunStore::host_failed({ status => 'done', exit => 2 }), 'host_failed: done non-zero is failure';
+    ok  Exec::RunStore::host_failed({ status => 'busy' }),            'host_failed: busy is failure';
+    ok  Exec::RunStore::host_failed({ status => 'error' }),           'host_failed: error is failure';
+    ok  Exec::RunStore::host_failed({ status => 'expired' }),         'host_failed: expired is failure';
+    ok !Exec::RunStore::host_failed({ status => 'running' }),         'host_failed: running is not (yet) a failure';
 }
 
 done_testing;

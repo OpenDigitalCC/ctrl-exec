@@ -198,6 +198,35 @@ sub aggregate (%opts) {
     return $record;
 }
 
+# Poll an async run until it is complete or $opts{timeout} seconds (default
+# 300) have passed (`ctrl-exec-dispatcher wait`, T-033): aggregate() every 2
+# seconds. Takes aggregate()'s opts and timeout. Returns the last record
+# (complete or not), or undef when there is no such reqid (or it could not be
+# read) at any poll.
+sub wait_for (%opts) {
+    my $timeout  = delete $opts{timeout} // 300;
+    my $deadline = time + $timeout;
+
+    my $record;
+    while (1) {
+        $record = eval { aggregate(%opts) };
+        return unless $record;
+        last if $record->{complete};
+        last if time >= $deadline;
+        sleep 2;
+    }
+    return $record;
+}
+
+# A host counts as failed for the `wait` exit code if it did not finish with
+# exit 0: refused (busy), submit/fetch error, expired, or non-zero exit.
+sub host_failed ($h) {
+    my $s = $h->{status} // '';
+    return 1 if $s eq 'busy' || $s eq 'error' || $s eq 'expired';
+    return 1 if $s eq 'done' && ($h->{exit} // -1) != 0;
+    return 0;
+}
+
 # Stop an async run on the hosts it is still running on (T-125): POST
 # /stop/<reqid> to every host whose state is pending (accepted or running),
 # then re-fetch the run (aggregate) so the stored record shows each host's
