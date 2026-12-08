@@ -43,6 +43,8 @@ my $src = do { open my $fh, '<', $BIN or die "$BIN: $!"; local $/; <$fh> };
     *Exec::Rotation::broadcast_serial       = sub { 0 };
     *Exec::Rotation::expire_stale_agents    = sub { 0 };
     *Exec::Rotation::retire_previous_serial = sub { 0 };
+    *Exec::Rotation::run_check_loop         = sub { 0 };
+    *Exec::Pairing::run_pairing_mode        = sub { die "guard: the real listener was reached\n" };
     *Exec::RunStore::purge = sub { 0 };
     *Exec::Log::log_action = sub { };
 }
@@ -72,7 +74,7 @@ subtest 'maintain: the pass is Exec::Maintain::run' => sub {
     }
 
     my %seen;
-    no warnings 'redefine';
+    no warnings qw(redefine once);
     local *main::_load_config = sub { { stub => 1 } };
     local *Exec::Maintain::run = sub (%o) {
         %seen = %o;
@@ -93,6 +95,41 @@ subtest 'maintain: the pass is Exec::Maintain::run' => sub {
 
     ($out, $exit) = cli(sub { main::mode_maintain({}) });
     like $out, qr/^Maintenance run: 5\/7 agents pinged/m, 'the text report too';
+};
+
+# --- pairing-mode lifecycle -> Exec::Pairing::Listener ---------------------
+subtest 'pairing-mode: the listener lifecycle is Exec::Pairing::Listener' => sub {
+    ok !defined &{"main::$_"}, "no $_ in the CLI"
+        for qw(_pairing_read_pidfile _pairing_write_pidfile _pairing_assert_not_running);
+    for my $marker ('run_check_loop', 'run_pairing_mode', 'setsid', "kill 'TERM'", 'waitpid') {
+        ok index($src, $marker) < 0, "the CLI source has no '$marker'";
+    }
+
+    no warnings qw(redefine once);
+    my (%serve, %bg, $asserted);
+    local *Exec::Pairing::Listener::serve = sub (%o) { %serve = %o; return };
+    local *Exec::Pairing::Listener::stop = sub ($f) { { state => 'running', pid => 424242 } };
+    local *Exec::Pairing::Listener::assert_not_running = sub ($f) { $asserted = $f };
+    local *Exec::Pairing::Listener::start_background = sub (%o) { %bg = %o; 31337 };
+    local *Exec::Pairing::ca_fingerprint = sub (%o) { { ok => 0, error => 'stub' } };
+    local *Exec::Pairing::verified_pairing_lines = sub { () };
+    local $main::PAIRING_PIDFILE = '/nonexistent/stub.pid';
+    my $config = { cert => $BIN, key => $BIN, dispatcher_id => 'stub-id' };
+
+    main::_pairing_serve({ port => 7601, bind => '127.0.0.9' }, $config, 33);
+    is_deeply { map { $_ => $serve{$_} } qw(timeout bind port dispatcher_id) },
+        { timeout => 33, bind => '127.0.0.9', port => 7601, dispatcher_id => 'stub-id' },
+        'the foreground session is Listener::serve with the resolved endpoint';
+
+    my ($out) = cli(sub { main::_pairing_start_background({ port => 7602 }, $config, 44) });
+    is $asserted, '/nonexistent/stub.pid', 'background: Listener::assert_not_running on the pidfile';
+    is $bg{pidfile}, '/nonexistent/stub.pid', 'background: Listener::start_background with the pidfile';
+    like $out, qr/^Pairing mode started in the background on port 7602 \(PID 31337\)\.$/m,
+        'background: the PID printed is the one start_background returned';
+
+    ($out) = cli(sub { main::_pairing_stop() });
+    is $out, "Sent stop to PID 424242 but it has not exited yet - check syslog.\n",
+        'stop: the outcome printed is the one Listener::stop returned';
 };
 
 done_testing;

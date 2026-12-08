@@ -876,6 +876,17 @@ Source-IP identity diagnostics for pairing: forward-confirmed reverse DNS
 `Exec::Pairing`.
 
 
+### `Exec::Pairing::Listener`
+
+The pairing listener's process lifecycle for `pairing-mode` (T-033): `serve`
+runs `Exec::Pairing::run_pairing_mode` with the cert-renewal check loop forked
+beside it and reaps that child however the listener stops; `start_background`
+detaches a session and returns its PID once the listener is bound (or dies with
+why it could not bind); `stop` ends a background session and says how
+(`none`, `stale`, `stopped`, `running`); `read_pidfile`, `write_pidfile`,
+`assert_not_running` manage its pidfile, whose path the CLI passes.
+
+
 ### `Exec::Http`
 
 One place for the HTTP/1.0 JSON response framing shared by the three small
@@ -1207,7 +1218,8 @@ derives a stable `schema_version`, and returns both for advertisement on
 
 The dispatcher CLI. Argument parsing and output formatting only; all business
 logic is in the library modules (T-033 moved the last of it out: the maintain
-pass to `Exec::Maintain`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
+pass to `Exec::Maintain`, the pairing listener's lifecycle to
+`Exec::Pairing::Listener`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
 moved function again or computes its result itself instead of calling the
 library.
 
