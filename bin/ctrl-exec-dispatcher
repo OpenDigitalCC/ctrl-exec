@@ -222,17 +222,6 @@ sub _api_refuse_options ($opts, $key) {
     }
 }
 
-# Days until a cert expiry string ("Mon DD HH:MM:SS YYYY GMT") elapses, or undef
-# if unparseable. Surfaces cert age so operators see which agents are approaching
-# renewal/restart well in advance (negative = already expired).
-sub _days_until_expiry ($expiry_str) {
-    return unless defined $expiry_str && length $expiry_str;
-    require Time::Piece;
-    my $epoch = eval { Time::Piece->strptime($expiry_str, '%b %d %H:%M:%S %Y %Z')->epoch };
-    return unless $epoch;
-    return int(($epoch - time()) / 86400);
-}
-
 # Confidential run input (T-086) from --input-file / --input-json, or nothing
 # when neither is given. Validated by Exec::Input, the same check the API
 # applies, before any hook, lock or dispatch. The values are held in memory
@@ -870,7 +859,7 @@ sub mode_list_agents ($opts) {
         'HOSTNAME', 'IP', 'PORT', 'LOOKUP', 'PAIRED', 'CERT EXPIRY', 'DAYS LEFT';
     printf "%s\n", '-' x 112;
     for my $a (@$agents) {
-        my $days = _days_until_expiry($a->{expiry});
+        my $days = Exec::CertInfo::days_until_expiry($a->{expiry});
         printf "%-30s  %-16s  %-5s  %-8s  %-22s  %-24s  %s%s%s%s\n",
             $a->{hostname}  // '?',
             $a->{ip}        // '?',
@@ -1011,7 +1000,7 @@ sub _pairing_start_background ($opts, $config, $timeout) {
     print "Pairing mode started in the background on " . ($bind ? "$bind " : '') . "port $port (PID $child).\n";
     print "It auto-stops after ${timeout}s; stop sooner with:\n";
     print "    ctrl-exec-dispatcher pairing-mode stop\n";
-    my $ca = Exec::Pairing::ca_fingerprint(_ca_fingerprint_opts($config));
+    my $ca = Exec::Pairing::ca_fingerprint(Exec::Pairing::ca_fingerprint_opts($config));
     print "$_\n" for Exec::Pairing::verified_pairing_lines($ca, $port, $bind);
     return;
 }
@@ -1148,20 +1137,10 @@ sub mode_deny ($opts, $reqid = undef) {
 # Print this dispatcher's CA fingerprint (SHA256:<hex>) on its own, for an agent
 # to pair with 'request-pairing --dispatcher-fingerprint' (verified pairing,
 # T-041). One line on stdout so a script can take it as it stands.
-# The CA an agent pins for verified pairing: with cert_algorithm = ml-dsa the
-# ML-DSA CA, whose certificate the listener presents to a capable agent (T-154).
-sub _ca_fingerprint_opts ($config) {
-    require Exec::CertAlg;
-    my $alg = eval { Exec::CertAlg::parse_setting($config->{cert_algorithm}) } // Exec::CertAlg::RSA;
-    return (ca_dir => Exec::DispatcherConfig::conf_dir(), cert => $config->{cert})
-        unless $alg eq Exec::CertAlg::MLDSA;
-    return (ca_dir => Exec::DispatcherConfig::conf_dir(), algorithm => $alg,
-            cert => Exec::CertAlg::mldsa_path($config->{cert} // ''));
-}
-
+# The CA is the one Exec::Pairing::ca_fingerprint_opts chooses.
 sub mode_ca_fingerprint ($opts, @) {
     my $config = eval { _load_config() } // {};
-    my $ca = Exec::Pairing::ca_fingerprint(_ca_fingerprint_opts($config));
+    my $ca = Exec::Pairing::ca_fingerprint(Exec::Pairing::ca_fingerprint_opts($config));
     die "Error: $ca->{error}.\n" unless $ca->{ok};
     print Exec::CertInfo::format_sha256_fingerprint($ca->{fpr}), "\n";
 }

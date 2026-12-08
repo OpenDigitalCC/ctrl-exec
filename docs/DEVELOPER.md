@@ -244,7 +244,10 @@ Functions:
 ### `Exec::Pairing`
 
 dispatcher-side pairing server and approval queue. Handles the initial
-certificate exchange from the dispatcher's perspective.
+certificate exchange from the dispatcher's perspective. `ca_fingerprint_opts`
+names the CA an agent pins for verified pairing (ML-DSA with
+`cert_algorithm = ml-dsa`), for `ca-fingerprint` and the pairing banner
+(from the CLI, T-033).
 
 The pairing flow uses the filesystem as a message queue between the main
 dispatcher process (which the operator interacts with via `approve`/`deny`)
@@ -840,6 +843,7 @@ Shared cert inspection and the single home for serial canonicalisation - the
 trust key behind every dispatcher-trusted/serial-revoked decision. Exports
 `serial_to_hex` (NOT in `@EXPORT_OK` - intentionally called by fully-qualified
 name), `serial_from_path`, `expiry_from_path`, `expiry_from_pem`, `expiry_epoch`.
+`days_until_expiry` gives `list-agents` its DAYS LEFT (from the CLI, T-033).
 
 
 ### `Exec::Digest`
@@ -1227,7 +1231,8 @@ The dispatcher CLI. Argument parsing and output formatting only; all business
 logic is in the library modules (T-033 moved the last of it out: the maintain
 pass to `Exec::Maintain`, the pairing listener's lifecycle to
 `Exec::Pairing::Listener`, the `wait` poll to `Exec::RunStore`, the `serial-status` grouping
-to `Exec::Rotation::serial_status`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
+to `Exec::Rotation::serial_status`; two helpers to `Exec::CertInfo` and
+`Exec::Pairing`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
 moved function again or computes its result itself instead of calling the
 library.
 

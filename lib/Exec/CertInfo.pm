@@ -310,6 +310,17 @@ sub expiry_epoch ($date_str = undef) {
     return Time::Local::timegm($s, $m, $h, $day, $months{$mon}, $yr - 1900);
 }
 
+# Days until a cert expiry string ("Mon DD HH:MM:SS YYYY GMT") elapses, or undef
+# if unparseable (negative = already expired). `list-agents` DAYS LEFT (moved
+# from the CLI, T-033). Parsed with Time::Piece strptime, as the CLI always has.
+sub days_until_expiry ($expiry_str) {
+    return unless defined $expiry_str && length $expiry_str;
+    require Time::Piece;
+    my $epoch = eval { Time::Piece->strptime($expiry_str, '%b %d %H:%M:%S %Y %Z')->epoch };
+    return unless $epoch;
+    return int(($epoch - time()) / 86400);
+}
+
 # Normalise a serial number to lowercase hex.
 # Accepts either a decimal string (from IO::Socket::SSL peer_certificate)
 # or a hex string (from openssl x509 -serial output).

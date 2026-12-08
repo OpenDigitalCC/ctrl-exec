@@ -425,6 +425,19 @@ sub _stop_handlers ($kids) {
     }
 }
 
+# The ca_fingerprint() options for this dispatcher's config: the CA an agent
+# pins for verified pairing. With cert_algorithm = ml-dsa it is the ML-DSA CA,
+# whose certificate the listener presents to a capable agent (T-154). Used by
+# `ca-fingerprint` and the pairing-mode banner (moved from the CLI, T-033).
+sub ca_fingerprint_opts ($config) {
+    require Exec::CertAlg;
+    my $alg = eval { Exec::CertAlg::parse_setting($config->{cert_algorithm}) } // Exec::CertAlg::RSA;
+    return (ca_dir => Exec::DispatcherConfig::conf_dir(), cert => $config->{cert})
+        unless $alg eq Exec::CertAlg::MLDSA;
+    return (ca_dir => Exec::DispatcherConfig::conf_dir(), algorithm => $alg,
+            cert => Exec::CertAlg::mldsa_path($config->{cert} // ''));
+}
+
 # The SHA-256 fingerprint of this dispatcher's CA certificate ($ca_dir/ca.crt,
 # the CA that signs agent certificates and is delivered to them at pairing),
 # for verified pairing (T-041). It is stable across rotation of the dispatcher

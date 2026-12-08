@@ -173,4 +173,24 @@ subtest 'serial-status: the grouping is Exec::Rotation::serial_status' => sub {
         'the agent is listed where serial_status put it';
 };
 
+# --- list-agents DAYS LEFT, the CA fingerprint's CA -> lib helpers ----------
+subtest 'helpers: days_until_expiry and ca_fingerprint_opts' => sub {
+    ok !defined &{"main::$_"}, "no $_ in the CLI" for qw(_days_until_expiry _ca_fingerprint_opts);
+    for my $marker ('strptime', 'Exec::CertAlg::mldsa_path') {
+        ok index($src, $marker) < 0, "the CLI source has no '$marker'";
+    }
+    no warnings qw(redefine once);
+    local *Exec::Registry::list_agents = sub { [ { hostname => 'h1', expiry => 'whenever' } ] };
+    local *Exec::CertInfo::days_until_expiry = sub { 9876 };
+    my ($out) = cli(sub { main::mode_list_agents({}) });
+    like $out, qr/^h1\s.*\s9876\b/m, 'list-agents DAYS LEFT is days_until_expiry';
+
+    my %fp;
+    local *main::_load_config = sub { { cert => '/stub.crt' } };
+    local *Exec::Pairing::ca_fingerprint_opts = sub { (ca_dir => '/stub-ca', marker => 1) };
+    local *Exec::Pairing::ca_fingerprint = sub { %fp = @_; { ok => 1, fpr => 'ab' x 32 } };
+    cli(sub { main::mode_ca_fingerprint({}) });
+    is_deeply \%fp, { ca_dir => '/stub-ca', marker => 1 }, 'ca-fingerprint uses ca_fingerprint_opts';
+};
+
 done_testing;
