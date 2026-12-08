@@ -210,6 +210,19 @@ sub run (%opts) {
         while (waitpid(-1, WNOHANG) > 0) { $live-- }
     };
 
+    # T-025: with warm_registry (ctrl-exec-api passes it), the parent reads the
+    # registry into its cache (Exec::Registry::warm_cache) at start and again
+    # before a fork once 30 seconds have passed, so a request's child starts
+    # with it: it still checks every record against the disk (list_agents), and
+    # reads only what changed since. Never a reason to refuse a request.
+    my $warmed = 0;
+    my $warm = sub {
+        return unless $opts{warm_registry} && time - $warmed >= 30;
+        Exec::Registry::warm_cache();    # the registry the handlers read
+        $warmed = time;
+    };
+    $warm->();
+
     my %by_fd = map { (fileno($_->{sock}) => $_) } @listeners;
     my $select = IO::Select->new(map { $_->{sock} } @listeners);
 
@@ -241,6 +254,7 @@ sub run (%opts) {
                 next;
             }
 
+            $warm->();
             my $pid = fork();
             unless (defined $pid) {
                 warn "fork failed: $!\n";

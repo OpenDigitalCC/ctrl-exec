@@ -63,7 +63,8 @@ sub main {
         exit 78;
     }
 
-    Exec::API::run(config => $config);
+    # warm_registry: the parent keeps the registry cache filled (T-025).
+    Exec::API::run(config => $config, warm_registry => 1);
 }
 
 sub load_config ($path) {
