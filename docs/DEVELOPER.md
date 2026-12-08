@@ -913,6 +913,18 @@ result marked `output_confidential` (T-053); `aggregate` returns a freshly
 fetched confidential result to its caller but stores it without the output.
 
 
+### `Exec::Maintain`
+
+One `ctrl-exec-dispatcher maintain` pass (T-033). `run(config =>, port =>,
+resolve_hosts =>)` pings every registered agent (renewals run there), then
+runs the rotate, broadcast, expire, retire and purge phases, each guarded on
+its own, logs the `cert-expired`/`cert-expiring` and closing `maintain` lines,
+and returns the report the CLI prints (`--json` or text) and takes its exit
+status from (`failed`). `resolve_hosts` is the CLI's host resolver, run inside
+the ping phase. `cert_expired_message` and `cert_expiring_message` are the
+per-agent lines.
+
+
 ### `Exec::Agent::Config`
 
 Config and allowlist loading for the agent. Both functions die on unrecoverable
@@ -1194,7 +1206,10 @@ derives a stable `schema_version`, and returns both for advertisement on
 ## `bin/ctrl-exec-dispatcher`
 
 The dispatcher CLI. Argument parsing and output formatting only; all business
-logic is in the library modules.
+logic is in the library modules (T-033 moved the last of it out: the maintain
+pass to `Exec::Maintain`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
+moved function again or computes its result itself instead of calling the
+library.
 
 Modes:
 
