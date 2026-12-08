@@ -35,6 +35,7 @@ use Time::HiRes                qw();
 use Exec::RateLimit qw();
 use Exec::Http           qw();
 use Exec::Log            qw();
+use Exec::Paths ();
 use JSON                       qw(encode_json decode_json);
 use POSIX                      qw(SIGTERM WNOHANG strftime);
 use Sys::Hostname              qw(hostname);
@@ -43,8 +44,8 @@ use Getopt::Long               qw(GetOptions);
 our $VERSION = 'UNINSTALLED';
 
 # our (not my) so a unit test loading the modulino can redirect them.
-our $CONFIG_PATH    = '/etc/ctrl-exec-agent/agent.conf';
-our $ALLOWLIST_PATH = '/etc/ctrl-exec-agent/scripts.conf';
+our $CONFIG_PATH    = "$Exec::Paths::AGENT_CONF_DIR/agent.conf";
+our $ALLOWLIST_PATH = "$Exec::Paths::AGENT_CONF_DIR/scripts.conf";
 our $CERT_DIR;   # certificate directory for pairing-status; defaults beside agent.conf
 # Seconds between tries while request-pairing --wait waits (T-135). Set here,
 # before main() runs: an assignment further down the file would not have run yet.
@@ -224,7 +225,7 @@ sub mode_promote_cert ($opts) {
     }
 
     my $staged = $config->{cert_staging_path}
-              // '/var/lib/ctrl-exec-agent/agent.crt.staged';
+              // "$Exec::Paths::AGENT_STATE_DIR/agent.crt.staged";
 
     # A staged key change (T-154) first: a new key, certificate and CA bundle,
     # adopted together. A renewed certificate staged for the old key after it
@@ -278,7 +279,7 @@ sub mode_cert_staged ($opts) {
     my $config = eval { Exec::Agent::Config::load_config($CONFIG_PATH) };
     exit 1 unless $config;
     my $staged = $config->{cert_staging_path}
-              // '/var/lib/ctrl-exec-agent/agent.crt.staged';
+              // "$Exec::Paths::AGENT_STATE_DIR/agent.crt.staged";
     exit((-f $staged || Exec::Agent::AgentPairing::key_change_staged($config)) ? 0 : 1);
 }
 
@@ -320,7 +321,7 @@ sub _trust_paths ($config) {
 sub _agent_pid ($pidfile) {
     my @pids;
     # An explicit --pidfile is the only place looked at.
-    for my $f (defined $pidfile ? ($pidfile) : '/var/run/ctrl-exec-agent.pid') {
+    for my $f (defined $pidfile ? ($pidfile) : $Exec::Paths::AGENT_PIDFILE) {
         next unless open my $fh, '<', $f;
         my $pid = <$fh>;
         close $fh;
@@ -585,7 +586,7 @@ MSG
     }
 
     my $revoked_path = $config->{revoked_serials}
-                    // '/etc/ctrl-exec-agent/revoked-serials';
+                    // "$Exec::Paths::AGENT_CONF_DIR/revoked-serials";
     my $revoked = Exec::Agent::AgentPairing::load_revoked_serials(
         path => $revoked_path,
     );
@@ -596,7 +597,7 @@ MSG
     my $ca_bundle = Exec::Agent::AgentPairing::load_ca_bundle($config->{ca});
 
     $trusted_path = $config->{trusted_dispatchers_path}
-                 // '/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers';
+                 // "$Exec::Paths::AGENT_STATE_DIR/ctrl-exec-dispatchers";
     my $trusted = Exec::Agent::AgentPairing::load_trusted_dispatchers(
         path    => $trusted_path,
         ca_path => $config->{ca},
@@ -657,9 +658,9 @@ MSG
             $rate_config  = $config->{rate_limit} // {};
             $max_children = $config->{max_children} // 256;
             $revoked_path = $config->{revoked_serials}
-                         // '/etc/ctrl-exec-agent/revoked-serials';
+                         // "$Exec::Paths::AGENT_CONF_DIR/revoked-serials";
             $trusted_path = $config->{trusted_dispatchers_path}
-                         // '/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers';
+                         // "$Exec::Paths::AGENT_STATE_DIR/ctrl-exec-dispatchers";
             $schemas = eval { Exec::Agent::Schema::load_for_allowlist($allowlist) } // {};
             warn "Schema reload failed: $@\n" if $@;
         }
@@ -1081,7 +1082,7 @@ sub mode_request_pairing ($opts) {
     # generating the key or connecting to the ctrl-exec. Without this check,
     # a non-root run fails with a cryptic rename error inside store_certs after
     # the full pairing connection has already completed.
-    my $cert_dir = '/etc/ctrl-exec-agent';
+    my $cert_dir = $Exec::Paths::AGENT_CONF_DIR;
     die "Cert directory '$cert_dir' does not exist - has the agent been installed?\n"
         unless -d $cert_dir;
     die "Cannot write to '$cert_dir' - re-run as root or with sudo\n"
@@ -1129,7 +1130,7 @@ WARN
     # one the other dispatchers verify, and each of them must be re-paired.
     my $kept = $opts->{rekey} ? undef
              : Exec::Agent::AgentPairing::kept_identity(cert_dir => $cert_dir);
-    my $trusted_path = '/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers';
+    my $trusted_path = "$Exec::Paths::AGENT_STATE_DIR/ctrl-exec-dispatchers";
     my @paired_with  = Exec::Agent::AgentPairing::trusted_dispatcher_ids(
         $trusted_path, "$cert_dir/ca.crt");
     my $pair;

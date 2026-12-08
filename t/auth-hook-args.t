@@ -9,6 +9,9 @@
 # subtest wires it into the agent's real /run handler to show a denied
 # argument never reaches the script.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

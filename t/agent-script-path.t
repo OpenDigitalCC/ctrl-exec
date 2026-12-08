@@ -8,6 +8,10 @@
 # agent's own environment reaches PATH. The executor side is
 # t/exec-script-path.t; the two parsers are compared in t/exec-conformance.t.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;
@@ -230,7 +234,7 @@ sub self_check {
     my $seam = '@Exec::Agent::Config::TRUSTED_OWNERS = (0, $>);'
              . '$Exec::Agent::Config::TRUSTED_TOP = shift;'
              . 'my $a = shift; do $a or die $@ || $!; main()';
-    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", '-MExec::Agent::Config',
+    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", "-I$Bin/lib", '-MNoHostPaths', '-MExec::Agent::Config',
                                         '-e', $seam, $dir, $agent, '--config', $conf,
                                         '--allowlist', "$dir/scripts.conf", 'self-check';
     return scalar `$cmd 2>/dev/null`;

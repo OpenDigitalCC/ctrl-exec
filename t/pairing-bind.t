@@ -4,6 +4,10 @@
 # T-107: pairing-mode names a bind failure (system error, address and port,
 # a hint) and takes a bind address and port (--bind/--port, pairing_bind /
 # pairing_port).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

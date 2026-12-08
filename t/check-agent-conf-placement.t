@@ -6,6 +6,9 @@
 # profile key and each unknown section, with line numbers, as the new agent
 # would refuse them. Run under sh, and under busybox sh where it is installed
 # (OpenWrt). It must agree with Exec::Agent::Config on every file.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

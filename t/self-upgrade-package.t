@@ -6,6 +6,9 @@
 # scripts.conf entry); the postinst creates /var/lib/ctrl-exec-upgrade (and
 # incoming/, kept/, runs/) root:root 0700 and leaves an existing one alone;
 # the script is POSIX sh (shellcheck -s sh, when shellcheck is here).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

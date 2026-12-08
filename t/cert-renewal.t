@@ -4,6 +4,9 @@
 # staging in the agent's writable space, and promotion into the live cert path.
 # All runs as the test user against temp files - no executor, no root needed,
 # which is exactly the point of the chosen boundary.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

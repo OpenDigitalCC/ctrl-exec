@@ -6,6 +6,9 @@
 # auth_hook (the example hook ends `exit 0`), so that api_auth_default = deny
 # applies to API requests until the operator writes a hook.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -11,6 +11,9 @@
 # each dispatcher check - version, API, doctor, certificate, CA, registry -
 # fails the upgrade in turn and rolls all three packages back; a new problem
 # outside the checks is a note. t/lib/SelfUpgradeRig.pm.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

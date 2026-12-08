@@ -9,6 +9,9 @@
 # broken agent.conf leaves the old config in force and is logged, and a
 # restart-only setting keeps its running value and logs that a restart is needed.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

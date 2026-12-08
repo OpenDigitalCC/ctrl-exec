@@ -7,6 +7,9 @@
 # Exec::Auth::check runs a real hook; the lock, registry, run store and agent
 # UA are stubbed so the test sees each agent body exactly as sent.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

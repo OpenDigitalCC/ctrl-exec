@@ -9,6 +9,9 @@
 # its stdout, neither deadlocks nor wedges the caller; the timeout still holds.
 # Real hook scripts are run (Exec::Auth::check is not stubbed).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

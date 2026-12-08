@@ -12,6 +12,9 @@
 # to true) and, being the helper's own, leaves an operator's disable alone on an
 # upgrade; the start goes through deb-systemd-invoke, which skips a disabled
 # unit. Also: the agent unit is ordered after the executor without pulling it in.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

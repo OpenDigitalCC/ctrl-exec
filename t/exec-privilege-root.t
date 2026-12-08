@@ -15,6 +15,9 @@
 # It compiles the executor, runs a probe script under a profile, and asserts the
 # probe really ran as the configured uid/gid holding EXACTLY the declared caps.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

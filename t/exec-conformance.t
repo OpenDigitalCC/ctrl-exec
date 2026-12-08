@@ -9,6 +9,9 @@
 # (required keys port/cert/key/ca, numeric port, allowed_ips, rate_limit_*,
 # auth_hook). The corpus below is the parity gate: a change to either parser that
 # alters any listed case makes this test fail.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

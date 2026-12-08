@@ -13,6 +13,9 @@
 # from every process's argv and environment while the action runs, and from the
 # executor's log. Skips unless root (run it in tools/wedge-rig, or sudo prove).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

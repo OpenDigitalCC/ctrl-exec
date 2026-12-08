@@ -20,6 +20,10 @@
 # @TRUSTED_OWNERS back to (0) shows the "owned by uid N, not root" reason. The
 # root-owned cases end to end, through the executor, are in
 # t/exec-ownership-root.t; parity with the executor is t/exec-ownership-parity.t.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;
@@ -156,7 +160,7 @@ sub self_check {
     my $seam = '@Exec::Agent::Config::TRUSTED_OWNERS = (0, $>);'
              . '$Exec::Agent::Config::TRUSTED_TOP = shift;'
              . 'my $a = shift; do $a or die $@ || $!; main()';
-    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", '-MExec::Agent::Config',
+    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", "-I$Bin/lib", '-MNoHostPaths', '-MExec::Agent::Config',
                                         '-e', $seam, $dir, $agent, '--config', $conf,
                                         '--allowlist', $allow, 'self-check';
     return scalar `$cmd 2>/dev/null`;

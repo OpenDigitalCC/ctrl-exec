@@ -3,6 +3,9 @@
 # agent adopts it only when ctrl-exec-agent-renew runs, so that timer must run
 # hourly (a daily run let a 1-day certificate expire before adoption), and the
 # adopting restart must stay conditional on a staged certificate.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

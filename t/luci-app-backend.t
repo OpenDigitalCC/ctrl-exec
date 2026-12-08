@@ -11,6 +11,9 @@
 # and each line is one test here. Skipped without docker or the images (nothing
 # is pulled from here). The JSON shapes, paired 0/1/2, the redaction rule, the
 # refusals of `file` and "nothing was written" are all in that script.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

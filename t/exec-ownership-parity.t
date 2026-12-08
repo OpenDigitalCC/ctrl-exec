@@ -15,6 +15,9 @@
 # ancestors of the tempdir are not checked. A second pass trusts root alone, so
 # the "owned by uid N, not root" reason is compared too. Host paths (/bin/sh,
 # /etc/passwd, /tmp) are compared with no seam at all.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

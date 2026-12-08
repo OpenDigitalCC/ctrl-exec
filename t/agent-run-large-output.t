@@ -3,6 +3,9 @@
 # to EOF before the other deadlocks a script that fills the other pipe (64 KiB)
 # first: the script blocks writing stderr, the agent blocks reading stdout.
 # Each run is bounded by alarm so a regression fails instead of hanging.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

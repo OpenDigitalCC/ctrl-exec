@@ -11,6 +11,10 @@
 #   reqid and submitter; a denial is a 404 and nothing is stopped; an unknown
 #   reqid is a 404; a sync run is a 409.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

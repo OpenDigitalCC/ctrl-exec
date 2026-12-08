@@ -6,6 +6,9 @@
 # that ends before Content-Length is answered 400 and never dispatched.
 # Exec::Engine::dispatch_all is stubbed to record the input it was given.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

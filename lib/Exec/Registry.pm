@@ -9,10 +9,11 @@ use File::Path qw(make_path);
 use Fcntl     qw(:flock);
 use Carp      qw(croak);
 use Exec::FileUtil qw(slurp slurp_maybe write_atomic open_lock);
+use Exec::Paths ();
 use Time::HiRes    qw();
 
 
-my $REGISTRY_DIR = '/var/lib/ctrl-exec/agents';
+my $REGISTRY_DIR = "$Exec::Paths::DISPATCHER_STATE_DIR/agents";
 my $DEFAULT_PORT = 7443;
 
 # T-025: this process's cache of each registry directory (see list_agents),

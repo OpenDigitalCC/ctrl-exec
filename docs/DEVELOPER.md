@@ -901,6 +901,18 @@ no `rand()` fallback. Used for nonces and reqids.
 are present.
 
 
+### `Exec::Paths`
+
+Where an installed ctrl-exec keeps its files: `$DISPATCHER_CONF_DIR`,
+`$DISPATCHER_LEGACY_DIR`, `$DISPATCHER_STATE_DIR`, `$AGENT_CONF_DIR`,
+`$AGENT_STATE_DIR`, `$AGENT_PIDFILE`. Every default path in `lib/` and `bin/`
+(the one used when a config key, option or argument names no other place) is
+built from one of these: a new default is added here and built from it, never
+written as a literal elsewhere (help text excepted). Nothing here reads a file,
+and nothing in the product refers to the test guard below; the test suite finds
+the defaults here (T-166).
+
+
 ### `Exec::Pairing::Identity`
 
 Source-IP identity diagnostics for pairing: forward-confirmed reverse DNS
@@ -1906,6 +1918,67 @@ systemd hardening
 : The agent unit sets `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
   `PrivateTmp`, `PrivateDevices`. The API unit sets the same and restricts
   writes to `/var/lib/ctrl-exec`.
+
+
+## Test Guard: No Test Touches the Installed ctrl-exec (T-166)
+
+A test must give every component its own files: on a host with ctrl-exec
+installed, a test that falls back to `/etc/ctrl-exec-dispatcher` or
+`/var/lib/ctrl-exec-agent` reads (or writes) the host's fleet, and passes or
+fails for reasons outside the tree.
+
+The guard
+: `t/lib/NoHostPaths.pm`, loaded first by every `t/*.t` (the three lines
+  `use FindBin (); use lib "$FindBin::Bin/lib"; use NoHostPaths ();` before any
+  other `use`; `t/test-guard.t` fails a test file without them). It replaces
+  each package variable of `Exec::Paths` with a tripwire: a path built from it
+  (`"$Exec::Paths::AGENT_STATE_DIR/runs"`) is a tripwire too, and comparing one
+  (`eq`, `ne`) is allowed, but using it - opening it, a file test, interpolating
+  it into a message, any other stringification - records the use and dies. The
+  test then exits 255 at its end with a `# NoHostPaths: installed default path
+  ... used by ... at FILE line N` line per use, even when the code that used it
+  caught the die. Detection does not depend on the host: the path is caught
+  whether it exists, holds a real configuration or is absent (a laptop, a CI
+  runner).
+
+Children
+: the guard puts `-MNoHostPaths` in `PERL5OPT` and `t/lib` in `PERL5LIB`, so
+  every perl a test starts (`bin/ctrl-exec-agent`, `ctrl-exec-dispatcher`,
+  `ctrl-exec-api`) is guarded, and records its uses where the test reads them.
+  The t/lib helpers loaded with `-M` (`NoSyslog`, `TrustSeam`, `DispatcherRoot`,
+  `NoMldsa`, `NoMlkem`) load it first themselves, because command-line `-M`
+  modules load before `PERL5OPT`'s; a child started with `-MExec::...` names
+  `-MNoHostPaths` before it; the installers' own one-liners (`perl
+  -MExec::DispatcherConfig -e ...`, run by the install tests) are guarded for
+  the defaults built after the guard loads. Outside the guard: a child started with a cleared
+  environment, and non-Perl children (shell scripts such as
+  `libexec/ctrl-exec-self-upgrade`, which take their root as an argument).
+
+Logging
+: the guard sets `CTRL_EXEC_LOG=file:/dev/null` unless the test set
+  `CTRL_EXEC_LOG`, so log lines never reach the host's syslog. `t/log.t` (Sys::Syslog
+  stubbed) and `t/log-destination.t` (the `syslog` destination, on purpose)
+  choose their own.
+
+How a test sets its paths
+: a temp `ctrl-exec.conf` or `agent.conf` (`--config`, `--allowlist`,
+  `load_config($path)`), the keys and options that name a place
+  (`registry_dir`, `rotation_file`, `ca_dir`, `cert_dir`,
+  `trusted_dispatchers_path`, `revoked_serials`, `cert_staging_path`,
+  `--pidfile`, ...), or a module's own variable (`local
+  $Exec::DispatcherConfig::CONF_DIR = $dir`; `DispatcherRoot` for a child
+  dispatcher). A test that exercises code which looks in the installed places
+  on purpose (a dispatcher command with its default registry, a fresh host)
+  calls `NoHostPaths::own_root()` before it starts anything: every default then
+  resolves under a temp directory of its own (`/var/lib/ctrl-exec/agents` as
+  `<root>/var/lib/ctrl-exec/agents`), in its children too (`NOHOSTPATHS_ROOT`).
+  A test that checks the text of a default, not its file, reads it with
+  `NoHostPaths::text($value)`. Run a test with `prove -Ilib t/x.t` (or
+  `perl -Ilib t/x.t`): the guard comes with the file.
+
+Production
+: nothing in `lib/` or `bin/` refers to the guard; without it the defaults are
+  plain strings (`t/test-guard.t` checks both).
 
 
 ## Known Issues and Bugs Fixed

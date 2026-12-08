@@ -10,6 +10,9 @@
 # single-CA agent with a pre-0.14 map keeps its dispatcher and has the map
 # upgraded in place.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

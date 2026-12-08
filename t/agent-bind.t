@@ -7,6 +7,9 @@
 # value, and a real agent: bound to 127.0.0.1 a connection to another local
 # address (127.0.0.2) is refused; unset, both are accepted.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

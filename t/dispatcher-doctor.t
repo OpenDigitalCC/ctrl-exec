@@ -9,6 +9,9 @@
 # changes nothing); the CLI's exit status and --json; unprivileged, what it
 # cannot read is a note.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;
@@ -54,7 +57,7 @@ sub dispatcher {
     sh("openssl x509 -req -in $d/d.csr -CA $d/ca.crt -CAkey $d/ca.key -set_serial 7 -extfile $d/d.ext"
      . " -out $d/dispatcher.crt -days " . ($o{days} // 400) . " 2>/dev/null");
     spew("$d/ctrl-exec.conf", "cert = $d/dispatcher.crt\nkey = $d/dispatcher.key\nca = $d/ca.crt\n"
-       . "registry_dir = $r/agents\n" . ($o{conf} // ''));
+       . "registry_dir = $r/agents\nrotation_file = $r/rotation.json\n" . ($o{conf} // ''));
     return { root => $r, dir => $d, conf => "$d/ctrl-exec.conf" };
 }
 

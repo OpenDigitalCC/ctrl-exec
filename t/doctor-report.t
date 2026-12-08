@@ -7,6 +7,9 @@
 # per finding (ACTION=doctor-finding), and --fix (an autofix that succeeds
 # marks its finding fixed; one that fails leaves it as found, saying why).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -6,6 +6,10 @@
 # never as "not a registered agent". A readable registry still reports an
 # unknown name as unknown. Skipped as root, which reads every file.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

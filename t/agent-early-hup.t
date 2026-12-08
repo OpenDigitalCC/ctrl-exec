@@ -15,6 +15,9 @@
 #    first statement on, with a spread of delays across its start-up), each
 #    run alive afterwards with the reload applied.
 # 3. Other modes keep the default: a HUP still ends a CLI command.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

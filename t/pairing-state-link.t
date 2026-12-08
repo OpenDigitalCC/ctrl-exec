@@ -3,6 +3,9 @@
 # directory the agent uses (/var/lib/ctrl-exec-agent, in RAM) must be made as
 # the link to the flash state directory when that exists, never as a plain
 # directory, or the trusted-dispatcher map is lost at the next restart.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

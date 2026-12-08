@@ -2,6 +2,9 @@
 # T-084: a renewal CSR carries the CN of the agent's current certificate, so an
 # agent registered as 'host..' or under 'request-pairing --name' renews under
 # its registered name; with no usable certificate it falls back to fqdn().
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use feature qw(signatures);
 use warnings;

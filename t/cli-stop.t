@@ -2,6 +2,9 @@
 # t/cli-stop.t  (T-125)
 # `ced stop <reqid>`: what it prints and its exit status. The run store's stop
 # is stubbed; each case runs in a child so the mode's exit can be observed.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

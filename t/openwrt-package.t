@@ -14,6 +14,9 @@
 # package through openwrt/read-apk.sh (apk-tools 3 in docker), which is faked
 # here with a dump laid out as the real one writes it; the real package is
 # read, installed and exercised by openwrt/test-apk.sh.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

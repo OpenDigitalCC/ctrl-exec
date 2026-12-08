@@ -9,6 +9,9 @@
 # AKI, or for any other failure, the error is what it was. The error stays one
 # string in the same field: the result's shape does not change.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

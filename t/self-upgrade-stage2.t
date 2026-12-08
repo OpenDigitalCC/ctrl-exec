@@ -10,6 +10,9 @@
 # service not restarted by the install (restarted once, then passes); the
 # install failing; the rollback failing (rollback-failed with the recovery
 # commands); --no-rollback and a failure (failed). t/lib/SelfUpgradeRig.pm.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

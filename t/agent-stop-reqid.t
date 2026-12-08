@@ -10,6 +10,9 @@
 # - an unknown or already finished reqid is answered plainly, nothing stopped;
 # - a run nobody stops is untouched.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

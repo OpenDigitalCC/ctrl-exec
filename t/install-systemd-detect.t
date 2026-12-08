@@ -7,6 +7,9 @@
 # take the "no supported init system" warning path: no systemctl call, exit 0.
 # install.sh is sourced; SYSTEMD_RUN_DIR points at a temp dir; systemctl is a
 # stub that records its calls. Nothing touches the host.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

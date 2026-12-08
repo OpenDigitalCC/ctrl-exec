@@ -8,6 +8,9 @@
 # a stub on PATH that records its calls and answers is-active / is-enabled from
 # marker files, so no real unit is touched.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -8,6 +8,9 @@
 # exists to prevent. Pin the contract: round-trip, file mode, the make_dir=>0
 # croak, and that no temp residue is left behind.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -8,6 +8,9 @@
 #                       set is dropped and the live set kept
 #   rollback            ML-DSA back to RSA by the same path
 #   ping fields, cert-staged
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

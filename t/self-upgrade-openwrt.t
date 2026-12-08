@@ -11,6 +11,9 @@
 # the finished instance removed from procd) and receive (the bundle as
 # base64 on stdin, input=raw). The script runs as the executor would run it,
 # with ubus, opkg, apk and the init scripts stubbed (t/lib/SelfUpgradeRig.pm).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

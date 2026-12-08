@@ -7,6 +7,10 @@
 # Mocked: Exec::Pairing::run_pairing_mode (the listener) and the rotation check
 # loop, Exec::Log::log_action (recorded). Each serve() forks one check-loop
 # child, which sleeps before doing anything and is reaped at once.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

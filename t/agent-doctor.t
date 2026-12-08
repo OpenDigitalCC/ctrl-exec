@@ -9,6 +9,9 @@
 # CLI's exit status, --json and log lines; unprivileged, it reports what it
 # could not read instead of failing.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

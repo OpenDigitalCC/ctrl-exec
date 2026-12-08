@@ -13,6 +13,9 @@
 #   dispatcher client: ping reports the group (result, log, ced ping column)
 #
 # The connection tests skip when this host's OpenSSL has no ML-KEM.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

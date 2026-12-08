@@ -8,6 +8,9 @@
 # serve loop (with no respawn under OpenRC). The decision now lives in a pure
 # function fed the errno captured immediately after accept returned.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

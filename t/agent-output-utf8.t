@@ -10,6 +10,9 @@
 # Unprivileged test build of the executor (CTRL_EXEC_EXEC_ALLOW_UNPRIV), driven
 # through the agent front end as t/exec-stdio-closed.t does.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use utf8;

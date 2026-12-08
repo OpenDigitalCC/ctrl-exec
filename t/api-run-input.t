@@ -9,6 +9,9 @@
 # Exec::Auth::check, Exec::Log::log_action and the agent UA are stubbed so the
 # test sees exactly what each would have received.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

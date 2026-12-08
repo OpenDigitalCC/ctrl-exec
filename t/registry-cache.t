@@ -6,6 +6,9 @@
 # caught because a file read within a second of its change is read again. An unreadable
 # registry still dies (T-118); a record that does not decode is skipped and
 # counted; resolve_dispatch's long-list path gives the short path's results.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

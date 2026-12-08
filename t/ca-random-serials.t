@@ -5,6 +5,9 @@
 # the trust identity), in the canonical form serial_to_hex produces, and an
 # existing CA directory with a sequential ca.serial still issues and verifies.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

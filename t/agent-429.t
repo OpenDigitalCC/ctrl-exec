@@ -11,6 +11,9 @@
 # (three failed handshakes), then connects with a TLS client certificate that
 # the handshake accepts but the volume exemption does not cover.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

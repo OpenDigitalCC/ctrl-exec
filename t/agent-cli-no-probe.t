@@ -11,6 +11,9 @@
 # Covers _listening_in_proc against a fake /proc (IPv4, IPv6, bind address,
 # unreadable), and, against a running agent, that the CLI checks leave no
 # tls-failure and no rate-block in its log.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

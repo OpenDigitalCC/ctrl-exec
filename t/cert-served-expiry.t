@@ -7,6 +7,10 @@
 # expired, Exec::Engine::ping_all over a real connection, the probe
 # Exec::TLS::read_served_cert, Exec::Registry in a temp dir, mode_maintain.
 # Mocked: only what each subtest names (the probe, for the read-failure case).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use POSIX ();

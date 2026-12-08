@@ -6,6 +6,9 @@
 # above the first [section]". It is a list kept by hand beside code that reads
 # the keys in many places, so this test fails when it drifts: a key the agent
 # code reads, or the shipped example shows, that the list lacks.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -5,6 +5,9 @@
 # behind every reqid and nonce. It must return exactly $n bytes as 2*$n hex
 # characters and must not repeat across calls (entropy sanity).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

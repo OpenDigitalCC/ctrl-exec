@@ -15,6 +15,9 @@
 # the bin defines itself). The Server sub list is derived from the source, so the
 # guard stays correct as handlers are added or renamed - no hand-kept list.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

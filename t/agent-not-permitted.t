@@ -7,6 +7,10 @@
 # allowlist has never heard of. The reasons are carried across a SIGHUP reload
 # (reload_plan), logged once per load, and listed by `self-check`.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;
@@ -154,7 +158,7 @@ subtest 'self-check lists skipped entries with their reasons' => sub {
     my $seam = '@Exec::Agent::Config::TRUSTED_OWNERS = (0, $>);'
              . '$Exec::Agent::Config::TRUSTED_TOP = shift;'
              . 'my $a = shift; do $a or die $@ || $!; main()';
-    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", '-MExec::Agent::Config',
+    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", "-I$Bin/lib", '-MNoHostPaths', '-MExec::Agent::Config',
                                         '-e', $seam, $dir, $agent, '--config', $conf,
                                         '--allowlist', $allow, 'self-check';
     my $out = `$cmd 2>&1`;

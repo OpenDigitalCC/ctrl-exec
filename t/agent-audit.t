@@ -10,6 +10,9 @@
 # with the executor configured but its binary missing, scripts are 'unknown',
 # never an error. Nothing secret is returned.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

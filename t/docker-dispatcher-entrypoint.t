@@ -7,6 +7,9 @@
 # what it does with the mount roots, API_SOCKET_GROUP and LOG_DEST. The guide's
 # example auth hook is run for the callers it must allow and refuse.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

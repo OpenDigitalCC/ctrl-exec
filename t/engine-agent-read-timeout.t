@@ -6,6 +6,9 @@
 # global read_timeout for every other. Set with edit-agent/approve --read-timeout,
 # refused when not a positive whole number; a bad value already on disk falls
 # back to the global value with a logged warning. list-agents shows it.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

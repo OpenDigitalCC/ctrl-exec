@@ -9,6 +9,9 @@
 # PATH (the test is not root): stat answers from a marker file, chown records.
 # The deb postinst has the same logic in sh; it is checked for the same text.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

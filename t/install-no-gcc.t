@@ -7,6 +7,9 @@
 # must leave an EXISTING agent.conf alone. install.sh is sourced and its helpers
 # (build_executor, settle_executor_conf, print_executor_notice) are run on a
 # temp tree with a PATH that has no gcc.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

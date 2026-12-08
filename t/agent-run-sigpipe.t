@@ -11,6 +11,9 @@
 #
 # Each run_script call is made in a forked child so that a SIGPIPE death is
 # reported as a failed assertion instead of ending this test.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

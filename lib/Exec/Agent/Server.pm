@@ -31,6 +31,7 @@ use Exec::Auth                qw();
 use Exec::Http                qw();
 use Exec::Input               qw();
 use Exec::Log                 qw();
+use Exec::Paths ();
 
 # --- connection handler (runs in forked child) ---
 # Reads raw HTTP/1.0 request from IO::Socket::SSL, dispatches, sends response.
@@ -203,7 +204,7 @@ sub handle_rotate_serial ($conn, $body, $peer, $config, $trusted, $peer_serial, 
     }
 
     my $trusted_path = $config->{trusted_dispatchers_path}
-                    // '/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers';
+                    // "$Exec::Paths::AGENT_STATE_DIR/ctrl-exec-dispatchers";
     my @issuers = ref $peer_issuers eq 'ARRAY' ? @$peer_issuers : ();
 
     my $ok = eval {
@@ -733,7 +734,10 @@ sub handle_ping ($conn, $body, $peer, $config, $trusted, $peer_serial, $version)
     my $data  = eval { decode_json($body) } // {};
     my $reqid = $data->{reqid} // '';
 
-    my $status = Exec::Agent::AgentPairing::pairing_status();
+    # The expiry of the certificate this agent serves (agent.conf's cert), not
+    # of one in the default directory (T-166).
+    my $expiry = $config && $config->{cert}
+        ? Exec::CertInfo::expiry_from_path($config->{cert}) : undef;
 
     Exec::Log::log_action('INFO', {
         ACTION     => 'ping',
@@ -747,13 +751,13 @@ sub handle_ping ($conn, $body, $peer, $config, $trusted, $peer_serial, $version)
     # to be adopted), so the dispatcher does not re-renew on every maintenance run
     # while a cert sits staged - the live expiry still reads old until restart.
     my $staged_path = ($config && $config->{cert_staging_path})
-                   // '/var/lib/ctrl-exec-agent/agent.crt.staged';
+                   // "$Exec::Paths::AGENT_STATE_DIR/agent.crt.staged";
 
     _send_json($conn, {
         status  => 'ok',
         host    => fqdn(),
         version => $version,
-        expiry  => $status->{expiry} // 'unknown',
+        expiry  => $expiry // 'unknown',
         staged  => ((-f $staged_path || Exec::Agent::AgentPairing::key_change_staged($config))
                        ? JSON::true : JSON::false),
         cert_algorithm_fields($config),
@@ -888,7 +892,7 @@ sub handle_renew_complete ($conn, $body, $peer, $config, $trusted = undef, $peer
     }
 
     my $staged = $config->{cert_staging_path}
-              // '/var/lib/ctrl-exec-agent/agent.crt.staged';
+              // "$Exec::Paths::AGENT_STATE_DIR/agent.crt.staged";
 
     my $r = Exec::Agent::AgentPairing::stage_renewed_cert(
         cert_pem    => $cert,
@@ -1046,8 +1050,8 @@ sub _discovery_gate ($conn, $peer, $config, $trusted, $peer_serial, $action, $de
 our @EXECUTOR_BINS = ('/usr/sbin/ctrl-exec-executor', '/usr/local/sbin/ctrl-exec-executor');
 
 # The files this agent serves from; `serve` sets them to the paths it loaded.
-our $AGENT_CONF   = '/etc/ctrl-exec-agent/agent.conf';
-our $SCRIPTS_CONF = '/etc/ctrl-exec-agent/scripts.conf';
+our $AGENT_CONF   = "$Exec::Paths::AGENT_CONF_DIR/agent.conf";
+our $SCRIPTS_CONF = "$Exec::Paths::AGENT_CONF_DIR/scripts.conf";
 
 # The fields of an executor `resolve` OK line, in its order.
 my @RESOLVE_KEYS = qw(path profile run_as nnp caps writable input output
@@ -1309,7 +1313,7 @@ sub handle_stop ($conn, $reqid, $peer, $config, $trusted, $peer_serial) {
 # Resolve the agent-side async run store directory from config, with the
 # packaged default.
 sub _async_runs_dir ($config) {
-    return $config->{async_runs_dir} // '/var/lib/ctrl-exec-agent/runs';
+    return $config->{async_runs_dir} // "$Exec::Paths::AGENT_STATE_DIR/runs";
 }
 
 # Extract the peer certificate serial number from an IO::Socket::SSL

@@ -5,6 +5,13 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.32 — an agent's ping reports the certificate it serves; no test touches the installed ctrl-exec
+
+Upgrading from 0.14.31: nothing to do.
+
+- **Fixed** an agent's `/ping` reported the expiry of `/etc/ctrl-exec-agent/agent.crt`, whatever `cert` agent.conf names: an agent whose certificate lives elsewhere reported `unknown`, or another certificate's expiry, and the dispatcher recorded that. It now reports the expiry of the certificate it serves. (T-166)
+- **Changed** internal: every default path in the modules and scripts is built from `Exec::Paths`. Every test loads `t/lib/NoHostPaths.pm` first, which makes each default a tripwire: a test (or a program it starts) that uses an installed path fails, on any host, whether the path exists there or not; its log goes to `/dev/null` rather than syslog. The tests it caught use their own config or a temp root; one ran the host's installed `ctrl-exec-agent` and `ctrl-exec-dispatcher` `doctor` (`t/doctor-install-hooks.t`). See DEVELOPER.md, *Test Guard*. (T-166)
+
 ## 0.14.31 — the registry is read through a checked cache; doctor names records it cannot read
 
 Upgrading from 0.14.30: nothing to do.

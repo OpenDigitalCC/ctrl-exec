@@ -11,6 +11,9 @@
 # agent front end as t/exec-fd.t does. CE_EXECUTOR_SRC=<file> builds another
 # executor source instead (to show the executor before the guard).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

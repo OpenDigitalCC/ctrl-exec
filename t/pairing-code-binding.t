@@ -12,6 +12,10 @@
 # shows for the relayed CSR. Agents older than 0.13 send no code_version and
 # keep getting the v1 code (sha256 of the CSR alone), labelled as such.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

@@ -7,6 +7,9 @@
 # an unknown id; a run in a non-final state whose unit is gone (a reboot) is
 # reported, and recorded, as failed and its lock freed. show lists the
 # installed versions, the kept set, the lock and the last five runs.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

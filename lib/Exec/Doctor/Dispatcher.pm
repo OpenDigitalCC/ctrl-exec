@@ -31,6 +31,7 @@ use Exec::Registry         qw();
 use Exec::APIClient        qw();
 use Exec::TLS              qw();
 use Exec::Pairing          qw();
+use Exec::Paths ();
 
 use constant EXPIRY_PROBLEM_DAYS => 30;
 
@@ -265,7 +266,7 @@ sub _api_checks ($config, $path) {
     return @f;
 }
 
-sub _registry_dir ($config) { return $config->{registry_dir} // '/var/lib/ctrl-exec/agents' }
+sub _registry_dir ($config) { return $config->{registry_dir} // "$Exec::Paths::DISPATCHER_STATE_DIR/agents" }
 
 sub _registry_checks ($config) {
     my @f;

@@ -21,6 +21,9 @@
 # The profile's identity, capabilities and writable paths under root are in
 # t/agent-async-executor-root.t.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

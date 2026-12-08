@@ -7,6 +7,9 @@
 # stops the audit of the other hosts. audit_summary counts the hosts and lists
 # the runnable entries that run as root or keep capabilities. `ced audit`
 # prints a host x script table and that summary.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

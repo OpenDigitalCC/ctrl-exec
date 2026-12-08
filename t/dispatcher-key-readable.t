@@ -8,6 +8,10 @@
 # when exactly one registered name starts with "<name>.".
 # Fixtures only: the config directories are the fixture's (DispatcherRoot).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;

@@ -12,6 +12,9 @@
 # rig agent is registered as 'agent-01' (not a resolvable name) with
 # lookup_by = ip and its own port, so every broadcast here exercises that too.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

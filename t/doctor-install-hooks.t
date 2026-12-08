@@ -9,6 +9,9 @@
 # with a stand-in under BIN_DIR, as t/install-version.t does; then once with
 # the real ctrl-exec-agent doctor, which finds a problem (exit 1).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;
@@ -34,23 +37,25 @@ for my $pkg (qw(agent dispatcher)) {
     unlike $block, qr/--fix/, "$pkg postinst: never --fix";
     like $text, qr/\Q$block\E\nexit 0\n\z/, "$pkg postinst: the block runs last, after the restarts";
 
+    # PATH is the temp dir alone: with /usr/bin on it, "doctor missing" below
+    # found and ran the host's installed doctor (T-166).
     for my $rc (0, 1, 2, 127) {
         my $d = tempdir(CLEANUP => 1);
         fake_bin($d, $prog, $rc);
         spew("$d/block.sh", "set -e\n$block\necho END\n");
-        my $out = `PATH=$d:/usr/bin:/bin sh $d/block.sh configure 0.13.2 2>&1`;
+        my $out = `PATH=$d /bin/sh $d/block.sh configure 0.13.2 2>&1`;
         is $? >> 8, 0, "$pkg postinst: doctor exit $rc does not fail the configure";
         like $out, qr/^\Q$prog\E doctor --brief\nEND\n\z/, "$pkg postinst: doctor ran, its output printed";
     }
     {
         my $d = tempdir(CLEANUP => 1);
         spew("$d/block.sh", "set -e\n$block\necho END\n");
-        my $out = `PATH=$d:/usr/bin:/bin sh $d/block.sh configure 0.13.2 2>&1`;
+        my $out = `PATH=$d /bin/sh $d/block.sh configure 0.13.2 2>&1`;
         is $? >> 8, 0, "$pkg postinst: doctor missing altogether does not fail the configure";
         like $out, qr/END\n\z/, "$pkg postinst: and the script goes on";
 
         fake_bin($d, $prog, 0);
-        $out = `PATH=$d:/usr/bin:/bin sh $d/block.sh configure 2>&1`;
+        $out = `PATH=$d /bin/sh $d/block.sh configure 2>&1`;
         is $out, "END\n", "$pkg postinst: a first install (no previous version) does not run doctor";
     }
 }

@@ -6,6 +6,9 @@
 # .ipk and .apk, and the list of them all, ctrl-exec_<version>_debs.sha256.
 # The hashes are what ctrl-exec-self-upgrade --sha256 takes. Stale-version
 # checksum files are pruned with the debs, and the release commits them.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

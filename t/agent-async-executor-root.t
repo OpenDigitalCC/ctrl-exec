@@ -15,6 +15,9 @@
 # The unprivileged cases (stop, deadline, lost, refusals) are in
 # t/agent-async-executor.t.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

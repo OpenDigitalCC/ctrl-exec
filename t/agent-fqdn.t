@@ -2,6 +2,9 @@
 # T-084: the agent's default name has no trailing dots and always has a valid
 # form (no empty label); the dispatcher refuses a new pairing request named 'host..' but a
 # registry record already named that still loads.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

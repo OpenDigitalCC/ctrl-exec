@@ -12,6 +12,7 @@ no warnings      qw(experimental::signatures);
 use Exporter qw(import);
 use Cwd      qw(abs_path);
 use File::Basename qw(dirname);
+use Exec::Paths ();
 
 our @EXPORT_OK = qw(load_config conf_dir conf_path legacy_dir_error
                     conf_dir_state migrate_legacy_dir startup_check);
@@ -38,8 +39,8 @@ our @EXPORT_OK = qw(load_config conf_dir conf_path legacy_dir_error
 # once, while no second copy of it can run. ced, ctrl-exec-api and the
 # maintenance timer may start together, so none of them touches the
 # directories; they read whichever one holds the real config.
-our $CONF_DIR   = '/etc/ctrl-exec-dispatcher';
-our $LEGACY_DIR = '/etc/ctrl-exec';
+our $CONF_DIR   = $Exec::Paths::DISPATCHER_CONF_DIR;
+our $LEGACY_DIR = $Exec::Paths::DISPATCHER_LEGACY_DIR;
 
 # Seams for the tests: the mount point check and rename.
 our $IS_MOUNT = \&_is_mount_point;

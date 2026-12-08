@@ -16,6 +16,7 @@ use Exec::Http     qw();
 use Exec::FileUtil qw(slurp);
 use Exec::Log qw();
 use Exec::Random qw();
+use Exec::Paths ();
 use POSIX qw();
 
 
@@ -94,7 +95,7 @@ sub generate_csr_only (%opts) {
 # (new key, CSR signed by the dispatcher).
 # Returns { cert_pem, ca_pem, ca_fpr, key_path } or undef.
 sub kept_identity (%opts) {
-    my $cert_dir = $opts{cert_dir} // '/etc/ctrl-exec-agent';
+    my $cert_dir = $opts{cert_dir} // $Exec::Paths::AGENT_CONF_DIR;
     my ($cert, $key, $ca) = map { "$cert_dir/$_" } qw(agent.crt agent.key ca.crt);
     return unless -f $cert && -f $key && -f $ca;
     my $cert_pem = Exec::FileUtil::slurp_maybe($cert) // return;
@@ -140,13 +141,13 @@ sub store_certs (%opts) {
     my $key_pem           = $keep ? undef : ($opts{key_pem}  or croak "key_pem required");
     my $dispatcher_serial = $opts{dispatcher_serial}  // '';
     my $dispatcher_id     = $opts{dispatcher_id}      // '';
-    my $cert_dir          = $opts{cert_dir}            // '/etc/ctrl-exec-agent';
+    my $cert_dir          = $opts{cert_dir}            // $Exec::Paths::AGENT_CONF_DIR;
     my $group             = $opts{group}               // 'ctrl-exec-agent';
     # The trusted-dispatcher map lives in the agent-writable state directory, not
     # the root-owned config dir, so the agent can update it during cert rotation
     # (over the run channel, as the service user) without re-pairing. Secrets
     # (key/cert/CA) stay in the root-owned config dir.
-    my $trusted_path      = $opts{trusted_path}        // '/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers';
+    my $trusted_path      = $opts{trusted_path}        // "$Exec::Paths::AGENT_STATE_DIR/ctrl-exec-dispatchers";
     my $ca_path           = "$cert_dir/ca.crt";
 
     # Refuse a CA that is not a certificate before anything is written, so a
@@ -210,7 +211,7 @@ sub store_certs (%opts) {
 # Returns hashref: { paired => 1, expiry => 'YYYY-MM-DD' }
 #               or { paired => 0, reason => '...' }
 sub pairing_status (%opts) {
-    my $cert_dir = $opts{cert_dir} // '/etc/ctrl-exec-agent';
+    my $cert_dir = $opts{cert_dir} // $Exec::Paths::AGENT_CONF_DIR;
     my $cert     = "$cert_dir/agent.crt";
     my $key      = "$cert_dir/agent.key";
     my $ca       = "$cert_dir/ca.crt";
@@ -1389,7 +1390,7 @@ sub promote_staged_cert (%o) {
 #   agent.keychange.staged   the staged set (JSON), until adopted
 
 sub key_change_paths ($config) {
-    my $dir = dirname($config->{cert_staging_path} // '/var/lib/ctrl-exec-agent/agent.crt.staged');
+    my $dir = dirname($config->{cert_staging_path} // "$Exec::Paths::AGENT_STATE_DIR/agent.crt.staged");
     return (pending => "$dir/agent.key.keychange", staged => "$dir/agent.keychange.staged");
 }
 
@@ -1591,8 +1592,8 @@ sub promote_key_change (%o) {
 # only once paired) would otherwise get $VAR_STATE as a plain directory in RAM
 # here, and lose the trusted-dispatcher map at the next restart (T-139). So when
 # $VAR_STATE is missing and $FLASH_STATE exists, the link is made in its place.
-our $VAR_STATE   = '/var/lib/ctrl-exec-agent';
-our $FLASH_STATE = '/etc/ctrl-exec-agent/state';
+our $VAR_STATE   = $Exec::Paths::AGENT_STATE_DIR;
+our $FLASH_STATE = "$Exec::Paths::AGENT_CONF_DIR/state";
 
 sub _ensure_owned_dir ($dir, $account) {
     if ($dir eq $VAR_STATE && !-e $dir && !-l $dir && -d $FLASH_STATE) {
@@ -1624,7 +1625,7 @@ sub _cert_expiry ($cert) {
 # code both sides display, not a secret; no key material goes in it. The file
 # is root's, 0640 and the agent's group when that group exists, in the agent's
 # 0750 state directory. A failure to write it never stops the pairing.
-our $PENDING_REQUEST_PATH = '/var/lib/ctrl-exec-agent/pairing-request';
+our $PENDING_REQUEST_PATH = "$Exec::Paths::AGENT_STATE_DIR/pairing-request";
 
 sub write_pending_request (%opts) {
     my $path = $opts{path} // $PENDING_REQUEST_PATH;

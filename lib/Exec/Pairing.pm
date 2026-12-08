@@ -21,9 +21,10 @@ use Exec::Pairing::Identity qw();
 use Exec::RateLimit qw();
 use Exec::Http      qw();
 use Exec::DispatcherConfig qw();
+use Exec::Paths ();
 
 
-my $PAIRING_DIR = '/var/lib/ctrl-exec/pairing';
+my $PAIRING_DIR = "$Exec::Paths::DISPATCHER_STATE_DIR/pairing";
 
 # Upper bound on a pairing request body before we read it. The only legitimate
 # body is a JSON wrapper around a CSR (itself capped at 10 KiB by sign_csr), so

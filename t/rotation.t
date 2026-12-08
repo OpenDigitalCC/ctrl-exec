@@ -20,6 +20,9 @@
 # _do_rotation and check_and_rotate call CA::generate_dispatcher_cert, which
 # requires a real CA on disk - those subtests skip gracefully when unavailable.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

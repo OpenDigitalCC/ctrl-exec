@@ -6,6 +6,9 @@
 # valid_dispatcher_id, load_trusted_dispatchers, add_trusted_dispatcher (the
 # append-enrolment primitive), and dispatcher_trusted (the gate/resolver).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

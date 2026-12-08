@@ -6,6 +6,9 @@
 # JSON->new, so `ctrl-exec-agent doctor --json` died on a router and
 # self-upgrade's executor check ("doctor --json gave no report") failed before
 # every install. Loads the shim ahead of any installed JSON.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

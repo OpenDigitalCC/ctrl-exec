@@ -9,6 +9,9 @@
 # value skips the entry; an id not in the trusted map is logged once per load
 # and the entry kept; local self-check lists every script with its limit.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;
@@ -197,7 +200,7 @@ subtest 'self-check (local) lists every script with its limit' => sub {
     my $seam = '@Exec::Agent::Config::TRUSTED_OWNERS = (0, $>);'
              . '$Exec::Agent::Config::TRUSTED_TOP = shift;'
              . 'my $a = shift; do $a or die $@ || $!; main()';
-    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", '-MExec::Agent::Config',
+    my $cmd = join ' ', map { "'$_'" } $^X, "-I$Bin/../lib", "-I$Bin/lib", '-MNoHostPaths', '-MExec::Agent::Config',
                                         '-e', $seam, $dir, $agent, '--config', $conf,
                                         '--allowlist', $allow, 'self-check';
     my $out = `$cmd 2>&1`;

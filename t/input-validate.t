@@ -4,6 +4,9 @@
 # Exec::Input::validate - the confidential input shape shared by the API and
 # the agent (T-013). Errors must never contain a value.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

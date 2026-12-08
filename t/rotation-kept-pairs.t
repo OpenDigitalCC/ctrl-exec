@@ -23,6 +23,10 @@
 # serials, refuses a certificate whose serial it does not trust ("forbidden:
 # serial mismatch"), and is unreachable while offline.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;
@@ -308,9 +312,10 @@ subtest 'serial-status: each agent under the rotation of its own algorithm' => s
     my $load = \&Exec::Rotation::load_state;
     local *Exec::Rotation::load_state = sub {
         my %o = @_;
-        my $p = $o{path} // '/var/lib/ctrl-exec/rotation.json';
-        $load->(path => $p eq '/var/lib/ctrl-exec/rotation.json' ? $CONFIG{rotation_file}
-                      : $p eq '/var/lib/ctrl-exec/rotation-mldsa.json' ? $mfile
+        my $state = $Exec::Paths::DISPATCHER_STATE_DIR;
+        my $p = $o{path} // "$state/rotation.json";
+        $load->(path => $p eq "$state/rotation.json" ? $CONFIG{rotation_file}
+                      : $p eq "$state/rotation-mldsa.json" ? $mfile
                       : die "unexpected path $p");
     };
     my $list = \&Exec::Registry::list_agents;

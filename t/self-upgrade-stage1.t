@@ -8,6 +8,9 @@
 # plan, the kept rollback set). The script runs as the executor would run it
 # (this process is its executor handler in a fake /proc) with dpkg, apt-get
 # and systemd stubbed (t/lib/SelfUpgradeRig.pm).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

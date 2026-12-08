@@ -13,6 +13,9 @@
 # run_as), so no root is needed. The front end's parse of the same values is
 # compared with the executor's in t/exec-conformance.t.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -17,6 +17,9 @@
 #   - with first use switched off (0.15.0) such an entry is refused with the
 #     edit-agent --agent-cn instruction, and --agent-cn makes it work.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

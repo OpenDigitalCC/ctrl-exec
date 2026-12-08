@@ -7,6 +7,9 @@
 # that ends before Content-Length never reaches a handler, even when what did
 # arrive happens to be valid JSON.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

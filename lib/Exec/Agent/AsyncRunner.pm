@@ -17,9 +17,10 @@ use Exec::FileUtil qw(slurp_maybe flock_path_nb sweep_lock_files);
 use Exec::Agent::Runner qw();
 use Exec::Agent::ExecClient qw();
 use Exec::Log qw();
+use Exec::Paths ();
 
 
-my $DEFAULT_RUNS_DIR = '/var/lib/ctrl-exec-agent/runs';
+my $DEFAULT_RUNS_DIR = "$Exec::Paths::AGENT_STATE_DIR/runs";
 my $DEFAULT_TTL      = 86400;   # seconds; results older than this are purged
 my $START_WAIT       = 30;      # seconds submit waits for an executor job to start
 

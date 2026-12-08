@@ -10,6 +10,10 @@
 # renewing the agent's certificate keeps B working; B never renews it. A
 # dispatcher before 0.14 (no keep confirmation) makes the agent withdraw.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

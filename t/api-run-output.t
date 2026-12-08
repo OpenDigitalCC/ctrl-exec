@@ -11,6 +11,9 @@
 # Exec::Auth::check, Exec::Log::log_action and the agent UA are stubbed; the run
 # store is redirected to a temporary directory.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

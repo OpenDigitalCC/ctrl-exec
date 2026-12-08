@@ -1,4 +1,7 @@
 #!/usr/bin/perl
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;
@@ -33,6 +36,9 @@ BEGIN {
 
 use Exec::Log qw();
 
+# The syslog destination is what is tested (stubbed above, so nothing reaches
+# the host): not the test-local one NoHostPaths chooses.
+delete $ENV{CTRL_EXEC_LOG};
 Exec::Log::init('test-ctrl-exec');
 
 sub last_log { $logged[-1] }

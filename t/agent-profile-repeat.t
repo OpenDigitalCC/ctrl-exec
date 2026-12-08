@@ -8,6 +8,10 @@
 # agent logs ACTION=profile-repeated once per load. A name defined in two files
 # stays a ConfError (T-137).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;

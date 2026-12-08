@@ -5,6 +5,7 @@ package DispatcherRoot;
 # sees. Without the variable nothing changes.
 use strict;
 use warnings;
+use NoHostPaths ();    # first, also in a child loaded with -MDispatcherRoot (T-166)
 use Exec::DispatcherConfig ();
 if (defined(my $r = $ENV{CE_TEST_DISPATCHER_ROOT})) {
     $Exec::DispatcherConfig::CONF_DIR   = "$r/etc/ctrl-exec-dispatcher";

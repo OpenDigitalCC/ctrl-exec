@@ -9,6 +9,10 @@
 # mode_request_pairing against a real pairing listener; the agent's /etc paths
 # are redirected to a temp directory in a driver script.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);
@@ -81,8 +85,10 @@ my $driver = "$dir/driver.pl";
 use strict; use warnings; use feature qw(signatures); no warnings qw(experimental::signatures);
 my ($src, $agent, $port, $name) = @ARGV;
 my $code = do { open my $in, "<", $src or die; local $/; <$in> };
-$code =~ s{/etc/ctrl-exec-agent}{$agent}g;
-$code =~ s{/var/lib/ctrl-exec-agent}{$agent/state}g;
+# The agent's installed places, for the modules the code loads (T-166).
+require Exec::Paths;
+$Exec::Paths::AGENT_CONF_DIR  = $agent;
+$Exec::Paths::AGENT_STATE_DIR = "$agent/state";
 eval "package main;\n#line 1 \"$src\"\n$code\n1" or die $@;
 main::mode_request_pairing({ dispatcher => '127.0.0.1', port => $port,
     background => 1, timeout => 3,

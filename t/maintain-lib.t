@@ -7,6 +7,9 @@
 # Real: Exec::Maintain::run, Exec::Registry (a temp registry). Mocked: the
 # network edge (Exec::Engine::ping_all), the rotation phases and the run-store
 # purge (each returns a set value or dies), Exec::Log::log_action (recorded).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

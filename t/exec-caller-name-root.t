@@ -14,6 +14,9 @@
 #
 #     docker exec -w /opt/ctrl-exec <rig> prove -Ilib t/exec-caller-name-root.t
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -9,6 +9,9 @@
 # own check) and through the agent front end with a stale allowlist, so the
 # executor's refusal is shown to stand on its own.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

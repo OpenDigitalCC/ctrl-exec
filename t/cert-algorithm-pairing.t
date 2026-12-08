@@ -11,6 +11,9 @@
 #   rsa     the same capable agent is issued RSA, as before.
 #   approve the setting is checked again at approval.
 #   keep    keep-certificate requests under ml-dsa (alg_refusal).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

@@ -8,6 +8,9 @@
 # dispatcher CAs; with two same-named CAs and a leaf without an AKI, OpenSSL
 # can pick the wrong issuer.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

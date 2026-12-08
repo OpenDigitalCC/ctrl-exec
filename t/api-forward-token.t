@@ -6,6 +6,9 @@
 # get an empty token (which the agent already treats as "no token"), for run
 # and async run alike.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

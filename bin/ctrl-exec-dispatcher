@@ -24,6 +24,7 @@ use Exec::Agent::Config qw();
 use Exec::APIClient qw();
 use Exec::Rotation  qw();
 use Exec::Maintain  qw();
+use Exec::Paths ();
 use JSON               qw(encode_json decode_json);
 use Getopt::Long        qw(GetOptions :config pass_through);
 use Sys::Hostname       qw(hostname);
@@ -38,7 +39,7 @@ my $PAIR_PORT   = 7444;
 my $API_ERROR;    # T-080: why a usable-looking API socket did not answer
 # T-125: a host's stop outcome that counts as success for `stop`'s exit status.
 my %STOP_OK = map { $_ => 1 } qw(stopped finished);
-our $PAIRING_PIDFILE = '/var/lib/ctrl-exec/pairing-mode.pid';
+our $PAIRING_PIDFILE = "$Exec::Paths::DISPATCHER_STATE_DIR/pairing-mode.pid";
 
 main() unless caller;
 

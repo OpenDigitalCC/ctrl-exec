@@ -8,6 +8,9 @@
 # normal exit and after the script is killed, and bad shapes are refused before
 # any hook or exec with a reason that names fields, never values.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

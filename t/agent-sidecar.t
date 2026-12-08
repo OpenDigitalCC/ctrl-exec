@@ -9,6 +9,9 @@
 # the Perl side, case by case (t/lib/SidecarCases.pm); t/sidecar-parity.t holds
 # the C executor to the same table, and t/agent-sidecar-pp.t runs this table
 # with JSON::PP in place of JSON::XS.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

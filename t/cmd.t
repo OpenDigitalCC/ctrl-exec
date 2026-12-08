@@ -6,6 +6,9 @@
 # - a bare `system()==0 or die` discards it. Pin both the success path and that
 # the captured stderr reaches the croak.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

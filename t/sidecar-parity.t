@@ -13,6 +13,9 @@
 # Unprivileged: the executor is compiled with -DCE_TEST_SEAM (test builds only);
 # the test user is trusted like root and the ancestors of the tempdir are not
 # checked, as in t/exec-ownership-parity.t.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

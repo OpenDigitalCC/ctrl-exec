@@ -7,6 +7,7 @@ package TrustSeam;
 # Does nothing when they are not set.
 use strict;
 use warnings;
+use NoHostPaths ();    # first, also in a child loaded with -MTrustSeam (T-166)
 use Exec::Agent::Config ();
 
 if (defined $ENV{CE_TEST_TRUSTED_UID} && $ENV{CE_TEST_TRUSTED_UID} =~ /\A\d+\z/) {

@@ -14,6 +14,9 @@
 # mode comes from the executor's own scripts.conf, and an old executor is
 # reported cleanly.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -7,6 +7,9 @@
 # same errors. Where the front end refuses the configuration (a name defined
 # twice), the executor fails closed: a script defined twice is not allowlisted,
 # a profile defined twice is a config error (exit 2).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

@@ -5,6 +5,9 @@
 # fails when it does not, the .sha256 files name the bare file so
 # `sha256sum -c` works next to a downloaded tarball, and install.sh names a
 # missing executor source as the problem (not a failed build).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

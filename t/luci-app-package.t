@@ -9,6 +9,9 @@
 # section, a postinst that does not reload rpcd. When docker and the apk
 # builder image are here the .apk is built and read for real too
 # (check_luci_apk through openwrt/read-apk.sh).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

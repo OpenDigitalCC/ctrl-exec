@@ -12,9 +12,10 @@ use Exec::FileUtil qw(slurp_maybe);
 
 use Exec::Log    qw();
 use Exec::Engine qw();
+use Exec::Paths ();
 
 
-my $DEFAULT_RUNS_DIR = '/var/lib/ctrl-exec/runs';
+my $DEFAULT_RUNS_DIR = "$Exec::Paths::DISPATCHER_STATE_DIR/runs";
 my $DEFAULT_TTL      = 86400;   # seconds; records older than this are purged
 
 # Terminal per-host states need no further fetching; pending ones are re-fetched

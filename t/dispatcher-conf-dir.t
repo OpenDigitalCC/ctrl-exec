@@ -8,6 +8,9 @@
 # accepted. The directories are pointed at temp dirs through the package
 # variables.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

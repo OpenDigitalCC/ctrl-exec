@@ -5,6 +5,9 @@
 # writes: syslog (the default, unchanged), stderr, or file:/absolute/path.
 # Each case runs Exec::Log in a child perl with its own environment.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

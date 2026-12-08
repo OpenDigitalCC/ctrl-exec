@@ -10,6 +10,9 @@
 #      and a 750 root:group file does not;
 #   2. no install recipe in the docs, website, installer hints or postinst
 #      messages still tells the operator to use mode 750 for a script.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

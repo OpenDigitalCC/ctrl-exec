@@ -10,6 +10,9 @@
 # recorded, a normal script is unmarked and its async result stored as before,
 # and a bad output= value skips the script in the front end and the executor.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

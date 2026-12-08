@@ -7,6 +7,9 @@
 # (Exec::API::run) and the pairing listener (Exec::Pairing::run_pairing_mode),
 # each started in its own process and abandoned 20 times at every stage; a real
 # request afterwards. A script run through the agent sees SIGPIPE at default.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

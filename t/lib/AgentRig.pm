@@ -152,6 +152,7 @@ ca   = $self->{ca_file}
 trusted_dispatchers_path = $d/dispatchers
 revoked_serials = $d/revoked
 async_runs_dir = $d/runs
+cert_staging_path = $d/agent.crt.staged
 $extra
 $profiles
 END

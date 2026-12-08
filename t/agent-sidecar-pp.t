@@ -4,6 +4,9 @@
 # The OpenWrt agent has JSON::PP only (openwrt/JSON.pm), a host with JSON::XS
 # uses that: the sidecar table must come out the same with either. This runs
 # t/agent-sidecar.t with the JSON backend forced to JSON::PP.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

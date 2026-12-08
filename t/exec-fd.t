@@ -17,6 +17,9 @@
 # CE_EXECUTOR_SRC=<file> builds another executor source instead (to show the
 # failure on the executor before T-051).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

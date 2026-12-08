@@ -16,6 +16,9 @@
 # USER and LOGNAME of its own, to show the action's values are set, not
 # inherited.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

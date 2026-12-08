@@ -6,6 +6,9 @@
 # through a stand-in element builder, press Show) and prints one ok / not ok
 # line per check. Needs node; skipped without it. How LuCI and a browser draw
 # the page is not checked here (that needs a router with LuCI).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

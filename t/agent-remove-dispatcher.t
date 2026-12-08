@@ -8,6 +8,9 @@
 # (the agent then serves no one and says so). 'list-dispatchers' shows who is
 # trusted. An unknown id changes nothing and names the known ids.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

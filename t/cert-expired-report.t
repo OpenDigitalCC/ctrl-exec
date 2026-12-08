@@ -6,6 +6,10 @@
 # Real: Exec::Engine::ping_all (_note_cert_state), Exec::Registry in a temp dir,
 # mode_maintain and mode_list_agents. Mocked: only the network edge
 # (Exec::Engine::_fan_out) and the maintenance phases that need a CA.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;

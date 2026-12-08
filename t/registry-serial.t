@@ -9,6 +9,9 @@
 # All tests use a tempdir injected via the `registry_dir` parameter.
 # No dependency on /var/lib/ctrl-exec or any running process.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

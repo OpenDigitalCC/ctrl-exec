@@ -16,9 +16,10 @@ use Exec::Engine   qw();
 use Exec::Pairing  qw();
 use Exec::Log      qw();
 use Exec::DispatcherConfig qw();
+use Exec::Paths ();
 
 
-my $ROTATION_FILE  = '/var/lib/ctrl-exec/rotation.json';
+my $ROTATION_FILE  = "$Exec::Paths::DISPATCHER_STATE_DIR/rotation.json";
 sub _default_ca_dir () { return Exec::DispatcherConfig::conf_dir() }
 
 # --- one rotation per certificate algorithm (T-154) ---------------------------

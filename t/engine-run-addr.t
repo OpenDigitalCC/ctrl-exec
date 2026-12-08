@@ -1,6 +1,9 @@
 #!/usr/bin/perl
 # T-096: every per-host run result carries addr, the address the dispatcher
 # connected to (host part only), and the run store keeps it.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

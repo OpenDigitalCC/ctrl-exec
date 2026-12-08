@@ -6,6 +6,9 @@
 # suite. Skips when Perl::Critic is not installed; it is a development check,
 # not a runtime dependency.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

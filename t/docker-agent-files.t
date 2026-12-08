@@ -6,6 +6,9 @@
 # (tools/agent-container/test.sh) builds and runs. Keep them identical, so the
 # files an operator copies from the guide are the ones that were tested (T-048).
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

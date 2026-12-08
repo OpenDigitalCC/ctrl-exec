@@ -10,6 +10,9 @@
 # move, and that the agent preinst/postinst name the new unit and old unit
 # consistently.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;
@@ -28,7 +31,7 @@ sub migrate {
     my ($root) = @_;
     (my $b = $block) =~ s{/etc/}{$root/etc/}g;
     spew("$root/block.sh", "set -e\n$b");
-    local $ENV{PERL5LIB} = "$Bin/../lib";
+    local $ENV{PERL5LIB} = "$Bin/../lib:$Bin/lib";    # t/lib: the guard (T-166)
     my $out = `sh $root/block.sh 2>&1`;
     return ($? >> 8, $out);
 }

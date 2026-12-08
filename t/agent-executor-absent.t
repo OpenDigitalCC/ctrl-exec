@@ -5,6 +5,10 @@
 # (stale socket file, nothing listening), a run must fail with a specific error
 # that names the executor and how to start it - not a bare "connect" error - and
 # the probe used by `self-check` must report the same.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;

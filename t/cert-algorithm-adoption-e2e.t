@@ -24,6 +24,9 @@
 #
 # Every agent is started through ChildGuard and stopped at the end; every
 # subprocess runs under a timeout.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

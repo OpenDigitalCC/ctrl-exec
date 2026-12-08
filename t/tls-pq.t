@@ -4,6 +4,9 @@
 # T-153: the key-exchange group list in Exec::TLS::hardening(), the
 # tls_require_pq flag, the probe for an OpenSSL without ML-KEM, and the
 # reporting helpers (group names, doctor findings and output).
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

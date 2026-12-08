@@ -19,6 +19,9 @@
 # under it. CA fingerprints here are stand-ins; agent-ca-bundle.t drives the
 # real handler over mTLS with two CAs.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

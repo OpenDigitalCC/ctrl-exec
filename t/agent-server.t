@@ -9,6 +9,9 @@
 # illusion - so the enforcement wiring that turns a trust decision into a 403
 # was exercised only by the live root integration suite.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

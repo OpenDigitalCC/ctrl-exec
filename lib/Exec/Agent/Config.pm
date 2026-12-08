@@ -13,6 +13,7 @@ use Exec::RateLimit qw();
 use Exec::Agent::AgentPairing qw();
 use Exec::Agent::ConfError qw();
 use Exec::Agent::Sidecar qw();
+use Exec::Paths ();
 
 
 # Return the first of the given paths that cannot be read because of a
@@ -197,7 +198,7 @@ use constant AGENT_CONF_KEYS => { map { $_ => 1 } qw(
 # Load and validate agent.conf
 # Returns hashref of config values or dies with error
 sub load_config ($path = undef) {
-    $path //= '/etc/ctrl-exec-agent/agent.conf';
+    $path //= "$Exec::Paths::AGENT_CONF_DIR/agent.conf";
 
     open my $fh, '<', $path
         or croak "Cannot open config '$path': $!";
@@ -679,7 +680,7 @@ sub load_allowlist ($path = undef, $script_dirs = undef, $ownership = 'warn') {
 # every name the file defines, skipped or not (T-137: the duplicate check).
 # Each entry carries 'source', the file it was read from.
 sub load_allowlist_full ($path = undef, $script_dirs = undef, $ownership = 'warn') {
-    $path      //= '/etc/ctrl-exec-agent/scripts.conf';
+    $path      //= "$Exec::Paths::AGENT_CONF_DIR/scripts.conf";
     $ownership //= 'warn';
 
     open my $fh, '<', $path
@@ -1216,11 +1217,11 @@ sub log_unknown_options ($allowlist) {
 # Where the trusted-dispatcher map and the revocation list are, as agent.conf
 # sets them or by default.
 sub trusted_dispatchers_path ($config) {
-    return $config->{trusted_dispatchers_path} // '/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers';
+    return $config->{trusted_dispatchers_path} // "$Exec::Paths::AGENT_STATE_DIR/ctrl-exec-dispatchers";
 }
 
 sub revoked_serials_path ($config) {
-    return $config->{revoked_serials} // '/etc/ctrl-exec-agent/revoked-serials';
+    return $config->{revoked_serials} // "$Exec::Paths::AGENT_CONF_DIR/revoked-serials";
 }
 
 # The ids of the paired dispatchers, as { id => 1 }: the trusted map read

@@ -4,6 +4,10 @@
 # T-107 / R-049: a detached 'pairing-mode start' reports "started" only once the
 # listener is bound. When the bind fails it dies with the cause on the terminal
 # and leaves no pidfile.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use feature qw(signatures);

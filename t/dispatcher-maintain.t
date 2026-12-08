@@ -15,6 +15,10 @@
 # wrapped to record what was logged. Exec::DispatcherConfig::load_config is
 # wrapped to read the temp config (the path variable is a file lexical). Failing phases are injected by dying from a
 # wrapper around the real phase function.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
+NoHostPaths::own_root();    # the installed places under a temp root of its own
 use strict;
 use warnings;
 use Test::More;

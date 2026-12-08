@@ -2,6 +2,9 @@
 # Per-profile `writable` enforcement, end to end. The executor's mount-namespace
 # path only runs as root, so this skips unless run as root (e.g. sudo prove). It
 # was validated on-host (Linux 6.12) when first added.
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;

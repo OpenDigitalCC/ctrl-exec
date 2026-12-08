@@ -255,6 +255,7 @@ sub cases {
 }
 
 use POSIX qw(mkfifo);
+use NoHostPaths ();
 use Exec::Agent::Config qw();
 
 sub _write {

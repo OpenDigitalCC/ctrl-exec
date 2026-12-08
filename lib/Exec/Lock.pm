@@ -10,9 +10,10 @@ use Carp   qw(croak);
 
 use Exec::Log qw();
 use Exec::FileUtil qw(flock_path_nb sweep_lock_files);
+use Exec::Paths ();
 
 
-my $LOCK_DIR = '/var/lib/ctrl-exec/locks';
+my $LOCK_DIR = "$Exec::Paths::DISPATCHER_STATE_DIR/locks";
 
 # Check whether all host:script pairs are available to lock.
 # Does NOT acquire locks - only tests availability.

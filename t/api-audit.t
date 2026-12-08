@@ -7,6 +7,9 @@
 # and the fleet summary. No hosts: every registered agent. The fan-out to
 # agents is stubbed; a real hook script runs.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use feature qw(signatures);

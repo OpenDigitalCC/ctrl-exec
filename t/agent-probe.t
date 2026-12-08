@@ -11,6 +11,9 @@
 # Runs a real agent on a loopback port; the "different addresses" are 127.0.0.x,
 # all local on Linux.
 
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use NoHostPaths ();    # first: no test touches the installed ctrl-exec (T-166)
 use strict;
 use warnings;
 use Test::More;
