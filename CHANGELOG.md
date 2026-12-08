@@ -5,6 +5,14 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.31 — the registry is read through a checked cache; doctor names records it cannot read
+
+Upgrading from 0.14.30: nothing to do.
+
+- **Changed** `list_agents`, every-agent discovery and `/openapi-live.json` read the agent registry through a cache held by the process and checked against the disk on every call: the directory is read each time, and a record is read again when its file's inode, size or times change, or when it was read within 2 seconds of its last change; no record older than its file is returned. The API server fills the cache in its parent, so a request's child reads only the records that changed. With 10,000 agents (`tools/registry-bench.pl`) the registry part of discovery takes about 230-300 ms, from about 410-450 ms; a second `list_agents` in one process about 170 ms, from about 290 ms. (T-025)
+- **Added** `doctor` reports agent records that cannot be read as JSON (`registry-unreadable-records`, a note, naming the files): such a record is skipped by every command, as before, and its agent is not reached. (T-025)
+- **Changed** internal: the logic of `ctrl-exec-dispatcher` `maintain`, `pairing-mode`, `wait`, `serial-status` and some helpers moved from the script into `Exec::Maintain`, `Exec::Pairing::Listener`, `Exec::RunStore`, `Exec::Rotation`, `Exec::CertInfo` and `Exec::Pairing`; output, exit codes and logs are unchanged. (T-033)
+
 ## 0.14.30 — a rotation keeps every certificate an agent still pins; a stopped pairing listener ends the requests waiting on it
 
 Upgrading from 0.14.29: nothing to do on one dispatcher; the `.prev` pair a rotation kept is renamed to `<cert>.<serial>` by the first rotation step 0.14.30 runs. With several instances of one dispatcher (HIGH-AVAILABILITY.md), upgrade them together: a 0.14.29 instance does not find a pair kept under its serial's name.
