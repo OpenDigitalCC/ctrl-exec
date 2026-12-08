@@ -338,7 +338,20 @@ subtest 'serial-status: each agent under the rotation of its own algorithm' => s
     is $j->{algorithms}{'ml-dsa'}{state}{current_serial}, 'cc33', '--json: each with its own state';
     is $j->{mldsa_state}{current_serial}, 'cc33', '--json: mldsa_state kept';
     is scalar @{ $j->{agents} }, 3, '--json: agents kept (every agent)';
+
+    # The grouping itself, from the library (T-033 moved it out of the CLI).
+    my $st = Exec::Rotation::serial_status();
+    is_deeply $st->{algorithms}, [ 'rsa', 'ml-dsa' ], 'serial_status: both rotations shown';
+    is_deeply { map { $_ => [ sort map { $_->{hostname} } @{ $st->{on}{$_} } ] } keys %{ $st->{on} } },
+        { rsa => [ qw(moved r1) ], 'ml-dsa' => [ 'm1' ] }, 'serial_status: agents by their own algorithm';
+    is $st->{state}{'ml-dsa'}{current_serial}, 'cc33', 'serial_status: the ML-DSA state';
+    is scalar @{ $st->{agents} }, 3, 'serial_status: every agent';
     unpair(qw(r1 moved m1));
+    $st = Exec::Rotation::serial_status();
+    is_deeply $st->{algorithms}, [ 'rsa', 'ml-dsa' ], 'serial_status: ML-DSA shown while its rotation is on record';
+    local *Exec::Rotation::load_state = sub { undef };
+    is_deeply Exec::Rotation::serial_status()->{algorithms}, [ 'rsa' ],
+        'serial_status: no ML-DSA rotation and no ML-DSA agent: RSA only';
 };
 
 subtest 'ML-DSA: the kept pairs are named after the ML-DSA certificate' => sub {

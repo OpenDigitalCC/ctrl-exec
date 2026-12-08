@@ -246,6 +246,25 @@ sub load_state (%opts) {
     return $data;
 }
 
+# What `serial-status` shows (T-165; moved from the CLI, T-033). Each agent is
+# listed under the rotation of its own recorded algorithm: an agent on RSA with
+# the RSA rotation's state, one on ML-DSA with the ML-DSA one's. Returns
+#   agents      every registered agent
+#   state       { rsa => $state|undef, 'ml-dsa' => $state|undef }
+#   on          { $alg => [agents recorded with it] }
+#   algorithms  the rotations to show: rsa always; ml-dsa when it has a
+#               rotation on record or an agent
+# Dies when the registry cannot be read (T-118).
+sub serial_status () {
+    my $agents = Exec::Registry::list_agents();
+    my %state  = (rsa => scalar load_state(),
+                  'ml-dsa' => scalar load_state(path => state_path({}, 'ml-dsa')));
+    my %on;
+    push @{ $on{ Exec::Registry::cert_algorithm($_) } }, $_ for @$agents;
+    my @algs = ('rsa', grep { $state{$_} || $on{$_} } 'ml-dsa');
+    return { agents => $agents, state => \%state, on => \%on, algorithms => \@algs };
+}
+
 # Mark any pending agents whose overlap window has expired as stale.
 # Called on startup and after each broadcast attempt.
 # Returns the number of agents marked stale (undef/empty when nothing is due).

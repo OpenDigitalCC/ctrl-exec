@@ -1311,17 +1311,14 @@ sub mode_rotate_cert ($opts) {
 }
 
 # Each agent is listed under the rotation of its own recorded algorithm
-# (T-165): an agent on RSA with the RSA rotation's state, one on ML-DSA with
-# the ML-DSA one's. Its serial is the dispatcher serial it pins.
+# (T-165), as Exec::Rotation::serial_status groups them (T-033). Its serial is
+# the dispatcher serial it pins.
 sub mode_serial_status ($opts) {
-    my $agents = Exec::Registry::list_agents();
-    my %state  = (rsa => scalar Exec::Rotation::load_state(),
-                  'ml-dsa' => scalar Exec::Rotation::load_state(
-                      path => Exec::Rotation::state_path({}, 'ml-dsa')));
-    my %on;
-    push @{ $on{ Exec::Registry::cert_algorithm($_) } }, $_ for @$agents;
-    # RSA always; ML-DSA when it has a rotation on record or an agent.
-    my @algs = ('rsa', grep { $state{$_} || $on{$_} } 'ml-dsa');
+    my $st     = Exec::Rotation::serial_status();
+    my $agents = $st->{agents};
+    my %state  = %{ $st->{state} };
+    my %on     = %{ $st->{on} };
+    my @algs   = @{ $st->{algorithms} };
 
     if ($opts->{json}) {
         print encode_json({

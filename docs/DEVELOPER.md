@@ -435,6 +435,12 @@ Functions:
   the file does not exist or is corrupt. Logs `ERR` on corrupt file.
   Optional: `path` (default `/var/lib/ctrl-exec/rotation.json`).
 
+`serial_status()`
+: What `ced serial-status` shows: every agent, the state of each rotation
+  (`rsa`, `ml-dsa`), the agents on each algorithm by their own recorded one,
+  and the rotations to show (RSA always; ML-DSA with a rotation on record or
+  an agent). Dies when the registry cannot be read (T-118).
+
 `expire_stale_agents(%opts)`
 : Reads rotation state. If `overlap_expires` is in the past, marks all
   `pending` agents as `stale` in the registry. No-op if no rotation state
@@ -1220,7 +1226,8 @@ derives a stable `schema_version`, and returns both for advertisement on
 The dispatcher CLI. Argument parsing and output formatting only; all business
 logic is in the library modules (T-033 moved the last of it out: the maintain
 pass to `Exec::Maintain`, the pairing listener's lifecycle to
-`Exec::Pairing::Listener`, the `wait` poll to `Exec::RunStore`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
+`Exec::Pairing::Listener`, the `wait` poll to `Exec::RunStore`, the `serial-status` grouping
+to `Exec::Rotation::serial_status`). `t/dispatcher-cli-lib.t` fails if the CLI defines a
 moved function again or computes its result itself instead of calling the
 library.
 

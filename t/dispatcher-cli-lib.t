@@ -47,6 +47,7 @@ my $src = do { open my $fh, '<', $BIN or die "$BIN: $!"; local $/; <$fh> };
     *Exec::Pairing::run_pairing_mode        = sub { die "guard: the real listener was reached\n" };
     *Exec::RunStore::purge = sub { 0 };
     *Exec::RunStore::aggregate = sub { undef };
+    *Exec::Rotation::load_state = sub { undef };
     *Exec::RunStore::stop = sub { undef };
     *Exec::Log::log_action = sub { };
 }
@@ -154,6 +155,22 @@ subtest 'wait: the poll and the failure rule are Exec::RunStore' => sub {
     is $exit, 0, 'the exit status follows Exec::RunStore::host_failed';
     is $seen{timeout}, 17, 'the CLI passes --timeout to wait_for';
     is decode_json($out)->{ok}, 1, 'the record printed is the one wait_for returned';
+};
+
+# --- serial-status -> Exec::Rotation::serial_status --------------------------
+subtest 'serial-status: the grouping is Exec::Rotation::serial_status' => sub {
+    for my $marker ('Exec::Rotation::load_state', 'Exec::Registry::cert_algorithm') {
+        ok index($src, $marker) < 0, "the CLI source has no '$marker'";
+    }
+    no warnings qw(redefine once);
+    # An agent the stub files under ML-DSA whatever its record says.
+    my $a = { hostname => 'stubbed-agent', cert_algorithm => 'rsa' };
+    local *Exec::Rotation::serial_status = sub {
+        { agents => [$a], state => { rsa => undef, 'ml-dsa' => undef },
+          on => { 'ml-dsa' => [$a] }, algorithms => [ 'rsa', 'ml-dsa' ] } };
+    my ($out) = cli(sub { main::mode_serial_status({}) });
+    like $out, qr/No agents on RSA\..*^stubbed-agent\s/ms,
+        'the agent is listed where serial_status put it';
 };
 
 done_testing;
