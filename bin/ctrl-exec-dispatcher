@@ -1592,55 +1592,76 @@ sub mode_rotate_cert ($opts) {
     }
 }
 
+# Each agent is listed under the rotation of its own recorded algorithm
+# (T-165): an agent on RSA with the RSA rotation's state, one on ML-DSA with
+# the ML-DSA one's. Its serial is the dispatcher serial it pins.
 sub mode_serial_status ($opts) {
-    my $state  = Exec::Rotation::load_state();
     my $agents = Exec::Registry::list_agents();
-    # The ML-DSA dispatcher certificate's rotation (T-154), when there is one.
-    my $mstate = Exec::Rotation::load_state(path => Exec::Rotation::state_path({}, 'ml-dsa'));
-
-    if ($state) {
-        printf "Current serial:  %s\n",  $state->{current_serial}  // '?';
-        printf "Previous serial: %s\n",  $state->{previous_serial} // '(none)';
-        printf "Rotated at:      %s\n",  $state->{rotated_at}      // '?';
-        printf "Overlap expires: %s\n",  $state->{overlap_expires} // '?';
-        print "\n";
-    }
-    else {
-        print "No rotation has been performed.\n\n";
-    }
-    if ($mstate) {
-        printf "ML-DSA current serial:  %s\n", $mstate->{current_serial}  // '?';
-        printf "ML-DSA previous serial: %s\n", $mstate->{previous_serial} // '(none)';
-        printf "ML-DSA rotated at:      %s\n", $mstate->{rotated_at}      // '?';
-        printf "ML-DSA overlap expires: %s\n", $mstate->{overlap_expires} // '?';
-        print "\n";
-    }
-
-    if (!@$agents) {
-        print "No registered agents.\n";
-        return;
-    }
+    my %state  = (rsa => scalar Exec::Rotation::load_state(),
+                  'ml-dsa' => scalar Exec::Rotation::load_state(
+                      path => Exec::Rotation::state_path({}, 'ml-dsa')));
+    my %on;
+    push @{ $on{ Exec::Registry::cert_algorithm($_) } }, $_ for @$agents;
+    # RSA always; ML-DSA when it has a rotation on record or an agent.
+    my @algs = ('rsa', grep { $state{$_} || $on{$_} } 'ml-dsa');
 
     if ($opts->{json}) {
         print encode_json({
-            state  => $state,
-            ($mstate ? (mldsa_state => $mstate) : ()),
+            # As before 0.14.30: the RSA state, the ML-DSA one, every agent.
+            state  => $state{rsa},
+            ($state{'ml-dsa'} ? (mldsa_state => $state{'ml-dsa'}) : ()),
             agents => $agents,
+            algorithms => { map { $_ => { state => $state{$_}, agents => $on{$_} // [] } } @algs },
         }), "\n";
         return;
     }
 
-    printf "%-30s  %-10s  %-24s  %s\n",
-        'HOSTNAME', 'STATUS', 'CONFIRMED', 'SERIAL';
-    printf "%s\n", '-' x 85;
-    for my $a (@$agents) {
-        printf "%-30s  %-10s  %-24s  %s\n",
-            $a->{hostname}         // '?',
-            $a->{serial_status}    // 'unknown',
-            $a->{serial_confirmed} // '-',
-            substr($a->{dispatcher_serial} // '-', 0, 16)
-                . (length($a->{dispatcher_serial} // '') > 16 ? '...' : '');
+    if (!@$agents) {
+        _print_rotation_state($_, $state{$_}) for @algs;
+        print "No registered agents.\n";
+        return;
     }
+    my $first = 1;
+    for my $alg (@algs) {
+        print "\n" unless $first;
+        $first = 0;
+        _print_rotation_state($alg, $state{$alg});
+        my $label = $alg eq 'rsa' ? 'RSA' : 'ML-DSA';
+        unless ($on{$alg}) {
+            print "No agents on $label.\n";
+            next;
+        }
+        printf "%-30s  %-10s  %-24s  %s\n",
+            'HOSTNAME', 'STATUS', 'CONFIRMED', 'SERIAL';
+        printf "%s\n", '-' x 85;
+        for my $a (@{ $on{$alg} }) {
+            printf "%-30s  %-10s  %-24s  %s\n",
+                $a->{hostname}         // '?',
+                $a->{serial_status}    // 'unknown',
+                $a->{serial_confirmed} // '-',
+                substr($a->{dispatcher_serial} // '-', 0, 16)
+                    . (length($a->{dispatcher_serial} // '') > 16 ? '...' : '');
+        }
+    }
+}
+
+# The rotation state lines of serial-status for $alg.
+sub _print_rotation_state ($alg, $state) {
+    my $p = $alg eq 'rsa' ? '' : 'ML-DSA ';
+    unless ($state) {
+        print $alg eq 'rsa' ? "No rotation has been performed.\n\n"
+                            : "No ML-DSA rotation has been performed.\n\n";
+        return;
+    }
+    my @l = $alg eq 'rsa'
+        ? ('Current serial:', 'Previous serial:', 'Rotated at:', 'Overlap expires:')
+        : map { "${p}$_" } ('current serial:', 'previous serial:', 'rotated at:', 'overlap expires:');
+    my $w = $alg eq 'rsa' ? 16 : 23;
+    printf "%-*s %s\n", $w, $l[0], $state->{current_serial}  // '?';
+    printf "%-*s %s\n", $w, $l[1], $state->{previous_serial} // '(none)';
+    printf "%-*s %s\n", $w, $l[2], $state->{rotated_at}      // '?';
+    printf "%-*s %s\n", $w, $l[3], $state->{overlap_expires} // '?';
+    print "\n";
 }
 
 sub _format_run_results ($results) {

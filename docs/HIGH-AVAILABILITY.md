@@ -68,6 +68,19 @@ persistent connections that must be preserved across restarts.
   Native Multi-Dispatcher below. Within one dispatcher's HA set, every
   instance still presents that dispatcher's single shared cert.)
 
+`/etc/ctrl-exec-dispatcher/dispatcher.crt.<serial>`, `dispatcher.key.<serial>`
+: Kept pairs (0.14.30): each pair a rotation replaced, kept while a
+  registered agent pins its serial, so that agent is reached with it when it
+  comes back (`dispatcher-mldsa.crt.<serial>` and `.key.<serial>` for the
+  ML-DSA rotation). They are shared with the rest of the directory: whichever
+  instance runs the broadcast (the rotating node, `maintain`, the pairing
+  listener's check loop) must find the pair each pending agent pins, and the
+  instance that deletes one (once no agent pins it) must not leave a copy on
+  another that a later broadcast would miss. 0.14.29 kept one pair as
+  `<cert>.prev` / `<key>.prev`; the first rotation step 0.14.30 runs renames
+  it to its serial's name, which a 0.14.29 instance does not look for:
+  upgrade every instance of one dispatcher together.
+
 `/var/lib/ctrl-exec/agents/`
 : The agent registry. One JSON file per paired agent (e.g.
   `web-01.json`). Contains hostname, IP, pairing timestamp, cert expiry,
@@ -108,7 +121,8 @@ The paths that must be shared or replicated for active/passive or
 active/active operation of one dispatcher are (several distinct dispatchers
 share nothing; see *Several Dispatchers, Each With Its Own CA*):
 
-- `/etc/ctrl-exec-dispatcher/` — all CA and cert material
+- `/etc/ctrl-exec-dispatcher/` — all CA and cert material, kept pairs
+  (`<cert>.<serial>`, 0.14.30) included
 - `/var/lib/ctrl-exec/agents/` — agent registry
 - `/var/lib/ctrl-exec/rotation.json` — rotation state
 - `/var/lib/ctrl-exec/rotation-mldsa.json` — ML-DSA rotation state (0.14.28)
@@ -399,10 +413,13 @@ Rotation procedure for HA:
 1. Run `ced rotate-cert` on one designated node. This generates the
    new cert, broadcasts its serial to all agents via their built-in
    `/rotate-serial` operation (authenticated with the current cert), then
-   installs it as the `cert` and `key` named in `ctrl-exec.conf`. The previous
-   pair is kept beside them as `<cert>.prev` and `<key>.prev` until the old
-   serial is retired; the node that rotated retries unreachable agents with it.
-2. Sync the updated `/etc/ctrl-exec-dispatcher/` to all other dispatcher instances. The
+   installs it as the `cert` and `key` named in `ctrl-exec.conf`. The replaced
+   pair is kept beside them as `<cert>.<serial>` and `<key>.<serial>` while an
+   agent pins its serial (0.14.30; `.prev` before); a broadcast retries each
+   unreachable agent with the pair it pins.
+2. Sync the updated `/etc/ctrl-exec-dispatcher/` to all other dispatcher
+   instances, kept pairs included, and with `--delete` (a kept pair deleted on
+   one node is no longer needed on any). The
    old serial stays trusted through the overlap window, so an instance still
    presenting the old cert continues to be accepted while the sync and restarts
    roll through — there is no narrow window in which an unsynced instance is

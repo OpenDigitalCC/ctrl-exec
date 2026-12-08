@@ -1420,21 +1420,20 @@ sub _agent_algorithm ($config, $name, $host = undef, $port = undef) {
     }
     # T-164: an agent that adopted a key change trusts this dispatcher by the
     # serial the change delivered. When a forced rotation has replaced that
-    # certificate since, the previous pair is still kept through the overlap
-    # window: present it, so the agent is reached and marked; the rotation's
-    # broadcast then sends it the current serial (set_cert_algorithm leaves its
-    # serial_status unknown).
+    # certificate since, its pair is kept while the agent pins it (T-165):
+    # present it, so the agent is reached and marked; the rotation's broadcast
+    # then sends it the current serial (set_cert_algorithm records the serial
+    # it pins, with serial_status unknown).
     if (defined $a{staged} && $a{use} eq $a{staged}) {
         require Exec::Registry;
         my $rec = eval { Exec::Registry::get_agent(hostname => $name,
             registry_dir => $config->{registry_dir}) } // {};
         my $sent = lc($rec->{key_change_serial} // '');
         if (length $sent && $sent ne presented_serial($config, $a{use})) {
-            my ($crt, $key) = Exec::CertAlg::dispatcher_pair($config, $a{use});
-            if (-f "$crt.prev" && -f "$key.prev"
-                    && lc(Exec::CertInfo::serial_from_path("$crt.prev") // '') eq $sent) {
-                $a{pair} = [ "$crt.prev", "$key.prev" ];
-            }
+            # The pair of that serial, kept beside the served one (T-165).
+            require Exec::Rotation;
+            my @kept = Exec::Rotation::kept_pair(Exec::Rotation::_ctx($config, $a{use}), $sent);
+            $a{pair} = [ @kept ] if @kept;
         }
     }
     return \%a;
@@ -1481,7 +1480,8 @@ sub redeliver_key_changes ($config, $names) {
 sub _mark_algorithm ($config, $name, $alg, $was) {
     require Exec::Registry;
     my $changed = eval { Exec::Registry::set_cert_algorithm(hostname => $name,
-        algorithm => $alg, registry_dir => $config->{registry_dir}) };
+        algorithm => $alg, registry_dir => $config->{registry_dir},
+        presented => presented_serial($config, $alg)) };
     if ($@) {
         (my $err = $@) =~ s/\s+\z//;
         Exec::Log::log_action('WARNING', { ACTION => 'cert-algorithm', AGENT => $name,

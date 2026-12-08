@@ -1851,8 +1851,9 @@ ACTION=cert-rotation-fail ERROR="openssl x509 failed: ..."
 ### serial-broadcast
 
 Emitted when `broadcast_serial` begins calling the built-in `/rotate-serial`
-operation on pending agents. The broadcast is authenticated with the previous
-cert (`<cert>.prev`), which the pending agents still trust, while it is kept.
+operation on pending agents: once per certificate presented (0.14.30). Each
+agent is sent the serial with the cert whose serial it pins, which it still
+trusts: a kept pair (`<cert>.<serial>`) or the served one.
 
 Priority
 : INFO
@@ -1868,7 +1869,7 @@ Fields
 | CERT | string | The cert the broadcast presents |
 
 ```
-ACTION=serial-broadcast HOSTS=web-01,db-01,db-02 SERIAL=0a1b2c3d DISPATCHER=ctrl-exec-primary CERT=/etc/ctrl-exec-dispatcher/ctrl-exec.crt.prev
+ACTION=serial-broadcast HOSTS=web-01,db-01,db-02 SERIAL=0a1b2c3d DISPATCHER=ctrl-exec-primary CERT=/etc/ctrl-exec-dispatcher/dispatcher.crt.09abcdef
 ```
 
 ### serial-retire
@@ -1890,6 +1891,53 @@ Fields
 
 ```
 ACTION=serial-retire HOSTS=web-01,db-01,db-02 SERIAL=09abcdef
+```
+
+### kept-pair-delete
+
+Emitted (0.14.30) when a dispatcher certificate/key pair kept from a rotation
+(`<cert>.<serial>`, `<key>.<serial>`) is deleted because no registered agent
+pins its serial any more: each agent that did has taken the current serial,
+gone stale, or been removed.
+
+Priority
+: INFO
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `kept-pair-delete` |
+| SERIAL | string | The serial of the deleted pair |
+| CERT | string | The deleted certificate's path |
+| ALGORITHM | string | `ml-dsa` for the ML-DSA rotation; absent for RSA |
+
+```
+ACTION=kept-pair-delete SERIAL=09abcdef CERT=/etc/ctrl-exec-dispatcher/dispatcher.crt.09abcdef
+```
+
+### kept-pair-migrate
+
+Emitted (0.14.30) when the `<cert>.prev` / `<key>.prev` pair a 0.14.29
+rotation kept is renamed to its serial's name (`<cert>.<serial>`), or removed
+when a pair of that name already exists. At WARNING with `ERROR` when the
+rename fails (the pair is left as `.prev` and still found by its serial).
+
+Priority
+: INFO, WARNING on failure
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `kept-pair-migrate` |
+| SERIAL | string | The serial of the pair |
+| CERT | string | The certificate's new path |
+| ERROR | string | Only on failure: the system error |
+| ALGORITHM | string | `ml-dsa` for the ML-DSA rotation; absent for RSA |
+
+```
+ACTION=kept-pair-migrate SERIAL=09abcdef CERT=/etc/ctrl-exec-dispatcher/dispatcher.crt.09abcdef
 ```
 
 ### serial-confirmed
@@ -2058,7 +2106,7 @@ ACTION=doctor-finding CHECK=script-not-executable FIX="sudo chmod +x /srv/script
 
 | Priority | Syslog level | Used for |
 | --- | --- | --- |
-| INFO | `daemon.info` | Normal operations: `start`, `run`, `ping`, `dispatch`, `lock-acquire`, `lock-release`, `renew`, `renew-complete`, `auth` pass, `pair-complete`, `pair-approve`, `pair-approve-refused`, `pair-code`, `pair-wait`, `pair-deny`, `pair-request`, `pair-reject`, `pairing-mode-start`, `pairing-mode-stop`, `capabilities` success, `rate-evict`, `unpair`, `api-start`, `api-stop`, `api-request`, `status-read` (served, not-found), `cert-check`, `cert-renewal-start`, `cert-rotated`, `serial-broadcast`, `serial-retire`, `serial-confirmed`, `revoked-serials-absent`, `trusted-map-upgrade`, `ca-bundle-reload`, `doctor-finding` (a note, or fixed) |
+| INFO | `daemon.info` | Normal operations: `start`, `run`, `ping`, `dispatch`, `lock-acquire`, `lock-release`, `renew`, `renew-complete`, `auth` pass, `pair-complete`, `pair-approve`, `pair-approve-refused`, `pair-code`, `pair-wait`, `pair-deny`, `pair-request`, `pair-reject`, `pairing-mode-start`, `pairing-mode-stop`, `capabilities` success, `rate-evict`, `unpair`, `api-start`, `api-stop`, `api-request`, `status-read` (served, not-found), `cert-check`, `cert-renewal-start`, `cert-rotated`, `serial-broadcast`, `serial-retire`, `serial-confirmed`, `kept-pair-delete`, `kept-pair-migrate`, `revoked-serials-absent`, `trusted-map-upgrade`, `ca-bundle-reload`, `doctor-finding` (a note, or fixed) |
 | WARNING | `daemon.warning` | Security and access events requiring attention: `deny`, `serial-reject`, `result-deny`, `status-read` (denied), `revoked-cert`, `tls-failure`, `ip-block`, `rate-block`, `capabilities-deny`, `capabilities-no-serial`, `pair-denied`, `pair-timeout`, `lock-conflict`, `config-warn`, `allowlist-skip`, `allowlist-unknown-dispatcher`, `allowlist-unknown-option`, `stdin-timeout`, `auth` deny, `serial-broadcast-fail`, `serial-stale`, `pair-keep-unsupported`, `doctor-finding` (a problem) |
 | ERR | `daemon.err` | Failures requiring investigation: `accept-fatal`, `renew` failure, `capabilities` error, `ping` error, `run` error, `auth` error (hook not executable), `cert-rotation-fail`, `rotation-state-corrupt`, `run-store-fail`, `status-read` (error) |
 

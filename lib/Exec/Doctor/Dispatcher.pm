@@ -347,11 +347,11 @@ sub _identity_checks ($agents) {
 # Certificate rotation (T-069). A rotation stages the new certificate,
 # broadcasts its serial with the current one, then installs it; an interrupted
 # one is finished by the next maintain or rotate-cert. An agent still 'pending'
-# is retried with the previous certificate (kept as '<cert>.prev') until the
-# overlap window closes. One that is 'stale', or 'pending' with no previous
-# certificate kept - the state a rotation before 0.14 left, which replaced the
-# certificate before telling the agents - refuses this dispatcher until it is
-# paired again.
+# is retried with the certificate whose serial it pins (kept as
+# '<cert>.<serial>', T-165) until the overlap window closes. One that is
+# 'stale', or 'pending' with no certificate this dispatcher holds to reach it -
+# the state a rotation before 0.14 left, which replaced the certificate before
+# telling the agents - refuses this dispatcher until it is paired again.
 sub _rotation_checks ($config) {
     require Exec::Rotation;
     # One rotation per certificate algorithm in use (T-154): the RSA one and,
@@ -359,6 +359,7 @@ sub _rotation_checks ($config) {
     my @algs = eval { Exec::Rotation::algorithms($config) };
     @algs = ('rsa') unless @algs;
     return (map { _rotation_checks_for($config, $_) } @algs),
+           (map { _kept_pair_checks($config, $_) } @algs),
            (map { _rotation_deferred($config, $_) } @algs),
            _serial_mismatch_checks($config);
 }
@@ -411,6 +412,35 @@ sub _serial_mismatch_checks ($config) {
     return @f;
 }
 
+# The dispatcher certificates kept for agents that pin them (T-165): a note
+# with their count and serials, and a problem for one past its own notAfter,
+# which can no longer reach the agents that pin it.
+sub _kept_pair_checks ($config, $alg) {
+    my $ctx   = Exec::Rotation::_ctx($config, $alg);
+    my $kept  = eval { Exec::Rotation::kept_pairs($ctx) } // [];
+    return () unless @$kept;
+    my $pins  = eval { Exec::Rotation::pinned_serials($ctx) } // {};
+    my $label = $alg eq 'rsa' ? '' : 'ML-DSA ';
+    my $who   = sub ($s) { my @n = sort @{ $pins->{$s} // [] }; @n ? join(', ', @n) : 'no agent' };
+    my @f = (Exec::Doctor::note('kept-pairs', sprintf('%d %sdispatcher certificate%s kept for agents'
+        . ' that have not taken the current serial: %s. Each is deleted once no agent pins it.',
+        scalar @$kept, $label, (@$kept == 1 ? '' : 's'),
+        join('; ', map { "serial $_->{serial} (" . $who->($_->{serial}) . ')' } @$kept))));
+    for my $k (@$kept) {
+        my $end = Exec::CertInfo::expiry_from_path($k->{cert});
+        my $t   = defined $end ? Exec::CertInfo::expiry_epoch($end) : undef;
+        next unless defined $t && $t < time;
+        my @n = sort @{ $pins->{ $k->{serial} } // [] };
+        push @f, Exec::Doctor::problem('kept-pair-expired', "The kept ${label}dispatcher certificate"
+            . " $k->{cert} (serial $k->{serial}) expired on $end: it can no longer reach "
+            . (@n ? join(', ', @n) . ', which pin' . (@n == 1 ? 's' : '') . ' it' : 'any agent') . '.',
+            @n ? 're-pair each: on the agent: sudo ctrl-exec-agent request-pairing --dispatcher '
+                 . Exec::Pairing::dispatcher_address($config) . ', then: sudo ctrl-exec-dispatcher approve <reqid>'
+               : 'sudo ctrl-exec-dispatcher maintain (deletes it)');
+    }
+    return @f;
+}
+
 sub _rotation_checks_for ($config, $alg) {
     my $state = Exec::Rotation::load_state(path => Exec::Rotation::state_path($config, $alg))
         or return ();
@@ -425,18 +455,17 @@ sub _rotation_checks_for ($config, $alg) {
             . ' certificate, and agents were not all sent the new serial.',
             "sudo ctrl-exec-dispatcher maintain (or $cmd), which finishes it");
     }
-    my $prev = $state->{previous_serial} // '';
-    my ($crt) = $alg eq 'rsa' ? ($config->{cert}) : do {
-        require Exec::CertAlg; Exec::CertAlg::dispatcher_pair($config, $alg) };
-    my $kept = length $prev && defined $crt && -f "$crt.prev"
-            && (Exec::CertInfo::serial_from_path("$crt.prev") // '') eq $prev;
+    my $ctx = Exec::Rotation::_ctx($config, $alg);
     my $agents = eval { Exec::Registry::list_agents(registry_dir => _registry_dir($config)) } // [];
     my @f;
     for my $a (@$agents) {
         my $on = Exec::Registry::cert_algorithm($a) eq 'ml-dsa' ? 'ml-dsa' : 'rsa';
         next unless $on eq $alg;
         my $st = $a->{serial_status} // '';
-        next unless $st eq 'stale' || ($st eq 'pending' && !$kept);
+        # A pending agent is reached with the pair whose serial it pins, or
+        # (none recorded) the previous one, while kept (T-165).
+        next unless $st eq 'stale'
+            || ($st eq 'pending' && !Exec::Rotation::pair_for_agent($ctx, $a, $state));
         my $h = $a->{hostname} // '?';
         push @f, Exec::Doctor::problem('agent-missed-rotation', "Agent '$h' never took serial $new"
             . ' from the ' . ($alg eq 'rsa' ? '' : 'ML-DSA ') . "certificate rotation of $when, "

@@ -1043,13 +1043,15 @@ per-agent results:
 
 1. Stage: generate the new key and certificate as `<key>.next` and
    `<cert>.next` beside the `cert` and `key` named in `ctrl-exec.conf`, copy
-   the current pair to `<cert>.prev` and `<key>.prev`, record both serials in
+   the current pair to `<cert>.<serial>` and `<key>.<serial>` (a kept pair,
+   0.14.30; `.prev` before), record both serials in
    `/var/lib/ctrl-exec/rotation.json`, and mark every registered agent
    `pending`. Nothing served has changed yet.
 2. Broadcast: tell every pending agent, in parallel and at its registered
-   address and port, to add the new serial to its trusted-dispatcher map. The
-   broadcast is authenticated with the current certificate - an agent accepts a
-   serial only from a dispatcher certificate it already trusts.
+   address and port, to add the new serial to its trusted-dispatcher map. Each
+   agent is sent it with the certificate whose serial it pins (the current
+   one, or one kept for it) - an agent accepts a serial only from a dispatcher
+   certificate it already trusts.
 3. Switch: install the `.next` pair as the `cert` and `key`. Every later
    connection to an agent uses the new certificate; long-running processes
    (`ctrl-exec-api`) need no restart, as each connection loads the files when
@@ -1099,14 +1101,26 @@ with one name* under `request-pairing`).
 
 Agents that were unreachable during the broadcast stay `pending` and refuse
 the new certificate until they are reached. Each `maintain` run (and the
-pairing listener's check loop) retries them, authenticated with the previous
-certificate they still trust. Agents that remain unreachable after
-`cert_overlap_days` are marked `stale` and require re-pairing. Once the overlap
-window has passed, `maintain` removes the old serial from the agents that took
-the new one and deletes the `.prev` pair. Running `rotate-cert` again while
-agents of the last rotation are still `pending` keeps the previous pair they
-trust, so they are still reached, and retires the serial in between with the
-old one.
+pairing listener's check loop) retries them, each authenticated with the
+certificate whose serial it pins (registry `dispatcher_serial`), which it still
+trusts. Agents that remain unreachable after `cert_overlap_days` are marked
+`stale` and require re-pairing. Once the overlap window has passed, `maintain`
+removes the old serial from the agents that took the new one.
+
+Kept pairs (0.14.30): every pair a rotation replaces is kept beside the served
+one as `<cert>.<serial>` and `<key>.<serial>` (for ML-DSA
+`dispatcher-mldsa.crt.<serial>` and `.key.<serial>`), with the served pair's
+mode and owner, while a registered agent pins its serial; it is deleted
+(`ACTION=kept-pair-delete`) once every agent that pinned it has taken the
+current serial, gone `stale` or been removed. So running `rotate-cert` (or a
+due rotation) again while agents are `pending` still reaches each of them,
+including an agent paired between two rotations and offline across the second
+(before 0.14.30 only the pair before the last rotation was kept, `.prev`, and
+such an agent refused the dispatcher). A `.prev` pair left by 0.14.29 is
+renamed to its serial's name by the first rotation step that runs
+(`ACTION=kept-pair-migrate`). An agent whose pinned serial is not recorded is
+reached with the previous pair, as before. `doctor` lists the kept pairs
+(`kept-pairs`) and reports one past its own notAfter (`kept-pair-expired`).
 
 The broadcast uses the agent's built-in `/rotate-serial` operation, so it
 needs no `scripts.conf` allowlist entry — cert rotation is a first-class
@@ -1224,10 +1238,16 @@ ced serial-status --json
 ```
 
 Output columns: hostname, status (current/pending/stale/unknown), last
-confirmed timestamp, serial (truncated). With a rotation of the ML-DSA
-dispatcher certificate on record it also shows its serials and window
-(`ML-DSA current serial:` ..., `mldsa_state` in `--json`); an agent's status is
-that of the rotation of its own algorithm.
+confirmed timestamp, serial (truncated: the dispatcher serial the agent pins).
+Each agent is listed under the rotation of its own recorded algorithm
+(0.14.30): first the RSA rotation (`Current serial:` ..., or `No rotation has
+been performed.`) and the agents on RSA, then, with an ML-DSA rotation on
+record or an agent on ML-DSA, the ML-DSA rotation (`ML-DSA current serial:`
+..., or `No ML-DSA rotation has been performed.`) and the agents on ML-DSA.
+An agent that moved algorithm is listed under its new one, with the serial its
+key change delivered (`current` when that is the serial presented).
+`--json` gives `algorithms`, keyed `rsa` and `ml-dsa`, each `{ state, agents }`;
+`state`, `mldsa_state` and `agents` (every agent) are kept as before.
 
 Status values:
 

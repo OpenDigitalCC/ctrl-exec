@@ -246,8 +246,9 @@ and only then installs the new one. Each agent adds the new serial to its
 trusted-dispatcher map at `/var/lib/ctrl-exec-agent/ctrl-exec-dispatchers`
 under the dispatcher's stable identity; the old serial stays trusted through
 the overlap window, after which `maintain` removes it. An agent offline during
-the broadcast is retried with the previous certificate (`<cert>.prev`) until
-the overlap window closes; only one still offline then needs re-pairing.
+the broadcast is retried with the certificate whose serial it pins, kept as
+`<cert>.<serial>` (0.14.30), until the overlap window closes; only one still
+offline then needs re-pairing.
 
 ```bash
 sudo ced rotate-cert
@@ -263,8 +264,9 @@ Pass
   `serial-reject`, and its map lists both serials for the dispatcher. No
   `<cert>.next` file is left beside the dispatcher cert. After the overlap
   window (shorten `cert_overlap_days` to test), `ced maintain` logs
-  `ACTION=serial-retire`, each agent's map lists only the new serial, and the
-  `.prev` pair is gone.
+  `ACTION=serial-retire` and each agent's map lists only the new serial. No
+  `<cert>.<serial>` pair is left once every agent is `current`
+  (`ACTION=kept-pair-delete`).
 
 Pass (offline agent)
 : Stop one agent before `rotate-cert`: it is reported failed and stays

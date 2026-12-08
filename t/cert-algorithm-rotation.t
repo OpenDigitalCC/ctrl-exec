@@ -11,11 +11,12 @@
 #   signing         - the new ML-DSA certificate is ML-DSA, issued by the
 #                     ML-DSA CA; the RSA pair is untouched
 #   targeting       - the new ML-DSA serial goes to agents recorded ml-dsa only,
-#                     authenticated with the previous ML-DSA pair; RSA agents
+#                     authenticated with the ML-DSA pair they pin, kept until
+#                     every agent took the new serial (T-165); RSA agents
 #                     keep their serial_status; the RSA rotation leaves ML-DSA
 #                     agents alone
 #   partial failure - an ML-DSA agent that missed the broadcast stays pending,
-#                     the previous pair is kept, the retry reaches only it; the
+#                     the pair it pins is kept, the retry reaches only it; the
 #                     overlap closing marks it stale (doctor names the ML-DSA
 #                     rotation); retire removes the old ML-DSA serial from the
 #                     confirmed ML-DSA agents only
@@ -175,14 +176,15 @@ subtest 'trigger: the ML-DSA certificate is renewed at cert_renewal_days, on its
     like $v, qr/: OK$/m, 'signing: issued by the ML-DSA CA';
     $v = `openssl verify -CAfile $D/ca.crt $MCRT 2>&1`;
     unlike $v, qr/: OK$/m, 'signing: not by the RSA CA';
-    is serial("$MCRT.prev"), $old_m, 'the previous ML-DSA pair is kept for the overlap';
+    ok !-e "$MCRT.$old_m" && !-e "$MCRT.prev",
+        'every ML-DSA agent took the new serial: the replaced pair is not kept (T-165)';
 
     # targeting
     is scalar(@CALLS), 1, 'one broadcast';
     is_deeply $CALLS[0]{hosts}, ['m1', 'm2'], 'targeting: the ML-DSA agents only';
     is $CALLS[0]{serial}, serial($MCRT), 'targeting: the new ML-DSA serial';
     is $CALLS[0]{action}, 'add', 'targeting: add';
-    is $CALLS[0]{mldsa_cert}, "$MCRT.prev",
+    is $CALLS[0]{mldsa_cert}, "$MCRT.$old_m",
         'targeting: authenticated with the previous ML-DSA certificate, which the agents trust';
     is status_of($_), 'current', "$_ confirmed" for qw(m1 m2);
     is status_of($_), 'current', "$_ (RSA) untouched" for qw(r1 r2);
@@ -213,7 +215,7 @@ subtest 'partial failure, retry, stale, retire' => sub {
     is status_of('m1'), 'current', 'm1 current';
     is status_of('m2'), 'pending', 'm2 pending';
     is status_of('r1'), 'current', 'RSA agent untouched';
-    is serial("$MCRT.prev"), $old_m, 'the old certificate is kept: m2 still trusts only it';
+    is serial("$MCRT.$old_m"), $old_m, 'the old certificate is kept: m2 still trusts only it';
     my $new_m = serial($MCRT);
 
     # Retry (maintain's broadcast phase): only m2, still with the old pair.
@@ -221,7 +223,7 @@ subtest 'partial failure, retry, stale, retire' => sub {
     my $rep = Exec::Rotation::broadcast_serial(config => \%CONFIG);
     my ($mcall) = grep { $_->{serial} eq $new_m } @CALLS;
     is_deeply $mcall->{hosts}, ['m2'], 'the retry reaches the pending ML-DSA agent only';
-    is $mcall->{mldsa_cert}, "$MCRT.prev", '... with the previous ML-DSA certificate';
+    is $mcall->{mldsa_cert}, "$MCRT.$old_m", '... with the previous ML-DSA certificate';
     ok !(grep { grep { /^m/ } @{ $_->{hosts} } } grep { $_->{serial} ne $new_m } @CALLS),
         'no RSA serial to an ML-DSA agent';
     is status_of('m2'), 'pending', 'still pending (still unreachable)';
@@ -242,15 +244,19 @@ subtest 'partial failure, retry, stale, retire' => sub {
         'doctor: m2, the ML-DSA rotation';
     set_status('current', 'r2');
 
+    ok !-e "$MCRT.$old_m", 'm2 stale: the pair kept for it is deleted (T-165)';
+
     # Retire: the old ML-DSA serial is removed from the confirmed ML-DSA agents.
+    my @rsa_kept = map { $_->{serial} } @{ Exec::Rotation::kept_pairs(\%CONFIG) };
     @CALLS = ();
     Exec::Rotation::retire_previous_serial(config => \%CONFIG);
     my @rm = grep { $_->{action} eq 'remove' } @CALLS;
     is scalar(@rm), 1, 'one removal (the RSA window is still open)';
     is_deeply $rm[0]{hosts}, ['m1'], 'from m1 only (m2 is stale)';
     is $rm[0]{serial}, $old_m, 'the old ML-DSA serial';
-    ok !-e "$MCRT.prev" && !-e "$MKEY.prev", 'the previous ML-DSA pair is gone';
-    ok -e "$CONFIG{cert}.prev", 'the RSA one is kept (its window is open)';
+    ok !-e "$MCRT.$old_m" && !-e "$MKEY.$old_m", 'the previous ML-DSA pair is gone';
+    is_deeply [ map { $_->{serial} } @{ Exec::Rotation::kept_pairs(\%CONFIG) } ], \@rsa_kept,
+        'the RSA kept pairs are untouched by the ML-DSA retire';
     ok !defined mstate()->{previous_serial}, 'retired once';
 };
 

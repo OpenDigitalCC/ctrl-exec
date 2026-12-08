@@ -362,6 +362,35 @@ broadcast_serial            (called separately by the CLI mode)
 
 With `cert_algorithm = ml-dsa` (0.14.28) the same steps run a second time for the ML-DSA dispatcher certificate, with their state in `/var/lib/ctrl-exec/rotation-mldsa.json` (`Exec::Rotation::algorithms`).
 
+Kept pairs (0.14.30, T-165)
+: `_stage` copies the served pair to `<cert>.<serial>` / `<key>.<serial>`
+  (`kept_pair_paths`; lower-case hex; mode and owner of the served pair) before
+  every rotation. Each agent pins a serial: `dispatcher_serial` in its registry
+  record (set at pairing and by each confirmed broadcast, and on adopting a key
+  change to the serial the change delivered, `Exec::Registry::set_cert_algorithm`
+  with `presented`), or `key_change_serial` while a key change to the algorithm
+  is staged. `_broadcast` groups the pending agents by `pair_for_agent` (the
+  kept pair of the serial the agent pins, else the served pair of that serial,
+  else - no serial recorded, or no pair of it - the previous serial's kept pair,
+  as before 0.14.30) and calls `Engine::rotate_all` once per pair; an agent
+  refused with `serial mismatch` is retried with the served pair (T-164).
+  `pinned_serials` maps each serial to the pending/unknown agents (and staged
+  key changes) that pin it; `prune_kept_pairs` deletes every kept pair no
+  registered agent pins (keeping the previous one while an agent without a
+  usable pin is pending), and does nothing while a rotation is staged. It runs
+  after each broadcast's switch, after `expire_stale_agents` and in
+  `retire_previous_serial` (which no longer deletes a `.prev` pair). The bound:
+  at most one kept pair per distinct serial pinned by a pending agent, plus
+  the previous one. `_migrate_prev` renames a 0.14.29 `.prev` pair to its
+  serial's name at the start of `_stage`, `_broadcast_serial`,
+  `_retire_previous_serial` and `prune_kept_pairs`; `kept_pair` also finds an
+  unrenamed `.prev` by its serial. `Engine::_agent_algorithm` (T-164: an agent
+  that adopted a key change with a serial no longer presented) uses
+  `kept_pair`. `Exec::Doctor::Dispatcher::_kept_pair_checks` gives the
+  `kept-pairs` note and the `kept-pair-expired` problem. Tests:
+  `t/rotation-kept-pairs.t` (unit, modelled agents), `t/rotation-kept-pairs-e2e.t`
+  (real agents, both algorithms).
+
 Rotation state (`/var/lib/ctrl-exec/rotation.json`):
 
 ```json
@@ -413,7 +442,8 @@ Functions:
 
 `broadcast_serial(%opts)`
 : Reads rotation state to find `current_serial`. Queries the registry for
-  agents with status `pending` or `unknown`. POSTs to each agent's built-in
+  agents with status `pending` or `unknown`, and groups them by the pair whose
+  serial each pins (kept pairs, above). POSTs to each agent's built-in
   `/rotate-serial` operation in parallel via `Exec::Engine::rotate_all`
   (`_rotate_one`) with `action => 'add'` and the new serial, so each agent
   **adds** the new serial to its trusted-dispatcher map under the dispatcher

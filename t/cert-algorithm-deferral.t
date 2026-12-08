@@ -14,7 +14,8 @@
 #   3 re-delivery a staged change whose serial is not presented (forced
 #                 rotation, or 0.14.28, which recorded none) is delivered
 #                 again, in its own algorithm; an agent that adopted with a
-#                 serial still kept as .prev is reached with that pair; the
+#                 serial still kept (<cert>.<serial>, T-165) is reached with
+#                 that pair; the
 #                 retire of a serial a staged change pins waits; a broadcast
 #                 refused with the previous pair is sent with the served one
 #                 before the switch
@@ -299,14 +300,15 @@ subtest '3 an adopted agent pinning the kept previous serial is reached with tha
     no warnings 'redefine';
     local *Exec::Rotation::_switch = \&Exec::Rotation::_switch;
     @CALLS = ();
-    Exec::Rotation::rotate(config => \%CONFIG, algorithm => 'ml-dsa', force => 1);
-    is serial("$MCRT.prev"), $old, 'the previous pair is kept';
+    # The key change was delivered with $old; then a forced rotation.
     reg('adopted', cert_algorithm => 'rsa');
     state('adopted', staged_algorithm => 'ml-dsa', key_change_serial => $old);
+    Exec::Rotation::rotate(config => \%CONFIG, algorithm => 'ml-dsa', force => 1);
+    is serial("$MCRT.$old"), $old, 'the pair the staged change pins is kept';
     local *Exec::Engine::_read_served_cert = sub { { algorithm => 'ml-dsa' } };
     my $a = Exec::Engine::_agent_algorithm(\%CONFIG, 'adopted', '127.0.0.1', 7443);
     is $a->{use}, 'ml-dsa', 'reached on ML-DSA (it serves it)';
-    is_deeply $a->{pair}, [ "$MCRT.prev", "$MKEY.prev" ], 'with the previous pair, whose serial it pins';
+    is_deeply $a->{pair}, [ "$MCRT.$old", "$MKEY.$old" ], 'with the previous pair, whose serial it pins';
     state('adopted', key_change_serial => serial($MCRT));
     $a = Exec::Engine::_agent_algorithm(\%CONFIG, 'adopted', '127.0.0.1', 7443);
     ok !$a->{pair}, 'pinning the current serial: the served pair';
@@ -318,12 +320,19 @@ subtest '3 an adopted agent pinning the kept previous serial is reached with tha
     open my $fh, '>', "$TMP/rotation-mldsa.json" or die; print $fh encode_json($st); close $fh;
     @log = ();
     Exec::Rotation::retire_previous_serial(config => \%CONFIG);
-    ok -f "$MCRT.prev", 'retire waits: the previous pair is kept';
+    ok -f "$MCRT.$old", 'retire waits: the previous pair is kept';
     ok((grep { ($_->[1]{AGENTS} // '') eq 'adopted' } logged('serial-retire-deferred')),
         'ACTION=serial-retire-deferred AGENTS=adopted');
     Exec::Registry::set_cert_algorithm(hostname => 'adopted', algorithm => 'ml-dsa', registry_dir => $REG);
+    is rec('adopted')->{dispatcher_serial}, $old, 'adopted: it pins the serial its key change delivered';
     Exec::Rotation::retire_previous_serial(config => \%CONFIG);
-    ok !-f "$MCRT.prev", 'once adopted (and sent the current serial), it is retired';
+    ok -f "$MCRT.$old", 'adopted, not yet sent the current serial: its pair is kept (T-165)';
+    @CALLS = ();
+    Exec::Rotation::broadcast_serial(config => \%CONFIG);
+    my ($sent) = grep { grep { $_ eq 'adopted' } @{ $_->{hosts} } } @CALLS;
+    is $sent->{mldsa_cert}, "$MCRT.$old", 'the broadcast reaches it with the pair it pins';
+    is rec('adopted')->{serial_status}, 'current', '... and moves it to the current serial';
+    ok !-f "$MCRT.$old", 'then its pair is deleted';
     unreg('adopted');
 };
 
@@ -341,12 +350,12 @@ subtest '3 a broadcast refused with the previous pair is sent with the served on
     # late was paired after it: it trusts only the served serial.
     Exec::Registry::update_serials_bulk([ { hostname => 'late', status => 'current' } ], registry_dir => $REG);
     @CALLS = ();
-    local $FAIL{late} = sub { ($_[0]{mldsa_cert} // '') =~ /\.prev\z/ };
+    local $FAIL{late} = sub { ($_[0]{mldsa_cert} // '') ne $MCRT };
     my $r = Exec::Rotation::rotate(config => \%CONFIG, algorithm => 'ml-dsa');
     ok $r->{rotated}, 'rotated';
     my @late = grep { grep { $_ eq 'late' } @{ $_->{hosts} } } @CALLS;
     is scalar(@late), 2, 'late: sent with the kept pair, then again';
-    like $late[0]{mldsa_cert}, qr/\.prev\z/, '... first with the kept previous pair';
+    like $late[0]{mldsa_cert}, qr/\A\Q$MCRT\E\.[0-9a-f]+\z/, q(... first with the kept previous pair);
     is $late[1]{mldsa_cert}, $MCRT, '... then with the served one (before the switch)';
     is rec('late')->{serial_status}, 'current', 'late confirmed';
     unreg(qw(m1 late));

@@ -133,8 +133,8 @@ subtest 'rotate-cert: broadcast with the old certificate, agent stays reachable,
 
     is served($c), $new, 'the served certificate is the new one after the broadcast';
     ok !-e "$c->{cert}.next" && !-e "$c->{key}.next", 'nothing left staged';
-    is Exec::CertInfo::serial_from_path("$c->{cert}.prev"), $OLD, 'the previous certificate is kept';
-    is((stat "$c->{key}.prev")[2] & 07777, 0600, 'the kept key is mode 0600');
+    is_deeply Exec::Rotation::kept_pairs($c), [],
+        'the agent took the new serial: no pair is kept for it (T-165)';
     ok !state($c)->{staged}, 'state: switched';
     is status($c), 'current', 'registry: agent-01 current';
     is_deeply agent_serials($rig), [ sort $OLD, $new ], 'overlap: the agent trusts both serials';
@@ -151,7 +151,7 @@ subtest 'rotate-cert: broadcast with the old certificate, agent stays reachable,
     is Exec::Rotation::retire_previous_serial(config => $c), 1, 'retire after overlap: one agent';
     is_deeply \@broadcast_certs, [ [ 'remove', $new ] ], 'the removal is sent with the new certificate';
     is_deeply agent_serials($rig), [ $new ], 'after retire the agent trusts only the new serial';
-    ok !-e "$c->{cert}.prev" && !-e "$c->{key}.prev", 'the previous pair is deleted';
+    ok !-e "$c->{cert}.prev" && !-e "$c->{key}.prev", 'no .prev pair';
     ($ok, $err) = ping_ok($c);
     ok $ok, 'after retire: still reachable' or diag $err;
     $rig->stop;
@@ -181,6 +181,9 @@ subtest 'an agent offline during the broadcast is caught up with the previous ce
     is $r->{broadcast}[0]{status}, 'failed', 'the broadcast to it failed';
     is status($c), 'pending', 'registry: pending';
     is served($c), $r->{serial}, 'the new certificate is served anyway';
+    my $old = lc $OLD;
+    is Exec::CertInfo::serial_from_path("$c->{cert}.$old"), $OLD, 'the previous certificate is kept under its serial';
+    is((stat "$c->{key}.$old")[2] & 07777, 0600, 'the kept key is mode 0600');
 
     ok $rig->start, 'the agent comes back';
     my ($ok, $err) = ping_ok($c);
@@ -192,6 +195,7 @@ subtest 'an agent offline during the broadcast is caught up with the previous ce
     is_deeply [ map { $_->{status} } @$rep ], ['ok'], 'the retry reaches it';
     is_deeply \@broadcast_certs, [ [ 'add', $OLD ] ], 'the retry presents the previous certificate';
     is status($c), 'current', 'registry: current';
+    ok !-e "$c->{cert}.$old", 'then the kept pair is deleted';
     ($ok, $err) = ping_ok($c);
     ok $ok, 'it accepts the new certificate now' or diag $err;
     $rig->stop;
@@ -300,15 +304,17 @@ subtest 'doctor: a staged rotation, and a healthy one' => sub {
     my $c = dispatcher($rig);
     is_deeply [ Exec::Doctor::Dispatcher::_rotation_checks($c) ], [], 'no rotation: nothing';
     Exec::Rotation::_stage($c);
-    my @f = Exec::Doctor::Dispatcher::_rotation_checks($c);
+    my @f = grep { $_->{check} ne 'kept-pairs' } Exec::Doctor::Dispatcher::_rotation_checks($c);
     is_deeply [ map { $_->{check} } @f ], ['rotation-unfinished'], 'staged: rotation-unfinished'
         or diag explain \@f;
     like $f[0]{fix}, qr/maintain|rotate-cert/, '...fixed by maintain or rotate-cert';
     # Offline agent: pending with the previous pair kept is retried, not a finding.
     Exec::Rotation::broadcast_serial(config => $c);
     is status($c), 'pending', 'agent offline: pending';
-    is_deeply [ Exec::Doctor::Dispatcher::_rotation_checks($c) ], [],
-        'pending within the overlap with the previous pair kept: no finding';
+    @f = Exec::Doctor::Dispatcher::_rotation_checks($c);
+    is_deeply [ map { "$_->{severity} $_->{check}" } @f ], [ 'note kept-pairs' ],
+        'pending within the overlap with the previous pair kept: no problem, a kept-pairs note'
+        or diag explain \@f;
 };
 
 done_testing;

@@ -424,9 +424,35 @@ REFERENCE.md), so the rotation is not running or is failing:
    ALGORITHM=ml-dsa` or `ACTION=cert-switch-fail ALGORITHM=ml-dsa` in the log.
 2. Rotate it now: `sudo ctrl-exec-dispatcher rotate-cert --algorithm ml-dsa`. The
    output names any agent the new serial did not reach; it is retried with the
-   previous certificate until the overlap window closes.
+   certificate whose serial it pins (kept for it) until the overlap window
+   closes.
 3. An agent that stays `stale` after the window (`doctor`: `agent-missed-rotation`,
    "the ML-DSA certificate rotation") must be paired again.
+
+### Kept dispatcher certificates (`kept-pairs`, `kept-pair-expired`)
+
+From 0.14.30 a rotation keeps each dispatcher certificate it replaces, as
+`<cert>.<serial>` and `<key>.<serial>` beside the served pair
+(`dispatcher-mldsa.crt.<serial>` for ML-DSA), while a registered agent pins its
+serial (an agent that missed the rotation, or was paired between two rotations
+and offline across the second); the next `maintain` that reaches the agent
+sends it the current serial with that certificate, and the pair is deleted once
+no agent pins it. `doctor` lists them in a note:
+
+`N dispatcher certificate(s) kept for agents that have not taken the current serial: serial <serial> (<agents>); ... Each is deleted once no agent pins it.`
+: Nothing to fix: bring the agents named online (or wait for them to go
+  `stale` at the end of the overlap window, which deletes the pair).
+
+`The kept dispatcher certificate <path> (serial <serial>) expired on <date>: it can no longer reach <agents>, which pin it.`
+: A `doctor` problem (`kept-pair-expired`): the agents named were offline past
+  the end of the certificate they trust (with a short `cert_days`, as on a lab
+  dispatcher, this comes before the overlap window closes). Fix: pair each
+  again (`sudo ctrl-exec-agent request-pairing --dispatcher <dispatcher>`, then
+  `sudo ctrl-exec-dispatcher approve <reqid>`). When it names no agent, `sudo
+  ctrl-exec-dispatcher maintain` deletes it.
+
+A 0.14.29 `<cert>.prev` pair is renamed to `<cert>.<serial>` by the first
+rotation step 0.14.30 runs (`ACTION=kept-pair-migrate`).
 
 ### "handshake failure" from an API client after 0.14.27
 

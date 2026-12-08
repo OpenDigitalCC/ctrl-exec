@@ -123,6 +123,7 @@ sub cert_algorithm ($record) {
 
 # Record that agent $hostname now presents a certificate of $algorithm (T-154):
 # set cert_algorithm, and forget a staged key change. Under the registry lock.
+# presented: the serial this dispatcher presents for $algorithm now (T-165).
 # Returns 1 when the record changed, 0 when not (or not registered).
 sub set_cert_algorithm (%opts) {
     my $hostname = $opts{hostname} or croak "hostname required";
@@ -138,8 +139,23 @@ sub set_cert_algorithm (%opts) {
             # serial_status tracks the rotation of the dispatcher certificate of
             # the agent's algorithm (Exec::Rotation): on a move it says nothing
             # about the other one's, so the next broadcast of that one reaches
-            # it (adding the serial it already pinned is a no-op).
-            $record->{serial_status} = 'unknown' if cert_algorithm($record) ne $alg;
+            # it (adding the serial it already pinned is a no-op). The serial it
+            # pins now is the one its key change delivered (T-165): recorded as
+            # dispatcher_serial, so that broadcast reaches it with the pair of
+            # that serial, and current when it is the one presented
+            # (presented, the caller's) - which serial-status then shows.
+            if (cert_algorithm($record) ne $alg) {
+                $record->{serial_status} = 'unknown';
+                my $pin = lc($record->{key_change_serial} // '');
+                if (length $pin && ($record->{cert_algorithm_staged} // '') eq $alg) {
+                    $record->{dispatcher_serial} = $pin;
+                    if ($pin eq lc($opts{presented} // '')) {
+                        require POSIX;
+                        $record->{serial_status}    = 'current';
+                        $record->{serial_confirmed} = POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime);
+                    }
+                }
+            }
             $record->{cert_algorithm} = $alg;
             $changed = 1;
         }

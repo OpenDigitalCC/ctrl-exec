@@ -959,8 +959,8 @@ Agent-side hook
 /etc/ctrl-exec-dispatcher/ca.crt              0644  root         CA certificate
 /etc/ctrl-exec-dispatcher/dispatcher.key      0600  ctrl-exec    dispatcher private key (API service user reads it; root also can)
 /etc/ctrl-exec-dispatcher/dispatcher.crt      0644  root         dispatcher certificate
-/etc/ctrl-exec-dispatcher/dispatcher.key.prev 0600  ctrl-exec    previous key, kept from a rotation until the old serial is retired
-/etc/ctrl-exec-dispatcher/dispatcher.crt.prev 0644  root         previous certificate, likewise
+/etc/ctrl-exec-dispatcher/dispatcher.key.<serial> 0600  ctrl-exec    a replaced key, kept while a registered agent pins its serial (0.14.30; .prev before)
+/etc/ctrl-exec-dispatcher/dispatcher.crt.<serial> 0644  root         its certificate, likewise
 /etc/ctrl-exec-dispatcher/auth-hook           0755  root         Auth hook executable
 /etc/ctrl-exec-dispatcher/                    0750  root:ctrl-exec
 
@@ -1176,11 +1176,12 @@ Renewal trigger
 
 Broadcast
 : The new cert and key are first written beside the served pair
-  (`<cert>.next`, `<key>.next`) and the served pair is copied to `<cert>.prev`
-  and `<key>.prev`. The dispatcher then POSTs to each registered agent's
-  built-in `/rotate-serial` operation in parallel, carrying the new serial and
-  authenticated with the previous cert - the one the agent already trusts -
-  and only after that installs the new pair as the served one. (Before 0.14
+  (`<cert>.next`, `<key>.next`) and the served pair is copied to
+  `<cert>.<serial>` and `<key>.<serial>` (a kept pair, below). The dispatcher
+  then POSTs to each registered agent's built-in `/rotate-serial` operation in
+  parallel, carrying the new serial and authenticated with the cert whose
+  serial that agent pins - the one it already trusts - and only after that
+  installs the new pair as the served one. (Before 0.14
   the new cert was installed first, so the broadcast presented a serial no
   agent trusted, every agent refused it, and a rotation cut the dispatcher off
   from its fleet.) The agent's rotate handler adds the new serial to its
@@ -1216,18 +1217,47 @@ Broadcast
 Overlap window
 : Agents that were offline during the broadcast are marked `pending`. The
   dispatcher retries them on each subsequent check interval (and each
-  `maintain` run), authenticated with the kept previous cert, which they still
-  trust. After
+  `maintain` run), each authenticated with the kept cert whose serial it pins,
+  which it still trusts. After
   `cert_overlap_days` (default: 30, configurable) the overlap expires and
   any remaining `pending` agents are marked `stale`. A stale agent needs
   re-pairing - it has missed the rotation window. `/run`, `/ping`, and
   `/result` deny with 403 once the new serial is not a key in the map;
   `/capabilities` warns but allows.
 
+Kept pairs (0.14.30)
+: An agent that misses a rotation pins the serial it last took: the
+  registry's `dispatcher_serial` (for an agent whose key change is staged,
+  `key_change_serial`; on adopting a key change the serial it delivered
+  becomes the agent's `dispatcher_serial`). Every pair a rotation replaces is
+  kept beside the served one as `<cert>.<serial>` and `<key>.<serial>`
+  (lower-case hex serial; for ML-DSA `dispatcher-mldsa.crt.<serial>`,
+  `dispatcher-mldsa.key.<serial>`), with the served pair's mode and owner, and
+  the broadcast reaches each pending agent with the pair of the serial it pins.
+  So an agent paired between two rotations and offline through the second is
+  still reached when it returns within the overlap window (before 0.14.30 only
+  the pair before the last rotation was kept, as `.prev`, and such an agent
+  refused the dispatcher until it was paired again). A kept pair is deleted
+  (`ACTION=kept-pair-delete`) once no registered agent pins it: every agent
+  that did has taken the current serial, gone `stale`, or been removed; never
+  while one is `pending`. At most one pair is kept per distinct serial pinned
+  by a pending agent, plus the previous one while an agent whose pinned serial
+  is not recorded (a record from before 0.14.30 without `dispatcher_serial`)
+  is pending: such an agent is reached with the previous pair, as before. A
+  `.prev` pair left by 0.14.29 is renamed to its serial's name by the first
+  rotation step that runs (`ACTION=kept-pair-migrate`). `doctor` reports the
+  kept pairs (`kept-pairs`, a note) and a kept pair past its own notAfter,
+  which can no longer reach the agents that pin it (`kept-pair-expired`, a
+  problem). A kept key is the dispatcher's key of an earlier rotation: it
+  authenticates as this dispatcher only to agents that still trust its serial.
+
 `ced serial-status`
-: Shows the current and previous dispatcher serial, rotation timestamp,
-  overlap expiry, and per-agent serial state (current/pending/stale/unknown).
-  Use this to identify agents that need attention after a rotation.
+: Shows, for each certificate algorithm in use, the current and previous
+  dispatcher serial, rotation timestamp, overlap expiry, and the agents on
+  that algorithm with their serial state (current/pending/stale/unknown) and
+  the serial each pins (0.14.30: each agent under the rotation of its own
+  algorithm; `algorithms` in `--json`). Use this to identify agents that need
+  attention after a rotation.
 
 `ced rotate-cert`
 : Manual rotation trigger. Runs the same logic as the automatic check,
