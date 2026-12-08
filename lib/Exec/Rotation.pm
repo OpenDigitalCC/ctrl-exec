@@ -1006,10 +1006,12 @@ sub pair_for_agent ($config, $a, $state = undef) {
 # pins its dispatcher_serial; one with a key change to the algorithm staged
 # pins key_change_serial (T-164). The key '' holds those whose serial is not
 # recorded. A current or stale agent pins nothing kept.
+# A registry that cannot be read dies here: "no agent" would read as "nothing
+# pinned" and let prune_kept_pairs delete what offline agents need.
 sub pinned_serials ($config) {
     require Exec::Registry;
     my $alg = _alg($config);
-    my $all = eval { Exec::Registry::list_agents(registry_dir => $config->{registry_dir}) } // [];
+    my $all = Exec::Registry::list_agents(registry_dir => $config->{registry_dir});
     my %pin;
     for my $a (@$all) {
         my $on = Exec::Registry::cert_algorithm($a);
@@ -1028,14 +1030,23 @@ sub pinned_serials ($config) {
 # Delete every kept pair no registered agent pins (above). The previous
 # serial's pair stays while an agent pending or unknown has no pair of its own
 # (it is reached with that one, as before 0.14.30). Nothing is deleted while a
-# rotation is staged (its broadcast and switch come first). Returns the number
-# deleted.
+# rotation is staged (its broadcast and switch come first). Nothing is deleted
+# either when the registry cannot be read. Returns the number deleted.
 sub prune_kept_pairs ($config) {
     return 0 unless defined $config->{cert} && defined $config->{key};
     _migrate_prev($config);
     my $state = load_state(path => $config->{rotation_file});
     return 0 if $state && $state->{staged};
-    my $pins = pinned_serials($config);
+    my $pins = eval { pinned_serials($config) };
+    unless ($pins) {
+        Exec::Log::log_action('WARNING', {
+            ACTION => 'kept-pair-prune-skipped',
+            REASON => 'registry-unreadable',
+            ERROR  => ($@ =~ s/\s+\z//r),
+            _alg_log($config),
+        });
+        return 0;
+    }
     my %keep = map { $_ => 1 } grep { length } keys %$pins;
     if (grep { !length $_ || !pair_for_serial($config, $_) } keys %$pins) {
         $keep{ lc($state->{previous_serial} // '') } = 1 if $state;

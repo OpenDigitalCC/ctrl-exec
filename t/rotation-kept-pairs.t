@@ -182,6 +182,27 @@ subtest 'stale: a pair kept only for an agent that goes stale is deleted' => sub
     unpair(qw(A B C));
 };
 
+subtest 'unreadable registry: nothing kept is deleted' => sub {
+    plan skip_all => 'root reads a mode-000 directory' if $> == 0;
+    pair('R');
+    my $s = serial($CRT);
+    $OFF{R} = 1;
+    Exec::Rotation::rotate(config => \%CONFIG);
+    is_deeply kept(), [ $s ], 'its pair is kept';
+    @log = ();
+    chmod 0000, $REG or die "chmod: $!";
+    my $n = Exec::Rotation::prune_kept_pairs(\%CONFIG);
+    chmod 0700, $REG or die "chmod: $!";
+    is $n, 0, 'prune deletes nothing';
+    is_deeply kept(), [ $s ], 'the pair R pins is still there';
+    my @w = logged('kept-pair-prune-skipped');
+    is scalar(@w), 1, 'ACTION=kept-pair-prune-skipped';
+    is $w[0][1]{REASON}, 'registry-unreadable', '... REASON=registry-unreadable';
+    unpair('R');
+    Exec::Rotation::prune_kept_pairs(\%CONFIG);
+    is_deeply kept(), [], 'readable again and unpinned: deleted';
+};
+
 subtest 'unknown: an agent whose pinned serial is not recorded gets the previous pair' => sub {
     pair('U', dispatcher_serial => '');
     $OFF{U} = 1;

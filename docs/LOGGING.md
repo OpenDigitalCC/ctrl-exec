@@ -1916,6 +1916,29 @@ Fields
 ACTION=kept-pair-delete SERIAL=09abcdef CERT=/etc/ctrl-exec-dispatcher/dispatcher.crt.09abcdef
 ```
 
+### kept-pair-prune-skipped
+
+Emitted (0.14.30) when the kept dispatcher pairs are not checked for deletion
+because the agent registry cannot be read. Nothing is deleted: an unreadable
+registry would otherwise look like one with no agents pinning anything. Fix the
+registry's owner or mode; the next rotation step checks again.
+
+Priority
+: WARNING
+
+Fields
+
+| Field | Type | Description |
+| --- | --- | --- |
+| ACTION | string | `kept-pair-prune-skipped` |
+| REASON | string | `registry-unreadable` |
+| ERROR | string | Why the registry could not be read |
+| ALGORITHM | string | `ml-dsa` for the ML-DSA rotation; absent for RSA |
+
+```
+ACTION=kept-pair-prune-skipped REASON=registry-unreadable ERROR=cannot read the agent registry /var/lib/ctrl-exec-dispatcher/agents: not readable by this user
+```
+
 ### kept-pair-migrate
 
 Emitted (0.14.30) when the `<cert>.prev` / `<key>.prev` pair a 0.14.29
