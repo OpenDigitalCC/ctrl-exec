@@ -82,7 +82,8 @@ The script name must match an entry in the agent's `scripts.conf` allowlist.
 Everything after `--` is passed to the script as positional arguments.
 Arguments are evaluated on the dispatcher host before being sent - use
 `--` to pass static strings, not shell expressions intended to run on
-the agent.
+the agent. Arguments are UTF-8 text: the script gets the same bytes you gave,
+and an argument that is not valid UTF-8 is refused.
 
 The dispatcher sends a JSON context object to the script via stdin on the
 agent. This includes the script name, username, token, arguments, timestamp,

@@ -5,6 +5,14 @@ detail lives in the git log; each entry is anchored to the commit ref (or the
 release commit) it lands at, not a date. Bullets mark what was **added**,
 **changed**, or **removed** at the level of the area touched.
 
+## 0.14.33 — script arguments that are not ASCII reach the script unchanged
+
+Upgrading from 0.14.32: nothing to do if your script arguments are ASCII. If you pass other characters on the `ced run` command line to agents that use the executor, upgrade the dispatcher and those agents together: those arguments arrived correctly before, and arrive changed while only one side is upgraded.
+
+- **Fixed** a script argument with a character outside ASCII (`café.bin`) reached the script changed, or the run failed, when it was sent through the API to an agent that uses the executor, and reached it changed when it was given on the `ced run` command line to an agent that does not. The script now gets the argument's UTF-8 bytes in every case, sync and async. (T-174)
+- **Fixed** the auth hook's `ENVEXEC_ARGS_JSON` (and the JSON on its stdin) held such an argument from the `ced run` command line encoded twice; it now decodes to the argument. `ENVEXEC_ARGS` is UTF-8. (T-174)
+- **Changed** `ced run` refuses a script argument that is not valid UTF-8 (`script argument N is not valid UTF-8 text`): the request carries JSON strings. (T-174)
+
 ## 0.14.32 — a reload during start-up can no longer end the agent; ping reports the certificate it serves
 
 Upgrading from 0.14.31: nothing to do.

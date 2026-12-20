@@ -1326,7 +1326,11 @@ Arg parsing for `run`
 : `_parse_run_args()` splits `@ARGV` on `--`. Everything after `--` becomes
   script args; before `--`, the last element is the script name and the rest
   are hosts. `Getopt::Long` is configured with `:config pass_through` so that
-  `--` is not consumed by the option parser.
+  `--` is not consumed by the option parser. The script args are decoded from
+  UTF-8 there: from that point to the agent's `exec` an argument is a character
+  string (as it is when it comes from the API's JSON), and it becomes UTF-8
+  bytes again in `Exec::Agent::ExecClient` (`_text`) or
+  `Exec::Agent::Runner::_run_forked`. An argument that is not UTF-8 is refused.
 
 
 ## `bin/ctrl-exec-agent`

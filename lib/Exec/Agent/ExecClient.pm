@@ -87,6 +87,11 @@ sub probe ($path) {
 
 sub _field ($s) { pack('N', length $s) . $s }
 
+# A field given as characters (a name or an argument, decoded from the
+# request's JSON): its UTF-8 bytes (T-174). The JSON documents (stdin,
+# context) are bytes already and go through _field.
+sub _text ($s) { utf8::encode($s); return _field($s) }
+
 use constant {
     FRAME_V2_MAGIC => 0xCE0E0002,
     FRAME_V3_MAGIC => 0xCE0E0003,
@@ -143,7 +148,8 @@ sub _read_field ($sock) {
 # never reads the bytes: the action then runs on, the connection is closed
 # after the waits, and the agent's caller still gets the stopped reply.
 
-# run(%opts): socket, reqid, dispatcher_id, script, args (arrayref), stdin,
+# run(%opts): socket, reqid, dispatcher_id, script, args (arrayref of character
+# strings, sent as UTF-8), stdin (bytes),
 # and for a v2 frame (T-013) context and/or input:
 #   context - the JSON for CTRL_EXEC_CONTEXT (bytes; no input, no token)
 #   input   - hashref of named string fields (character strings)
@@ -193,23 +199,21 @@ sub _run_once ($caller, %o) {
         my $input = $o{input} // {};
         my $fields = '';
         for my $name (sort keys %$input) {
-            my $bytes = $input->{$name};
-            utf8::encode($bytes);
-            $fields .= _field($name) . _field($bytes);
+            $fields .= _text($name) . _text($input->{$name});
         }
         my $grace = int($o{grace} // 5);
         $grace = MAX_GRACE if $grace > MAX_GRACE;
         $grace = 0 if $grace < 0;
-        $inner = ($v4 ? pack('NN', FRAME_V4_MAGIC, $grace) . _field($caller // '')
-                 : $v3 ? pack('N', FRAME_V3_MAGIC) . _field($caller) : pack('N', FRAME_V2_MAGIC))
-               . _field($reqid) . _field($disp) . _field($script) . _field($stdin)
+        $inner = ($v4 ? pack('NN', FRAME_V4_MAGIC, $grace) . _text($caller // '')
+                 : $v3 ? pack('N', FRAME_V3_MAGIC) . _text($caller) : pack('N', FRAME_V2_MAGIC))
+               . _text($reqid) . _text($disp) . _text($script) . _field($stdin)
                . _field($o{context} // '')
-               . pack('N', scalar @args) . join('', map { _field($_) } @args)
+               . pack('N', scalar @args) . join('', map { _text($_) } @args)
                . pack('N', scalar keys %$input) . $fields;
     }
     else {
-        $inner = _field($reqid) . _field($disp) . _field($script) . _field($stdin)
-               . pack('N', scalar @args) . join('', map { _field($_) } @args);
+        $inner = _text($reqid) . _text($disp) . _text($script) . _field($stdin)
+               . pack('N', scalar @args) . join('', map { _text($_) } @args);
     }
     # The executor drops a larger request without a reply; say why here.
     return { exit => -1, error => 'request too large for the executor ('

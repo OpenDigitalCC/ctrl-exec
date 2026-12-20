@@ -1523,7 +1523,23 @@ sub _parse_run_args (@args) {
     my $script = pop @args;
     my @hosts  = @args;
 
-    return (\@hosts, $script, \@script_args);
+    return (\@hosts, $script, _decode_script_args(\@script_args));
+}
+
+# The script's arguments as characters (T-174): the command line gives bytes,
+# the request and the auth hook carry JSON strings, and the agent hands the
+# script the UTF-8 bytes again. An argument that is not UTF-8 cannot be sent.
+sub _decode_script_args ($args) {
+    require Encode;
+    my @out;
+    for my $i (0 .. $#$args) {
+        my $bytes = $args->[$i];
+        my $str = eval { Encode::decode('UTF-8', $bytes, Encode::FB_CROAK()) };
+        die 'Error: script argument ' . ($i + 1) . " is not valid UTF-8 text;"
+          . " the request carries JSON strings\n" unless defined $str;
+        push @out, $str;
+    }
+    return \@out;
 }
 
 sub mode_list_locks ($opts) {

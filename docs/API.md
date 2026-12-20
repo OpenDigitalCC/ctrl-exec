@@ -610,7 +610,7 @@ exit 1
 
 Always use `ENVEXEC_ARGS_JSON` in hook scripts to inspect script arguments.
 `ENVEXEC_ARGS` (space-joined) is deprecated and unreliable for arguments
-containing spaces or newlines.
+containing spaces or newlines. Both hold UTF-8.
 
 ---
 

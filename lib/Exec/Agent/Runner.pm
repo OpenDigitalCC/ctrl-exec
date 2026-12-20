@@ -130,6 +130,11 @@ sub run_script ($script_path, $args = undef, $context = undef, $timeout = undef,
 
 sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path, $stop = undef) {
 
+    # The arguments are characters (from the request's JSON); the script gets
+    # their UTF-8 bytes, as it does from the executor (T-174).
+    my @argv = @$args;
+    utf8::encode($_) for @argv;
+
     # Pipes for stdin (JSON context), stdout, and stderr
     pipe my $stdin_r,  my $stdin_w  or return _error("pipe(stdin): $!");
     pipe my $stdout_r, my $stdout_w or return _error("pipe(stdout): $!");
@@ -161,7 +166,7 @@ sub _run_forked ($script_path, $args, $stdin_data, $extra_env, $timeout, $path, 
         $SIG{PIPE} = 'DEFAULT';
 
         # exec without shell - args passed as list
-        exec { $script_path } $script_path, @$args
+        exec { $script_path } $script_path, @argv
             or POSIX::_exit(127);
     }
 

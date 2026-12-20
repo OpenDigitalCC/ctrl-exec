@@ -304,7 +304,9 @@ sub _run_hook ($hook, $context, $timeout = undef) {
     $ENV{ENVEXEC_ACTION}    = $context->{action};
     $ENV{ENVEXEC_SCRIPT}    = $context->{script};
     $ENV{ENVEXEC_HOSTS}     = join(',', @{ $context->{hosts} });
-    $ENV{ENVEXEC_ARGS}      = join(' ', @{ $context->{args} });   # DEPRECATED: lossy if args contain spaces or newlines; use ENVEXEC_ARGS_JSON
+    my $args_text = join ' ', @{ $context->{args} };
+    utf8::encode($args_text);
+    $ENV{ENVEXEC_ARGS}      = $args_text;   # DEPRECATED: lossy if args contain spaces or newlines; use ENVEXEC_ARGS_JSON
     $ENV{ENVEXEC_ARGS_JSON} = encode_json($context->{args});       # reliable JSON array
     $ENV{ENVEXEC_USERNAME}  = $context->{username};
     $ENV{ENVEXEC_TOKEN}     = $context->{token};
